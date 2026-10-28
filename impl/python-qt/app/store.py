@@ -205,13 +205,39 @@ def delete_template(tid):
 
 
 # ---------------- 大模型 Provider / Model ----------------
-def get_providers():
-    out = []
+def env_api_key() -> str:
+    """环境变量中的密钥（MP-7 最高优先级），仅内存持有、不落盘（MP-9）。"""
+    return (os.environ.get(config.ENV_API_KEY) or "").strip()
+
+
+def _clean_key(v) -> str:
+    """规范化密钥：去空白；占位符与空值一律视为「未配置」（MP-6）。"""
+    s = (v or "").strip() if isinstance(v, str) else ""
+    return "" if s == config.PLACEHOLDER_KEY else s
+
+
+def stored_key(provider_id) -> str:
+    """只读取落盘密钥，忽略环境变量——用于编辑对话框回写，避免把 env 值持久化。"""
     for p in _read("providers", []):
-        q = dict(p)
-        q["api_key"] = decrypt_secret(q.get("api_key"))
-        out.append(q)
-    return out
+        if p.get("id") == provider_id:
+            return _clean_key(decrypt_secret(p.get("api_key")))
+    return ""
+
+
+def resolve_provider(p) -> dict:
+    """按 MP-7 优先级解析有效密钥，并标注来源 `key_source`：env / store / none。"""
+    q = dict(p)
+    ek = env_api_key()
+    if ek:
+        q["api_key"], q["key_source"] = ek, "env"
+    else:
+        sk = _clean_key(decrypt_secret(q.get("api_key")))
+        q["api_key"], q["key_source"] = sk, ("store" if sk else "none")
+    return q
+
+
+def get_providers():
+    return [resolve_provider(p) for p in _read("providers", [])]
 
 
 def save_providers(lst):
@@ -226,7 +252,13 @@ def save_providers(lst):
 def upsert_provider(p):
     lst = _read("providers", [])
     item = dict(p)
-    item["api_key"] = encrypt_secret(p.get("api_key"))
+    item.pop("key_source", None)          # 运行期派生字段，不入库
+    key = _clean_key(item.pop("api_key", None))
+    # 环境变量注入的密钥只驻内存，绝不落盘（MP-9）；留空则保留原存值（MP-5）
+    if key and key != env_api_key():
+        item["api_key"] = encrypt_secret(key)
+    else:
+        item.pop("api_key", None)
     if item.get("id"):
         i = next((k for k, x in enumerate(lst) if x["id"] == item["id"]), -1)
         if i >= 0:

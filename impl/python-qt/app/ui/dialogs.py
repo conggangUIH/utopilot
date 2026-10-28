@@ -1,6 +1,7 @@
 """Provider / 模板编辑对话框（PRD MP-1 ~ MP-5、W1-T3）。
 
 均为无边框窗体；校验失败就地提示，不关闭对话框。
+密钥来源（MP-7~MP-9）：环境变量注入时 Key 字段只读，避免 env 值被写入磁盘。
 """
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
@@ -8,7 +9,7 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
 
-from .. import theme
+from .. import config, theme
 from .chrome import FramelessDialog
 
 
@@ -62,13 +63,20 @@ class ProviderDialog(_Base):
         self.url.setPlaceholderText("https://host/v1")
         self.key = QLineEdit("")
         self.key.setEchoMode(QLineEdit.Password)
-        self.key.setPlaceholderText("留空 = 不修改" if self._editing else "sk-...")
+        self.key_source = p.get("key_source") or ("store" if p.get("api_key") else "none")
+        if self.key_source == "env":
+            # MP-9：环境变量注入的密钥不落盘，编辑框只读
+            self.key.setEnabled(False)
+            self.key.setPlaceholderText(f"来自环境变量 {config.ENV_API_KEY}（只读，不落盘）")
+        else:
+            self.key.setPlaceholderText("留空 = 不修改" if self._editing else "sk-...")
         self.proto = QComboBox()
         self.proto.addItems(["OpenAI 兼容", "Ollama"])
         self.proto.setCurrentIndex(0 if p.get("protocol", "openai") == "openai" else 1)
         form.addRow("名称", self.name)
         form.addRow("Base URL", self.url)
         form.addRow("API Key", self.key)
+        form.addRow("密钥来源", QLabel(self._source_label(), self.content, objectName="Tiny"))
         form.addRow("协议", self.proto)
         self.body.addLayout(form)
         self.body.addStretch(1)
@@ -83,6 +91,13 @@ class ProviderDialog(_Base):
             return "Base URL 需以 http(s):// 开头"
         return ""
 
+    def _source_label(self):
+        return {
+            "env": f"环境变量 {config.ENV_API_KEY}（最高优先级，不落盘）",
+            "store": "本地加密存储（enc::）",
+            "none": "未配置 —— 无 Key 时不会自动探测",
+        }.get(self.key_source, "未配置")
+
     def data(self):
         url = self.url.text().strip().rstrip("/")
         if url and not url.rsplit("/", 1)[-1].startswith("v"):
@@ -94,7 +109,7 @@ class ProviderDialog(_Base):
             "enabled": True,
         }
         key = self.key.text().strip()
-        if key:
+        if key and self.key_source != "env":
             d["api_key"] = key
         return d
 

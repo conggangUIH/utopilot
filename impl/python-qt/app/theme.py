@@ -136,6 +136,8 @@ QPushButton#Link:hover { text-decoration: underline; }
 #TagOk { color: $ok; background: $okbg; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
 #TagDanger { color: $danger; background: $dangerbg; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
 #Divider { background: $border; }
+#KeyBanner { background: $warnbg; border: 1px solid $warn; border-radius: 10px; }
+#KeyBanner QLabel { color: $warn; font-size: 12.5px; }
 
 /* ---------- 列表 / 表格 ---------- */
 QListWidget {

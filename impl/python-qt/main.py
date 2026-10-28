@@ -67,11 +67,13 @@ class Controller:
             store.upsert_provider(dict(DEFAULT_PROVIDER))
 
     def _auto_probe(self):
-        """首次启动自动探测一次，失败静默降级（MP-4）。"""
+        """首次启动自动探测一次，失败静默降级（MP-4）；无密钥则跳过（MP-8）。"""
         if store.get_models():
             return
         p = next((x for x in store.get_providers() if x.get("enabled", True)), None)
         if not p:
+            return
+        if not p.get("api_key"):        # 未配置密钥：不发起必然失败的探测，交由模型页横幅引导
             return
         s = store.get_settings()
         self.boot_probe = probe.ProbeWorker(

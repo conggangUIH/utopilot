@@ -548,6 +548,20 @@ class MainWindow(FramelessWindow):
         cv.addWidget(self.probe_line)
         v.addWidget(card)
 
+        # 密钥未配置引导条（MP-8）：不静默失败，点击直达该 Provider 编辑
+        self.key_banner = QFrame(page, objectName="KeyBanner")
+        bh = QHBoxLayout(self.key_banner)
+        bh.setContentsMargins(12, 8, 12, 8)
+        bh.setSpacing(8)
+        self.key_banner_text = QLabel("", self.key_banner)
+        self.key_banner_text.setWordWrap(True)
+        bh.addWidget(self.key_banner_text, 1)
+        go = QPushButton("去配置", self.key_banner, objectName="Link")
+        go.clicked.connect(self._edit_provider)
+        bh.addWidget(go)
+        self.key_banner.hide()
+        v.addWidget(self.key_banner)
+
         # 路由
         rrow = QHBoxLayout()
         rrow.setSpacing(8)
@@ -585,7 +599,8 @@ class MainWindow(FramelessWindow):
         self.prov_list.blockSignals(True)
         self.prov_list.clear()
         for p in store.get_providers():
-            it = QListWidgetItem(f"{p.get('name', '未命名')} — {p.get('base_url', '')}")
+            tag = " · 🌐 环境变量" if p.get("key_source") == "env" else ""
+            it = QListWidgetItem(f"{p.get('name', '未命名')} — {p.get('base_url', '')}{tag}")
             it.setData(Qt.UserRole, p["id"])
             self.prov_list.addItem(it)
         self.prov_list.blockSignals(False)
@@ -605,8 +620,19 @@ class MainWindow(FramelessWindow):
         pid = it.data(Qt.UserRole)
         return next((p for p in store.get_providers() if p["id"] == pid), None)
 
+    def _refresh_key_banner(self, p):
+        """无可用密钥时展示引导条（MP-8）；密钥来源见 MP-7。"""
+        if p and (p.get("key_source") or "none") == "none":
+            self.key_banner_text.setText(
+                f"「{p.get('name', '该 Provider')}」未配置 API Key：不会自动探测，也无法提问。"
+                f"点「去配置」填写，或设置环境变量 {config.ENV_API_KEY}。")
+            self.key_banner.show()
+        else:
+            self.key_banner.hide()
+
     def _render_models(self):
         p = self._cur_provider()
+        self._refresh_key_banner(p)
         rows = [m for m in store.get_models() if p and m.get("provider_id") == p["id"]]
         rows.sort(key=lambda m: (not m.get("ok"), m.get("ttft_ms") or 10 ** 9, m["model_name"]))
         self.model_table.setRowCount(0)
@@ -666,8 +692,8 @@ class MainWindow(FramelessWindow):
             return
         data = d.data()
         data["id"] = p["id"]
-        if "api_key" not in data:
-            data["api_key"] = p.get("api_key", "")
+        if "api_key" not in data and p.get("key_source") == "store":
+            data["api_key"] = store.stored_key(p["id"])   # 只回写落盘值，绝不回写 env（MP-9）
         store.upsert_provider(data)
         self.load_providers()
         self.toast("已保存 Provider", "ok")
@@ -689,6 +715,10 @@ class MainWindow(FramelessWindow):
         p = self._cur_provider()
         if not p:
             self.toast("请先添加 Provider", "warn")
+            return
+        if not p.get("api_key"):        # MP-8：无密钥不发起必然失败的探测
+            self._refresh_key_banner(p)
+            self.toast("未配置 API Key，请先点「去配置」填写", "warn")
             return
         if self.probe_worker is not None and self.probe_worker.isRunning():
             return

@@ -12,6 +12,10 @@ _base = os.environ.get("UTOPILOT_DATA_DIR") or os.environ.get("APPDATA") or str(
 APP_DIR = Path(_base) / APP_NAME
 DATA_DIR = APP_DIR / "data"
 
+# ---------------- 密钥（PRD 6.1.1 / MP-6~MP-9） ----------------
+ENV_API_KEY = "UTOPILOT_API_KEY"     # 优先级最高的密钥来源，仅内存持有、不落盘
+PLACEHOLDER_KEY = "<YOUR_API_KEY>"   # 出厂占位符：仓库永不承载真实密钥（MP-6）
+
 FILES = {
     "sessions": "sessions.json",
     "favorites": "favorites.json",
