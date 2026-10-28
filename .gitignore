@@ -1,23 +1,64 @@
-# ---- Electron（归档目录同样排除依赖与构建产物） ----
+# ============================================================
+# uTopilot · .gitignore
+# 活跃实现：impl/python-qt (Python + PyQt5) · 归档：archive/electron
+# ============================================================
+
+# ---- WorkBuddy 工作区内部数据 ----
+.workbuddy/
+
+# ---- Python（impl/python-qt） ----
+**/__pycache__/
+*.py[cod]
+*$py.class
+**/.venv/
+.venv/
+env/
+# 构建与打包产物
+build/
+dist/
+*.egg-info/
+.eggs/
+# 测试 / 类型检查 / 工具缓存
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+# pip
+pip-log.txt
+
+# ---- Node / Electron（含归档目录） ----
+**/node_modules/
 impl/electron/node_modules/
 impl/electron/dist/
 impl/electron/release/
 archive/electron/node_modules/
 archive/electron/dist/
 archive/electron/release/
-**/node_modules/
-
-# ---- WorkBuddy 工作区内部数据 ----
-.workbuddy/
-
-# ---- Python ----
-**/__pycache__/
-*.py[cod]
-**/.venv/
-.venv/
-
-# ---- 构建/临时 ----
-*.log
 *.blockmap
+
+# ---- 密钥与本地配置（不入库） ----
+.env
+.env.*
+*.key
+*.pem
+# 运行期本地数据（如应用写入的数据库 / 配置副本）
+*.local.json
+*.db
+*.sqlite
+*.sqlite3
+
+# ---- IDE / 编辑器 ----
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ---- 日志与临时文件 ----
+*.log
+
+# ---- 操作系统 ----
 .DS_Store
 Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
