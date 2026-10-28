@@ -10,6 +10,8 @@ _DEFAULT = ("请求失败", "error", "未知错误", "出现未预期的错误�
 TABLE = {
     "no_model": ("配置有误", "fatal", "未配置模型",
                  "请先在「模型管理」添加 Provider 并探测模型，然后重试", "去配置"),
+    "no_key": ("配置有误", "fatal", "未配置 API Key",
+               "请在「模型管理」为 Provider 填写 API Key，或设置环境变量 UTOPILOT_API_KEY 后重试", "去配置"),
     "auth": ("配置有误", "fatal", "鉴权失败",
              "API Key 无效或无该模型权限，请检查 Provider 配置", "去配置"),
     "bad_url": ("配置有误", "fatal", "接口地址不正确",

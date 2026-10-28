@@ -250,6 +250,11 @@ class ChatPanel(QWidget):
             self._inline_error(err)
             self.need_error.emit(err)
             return False
+        if not router.has_usable_key():
+            err = errors.describe("no_key")   # FL-43：有模型但无密钥，配置问题不伪装成 401
+            self._inline_error(err)
+            self.need_error.emit(err)
+            return False
 
         if self.is_busy():
             if not enqueue_if_busy:

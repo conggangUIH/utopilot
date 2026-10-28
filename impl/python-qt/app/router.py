@@ -109,6 +109,11 @@ def has_usable_model():
     return bool(alive)
 
 
+def has_usable_key():
+    """是否至少有一个启用中的 Provider 已配置密钥（FL-43 拦截用，MP-7 已解析来源）。"""
+    return any(p.get("api_key") for p in _enabled_providers().values())
+
+
 def route_record(pl, used_model, attempt):
     """写入轮次的 route 字段（MP-23 / 14.2）。"""
     return {
