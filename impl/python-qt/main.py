@@ -1,0 +1,292 @@
+"""uTopilot（uih.topilot）入口：控制器 + 五个窗口 + 托盘 + 热键（PRD 3.2）。"""
+import os
+import re
+import subprocess
+import sys
+import time
+import traceback
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+if BASE not in sys.path:
+    sys.path.insert(0, BASE)
+
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtGui import QColor, QBrush, QIcon, QLinearGradient, QPainter, QPixmap
+from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from app import config, llm, probe, router, store, theme
+from app.capture import capture_selection
+from app.hotkeys import HotkeyManager
+from app.templates import DEFAULT_PROVIDER
+from app.ui.error_window import ErrorCenter
+from app.ui.float_ball import FloatBall
+from app.ui.main_window import MainWindow
+from app.ui.quick_window import QuickWindow
+from app.ui.session_window import SessionWindow
+
+
+def _log_exception(t, v, tb):
+    try:
+        config.APP_DIR.mkdir(parents=True, exist_ok=True)
+        with open(config.APP_DIR / "app.log", "a", encoding="utf-8") as f:
+            f.write("\n" + time.strftime("%Y-%m-%d %H:%M:%S") + "\n")
+            traceback.print_exception(t, v, tb, file=f)
+    except Exception:
+        pass
+    traceback.print_exception(t, v, tb)
+
+
+class Controller:
+    def __init__(self, app):
+        self.app = app
+        self.hotkeys = HotkeyManager()
+        self.boot_probe = None
+        self._boot()
+
+    # ================= 启动 =================
+    def _boot(self):
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        store.get_templates()
+        self._seed_provider()
+        theme.apply(self.app, store.get_settings().get("theme", "light"))
+
+        self.error_center = ErrorCenter(self)
+        self.main_win = MainWindow(self)
+        self.quick_win = QuickWindow(self)
+        self.session_win = SessionWindow(self)
+        self.ball = FloatBall(self)
+        self._setup_tray()
+        self._wire_hotkeys()
+
+        self.ball.show()
+        self.main_win.show()
+        QTimer.singleShot(900, self._auto_probe)
+
+    def _seed_provider(self):
+        if not store.get_providers():
+            store.upsert_provider(dict(DEFAULT_PROVIDER))
+
+    def _auto_probe(self):
+        """首次启动自动探测一次，失败静默降级（MP-4）。"""
+        if store.get_models():
+            return
+        p = next((x for x in store.get_providers() if x.get("enabled", True)), None)
+        if not p:
+            return
+        s = store.get_settings()
+        self.boot_probe = probe.ProbeWorker(
+            p, concurrency=s.get("probe.concurrency", 4), timeout=s.get("probe.timeout", 15))
+        self.boot_probe.finished_ok.connect(self._on_boot_probe)
+        self.boot_probe.failed.connect(self._on_boot_probe_failed)
+        self.boot_probe.start()
+
+    def _on_boot_probe(self, info):
+        try:
+            if self.main_win.isVisible():
+                self.main_win.load_providers()
+                self.main_win.toast(f"已自动探测 {info['total']} 个模型，{info['ok']} 个可用", "ok")
+        except Exception:
+            pass
+
+    def _on_boot_probe_failed(self, err):
+        err = dict(err)
+        err["level"] = "warn"          # 静默降级：5s 自动消失（3.9.4）
+        self.error_center.show(err, None)
+
+    # ================= 托盘 =================
+    def _make_icon(self):
+        pm = QPixmap(64, 64)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        g = QLinearGradient(0, 0, 64, 64)
+        g.setColorAt(0, QColor(config.PRIMARY))
+        g.setColorAt(1, QColor(config.ACCENT))
+        p.setBrush(QBrush(g))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(2, 2, 60, 60)
+        p.setPen(QColor("#FFFFFF"))
+        f = p.font()
+        f.setBold(True)
+        f.setPointSize(26)
+        p.setFont(f)
+        p.drawText(pm.rect(), Qt.AlignCenter, "U")
+        p.end()
+        return QIcon(pm)
+
+    def _setup_tray(self):
+        self.tray = QSystemTrayIcon(self._make_icon(), self.app)
+        self.tray.setToolTip("uTopilot · 桌面 AI 助手")
+        self.tray.activated.connect(self._on_tray)
+        self.refresh_tray_menu()
+        self.tray.show()
+
+    def refresh_tray_menu(self):
+        hk = store.get_settings().get("hotkeys") or config.DEFAULT_HOTKEYS
+        m = QMenu()
+        m.addAction(f"💬 快速提问 ({hk.get('quick', 'Alt+Space')})").triggered.connect(self.show_quick)
+        m.addAction(f"✂ 划词提问 ({hk.get('selection', 'Alt+Q')})").triggered.connect(self.capture_and_quick)
+        m.addAction("🗂 打开主窗口").triggered.connect(self.show_main)
+        m.addSeparator()
+        m.addAction("⏻ 退出 uTopilot").triggered.connect(self.quit)
+        self.tray.setContextMenu(m)
+        self._tray_menu = m
+
+    def _on_tray(self, reason):
+        if reason == QSystemTrayIcon.Trigger:
+            self.show_quick()
+        elif reason == QSystemTrayIcon.DoubleClick:
+            self.show_main()
+
+    # ================= 热键 =================
+    def _wire_hotkeys(self):
+        self.hotkeys.bus.quick.connect(lambda: self.show_quick())
+        self.hotkeys.bus.selection.connect(self.capture_and_quick)
+        self.hotkeys.bus.main.connect(self.show_main)
+        self.register_hotkeys(self.hotkeys_map())
+
+    def register_hotkeys(self, hk):
+        """返回 (成功映射, 失败的热键动作名)。"""
+        self.hotkeys.register(hk)
+        failed = getattr(self.hotkeys, "failed", None)
+        name = {"quick": "快速提问", "selection": "划词提问", "main": "主窗口"}
+        return hk, (name.get(failed, "") if failed else "")
+
+    def hotkeys_map(self):
+        return store.get_settings().get("hotkeys") or dict(config.DEFAULT_HOTKEYS)
+
+    # ================= 窗口动作 =================
+    def show_main(self, page="chat", session_id=None):
+        self.main_win.show()
+        if self.main_win.isMinimized():
+            self.main_win.showNormal()
+        self.main_win.raise_()
+        self.main_win.activateWindow()
+        self.main_win.load_sessions()
+        if page:
+            self.main_win.goto(page, session_id)
+        if session_id:
+            self.main_win.chat.load(session_id)
+
+    def on_main_hidden(self):
+        s = store.get_settings()
+        if not s.get("hasSeenTrayTip") and self.tray.isVisible():
+            self.tray.showMessage("uTopilot", "uTopilot 仍在后台运行，右键托盘图标可退出。",
+                                  QSystemTrayIcon.Information, 4000)
+            store.save_settings({"hasSeenTrayTip": True})
+
+    def show_quick(self, text=None, source="quick"):
+        self.quick_win.open_with(text, source)
+
+    def capture_and_quick(self):
+        sel = capture_selection()
+        self.show_quick(sel or "", "selection")
+        if not sel:
+            self.quick_win.show_inline("未捕获到选中文本，可直接输入", None, None)
+
+    # ================= 交接（3.8） =================
+    def request_dispatch(self, snapshot):
+        """快速条 Enter 的落点，返回 ok / no_model / queue_full / error。"""
+        q = (snapshot.get("question") or "").strip()
+        if not q:
+            return "empty"
+        if not router.has_usable_model():
+            return "no_model"
+        busy = self.session_win.panel.is_busy()
+        if busy and len(self.session_win.panel.queue) >= 3:
+            return "queue_full"
+        try:
+            if busy:
+                # 生成中：入队，不打断当前回合（HQ-1）
+                self.session_win.panel.ask(q, snapshot.get("template_id"),
+                                           snapshot.get("source"), enqueue_if_busy=True)
+                self.session_win.show()
+                self.session_win.raise_()
+                self.session_win.activateWindow()
+            else:
+                self.session_win.dispatch(snapshot)
+        except Exception as e:
+            from app import errors
+            err = errors.describe("handoff_failed", detail=str(e))
+            QTimer.singleShot(50, lambda: (
+                self.quick_win.rollback(q),
+                self.error_center.show(err, self.quick_win)))
+            return "error"
+        return "ok"
+
+    def retry_last(self):
+        if self.session_win.isVisible():
+            self.session_win.panel.retry()
+        else:
+            self.main_win.chat.retry()
+
+    def open_queue(self):
+        if not self.session_win.isVisible():
+            self.session_win.show()
+        self.session_win.panel._toggle_queue()
+
+    # ================= 杂项 =================
+    def open_data_dir(self):
+        path = str(config.DATA_DIR)
+        try:
+            os.startfile(path)          # noqa: S606
+        except Exception:
+            subprocess.Popen(["explorer", path])
+
+    def set_autostart(self, on):
+        from app import autostart
+        try:
+            autostart.set_autostart(on)
+        except Exception:
+            pass
+        store.save_settings({"autoStart": bool(on)})
+
+    def apply_theme(self, name):
+        theme.apply(self.app, name)
+        store.save_settings({"theme": name})
+        for w in (self.main_win, self.quick_win, self.session_win):
+            if w is None:
+                continue
+            w.update()
+            if hasattr(w, "_apply_style"):
+                w._apply_style()
+            if hasattr(w, "panel"):
+                w.panel._apply_style()
+                w.panel.transcript.refresh_layout()
+            if hasattr(w, "chat"):
+                w.chat._apply_style()
+                w.chat.transcript.refresh_layout()
+        self.refresh_tray_menu()
+
+    def reload_all(self):
+        try:
+            self.main_win.load_templates()
+            self.quick_win.reload_templates()
+            self.session_win.panel.reload_templates()
+        except Exception:
+            pass
+
+    def quit(self):
+        try:
+            self.hotkeys.unregister_all()
+        except Exception:
+            pass
+        try:
+            self.error_center.close_all()
+        except Exception:
+            pass
+        self.app.quit()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(config.APP_NAME)
+    app.setApplicationDisplayName(config.APP_TITLE)
+    app.setQuitOnLastWindowClosed(False)
+    sys.excepthook = _log_exception
+    Controller(app)
+    sys.exit(app.exec_())
+
+
+if __name__ == "__main__":
+    main()

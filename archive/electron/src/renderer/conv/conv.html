@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>uTopilot · 会话</title>
+<link rel="stylesheet" href="../common.css">
+</head>
+<body class="app">
+  <div id="chromeHost"></div>
+  <div class="win-body">
+    <div class="conv-wrap">
+      <!-- 顶部搜索条 -->
+      <div class="conv-query">
+        <select class="select" id="cTpl" title="提示词模板"></select>
+        <textarea id="cInput" rows="1" placeholder="输入问题，Enter 调用 AI · Shift+Enter 换行 · Esc 停止生成" spellcheck="false"></textarea>
+        <button class="btn" id="cSend">发送</button>
+      </div>
+      <!-- 视图切换 -->
+      <div class="conv-toolbar">
+        <div class="seg" id="viewSeg">
+          <button data-view="doc" class="on">文档</button>
+          <button data-view="card">结构化</button>
+        </div>
+        <span class="muted" id="convMeta"></span>
+        <div style="flex:1"></div>
+        <span class="muted" id="convModel"></span>
+      </div>
+      <!-- 会话内容区 -->
+      <div class="conv-body" id="cBody"></div>
+    </div>
+  </div>
+  <script src="../util.js"></script>
+  <script src="conv.js"></script>
+</body>
+</html>

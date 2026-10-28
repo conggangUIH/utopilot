@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>uTopilot · 快速搜索</title>
+<link rel="stylesheet" href="../common.css">
+</head>
+<body class="app quick">
+  <div id="chromeHost"></div>
+  <div class="quick-body">
+    <div class="quick-row">
+      <select class="select" id="qTpl" title="提示词模板（Tab 切换）"></select>
+      <input class="quick-input" id="qInput" placeholder="输入问题，回车调用 AI…" autocomplete="off" spellcheck="false">
+      <button class="btn" id="qGo">发送</button>
+    </div>
+    <div class="quick-hint"><span class="kbd">Enter</span> 调用 · <span class="kbd">Tab</span> 切换模板 · <span class="kbd">Esc</span> 关闭</div>
+  </div>
+  <script src="../util.js"></script>
+  <script src="quick.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "United Imaging AI Gateway",
+  "base_url": "https://ai-gw.united-imaging.com/v1",
+  "protocol": "openai",
+  "enabled": true,
+  "api_key": "<YOUR_API_KEY>"
+}

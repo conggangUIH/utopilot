@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>uTopilot 主界面原型</title>
+<style>
+  :root{
+    --primary:#4F6BFF; --accent:#7C5CFF; --bg:#F5F7FB; --card:#FFFFFF;
+    --text:#1F2430; --sub:#6B7280; --border:#E8EBF2; --radius:12px;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  body{background:var(--bg);color:var(--text);height:100vh;display:flex}
+  /* 左侧导航 */
+  .sidebar{width:220px;background:var(--card);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:20px 12px}
+  .logo{display:flex;align-items:center;gap:10px;padding:4px 10px 20px}
+  .logo-badge{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--primary),var(--accent));display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:20px}
+  .logo span{font-size:17px;font-weight:600}
+  .nav-item{display:flex;align-items:center;gap:10px;padding:11px 14px;border-radius:10px;color:var(--sub);cursor:pointer;font-size:14px;margin-bottom:4px}
+  .nav-item.active{background:linear-gradient(90deg,#EEF1FF,#F3EEFF);color:var(--primary);font-weight:600}
+  .sidebar .version{margin-top:auto;padding:10px;color:#A5AAB8;font-size:12px}
+  /* 内容区 */
+  .main{flex:1;display:flex;flex-direction:column;overflow:hidden}
+  .topbar{height:56px;display:flex;align-items:center;justify-content:space-between;padding:0 24px;background:var(--card);border-bottom:1px solid var(--border)}
+  .topbar h2{font-size:16px}
+  .search{width:260px;height:34px;border-radius:8px;border:1px solid var(--border);background:var(--bg);display:flex;align-items:center;padding:0 12px;color:#A5AAB8;font-size:13px}
+  .content{flex:1;display:flex;overflow:hidden}
+  /* 问答列表 */
+  .list-pane{width:320px;border-right:1px solid var(--border);background:var(--card);overflow:auto}
+  .date-group{padding:14px 16px 6px;font-size:12px;color:#A5AAB8}
+  .session-item{padding:12px 16px;cursor:pointer;border-left:3px solid transparent}
+  .session-item.active{background:#F3F5FF;border-left-color:var(--primary)}
+  .session-item .t{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .session-item .m{font-size:12px;color:var(--sub);margin-top:4px;display:flex;gap:8px}
+  .tag{font-size:11px;padding:1px 6px;border-radius:4px;background:#EEF1FF;color:var(--primary)}
+  .tag.scissor{background:#FFF4E8;color:#E8833A}
+  /* 详情 */
+  .detail{flex:1;overflow:auto;padding:24px 32px}
+  .bubble{max-width:760px;margin-bottom:20px}
+  .bubble.q{margin-left:auto;background:linear-gradient(135deg,var(--primary),var(--accent));color:#fff;padding:12px 16px;border-radius:14px 14px 4px 14px;font-size:14px;width:fit-content;max-width:70%}
+  .bubble.a{background:var(--card);border:1px solid var(--border);border-radius:14px 14px 14px 4px;padding:16px;font-size:14px;line-height:1.7}
+  .bubble.a h4{font-size:14px;margin-bottom:8px;display:flex;align-items:center;gap:8px}
+  .round-badge{font-size:11px;color:var(--primary);background:#EEF1FF;padding:2px 8px;border-radius:10px}
+  table{border-collapse:collapse;width:100%;font-size:13px;margin:8px 0}
+  th,td{border:1px solid var(--border);padding:6px 10px;text-align:left}
+  th{background:#F7F8FC}
+  .answer-foot{display:flex;gap:12px;margin-top:12px;font-size:12px;color:var(--sub)}
+  .answer-foot span{cursor:pointer}
+  .followup{max-width:760px;display:flex;gap:8px;margin-top:8px}
+  .followup input{flex:1;height:38px;border-radius:10px;border:1px solid var(--border);padding:0 14px;font-size:13px;outline:none}
+  .followup button{height:38px;padding:0 18px;border:none;border-radius:10px;background:var(--primary);color:#fff;cursor:pointer;font-size:13px}
+  .star{color:#F5A623}
+</style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="logo"><div class="logo-badge">U</div><span>uTopilot</span></div>
+    <div class="nav-item active">💬 问答</div>
+    <div class="nav-item">⭐ 收藏</div>
+    <div class="nav-item">🤖 模型管理</div>
+    <div class="nav-item">✏️ 提示词模板</div>
+    <div class="nav-item">⚙️ 设置</div>
+    <div class="version">v1.0.0-beta</div>
+  </aside>
+  <div class="main">
+    <div class="topbar">
+      <h2>问答</h2>
+      <div class="search">🔍 搜索问答记录…</div>
+    </div>
+    <div class="content">
+      <div class="list-pane">
+        <div class="date-group">今天</div>
+        <div class="session-item active">
+          <div class="t">肺部 CT 结节影像特征解读</div>
+          <div class="m"><span class="tag scissor">✂ 划词</span><span>医学影像</span><span>3 轮</span></div>
+        </div>
+        <div class="session-item">
+          <div class="t">Transformer 注意力机制推导</div>
+          <div class="m"><span class="tag">快速</span><span>人工智能</span><span>1 轮</span></div>
+        </div>
+        <div class="date-group">昨天</div>
+        <div class="session-item">
+          <div class="t">TCP 三次握手与 TIME_WAIT</div>
+          <div class="m"><span class="tag">快速</span><span>计算机科学</span><span>2 轮</span></div>
+        </div>
+      </div>
+      <div class="detail">
+        <div class="bubble q">磨玻璃结节 8mm 边界不清需要怎么随访？</div>
+        <div class="bubble a">
+          <h4>🤖 第 1 次解答 <span class="round-badge">医学影像模板</span></h4>
+          <p>根据影像特征，建议如下随访策略：</p>
+          <table>
+            <tr><th>特征</th><th>评估</th><th>建议</th></tr>
+            <tr><td>大小 8mm</td><td>中等风险</td><td>3 个月复查薄层 CT</td></tr>
+            <tr><td>边界不清</td><td>需关注</td><td>建议胸外科会诊</td></tr>
+          </table>
+          <p>⚠️ 以上为 AI 辅助参考，不能替代专业医生诊断。</p>
+          <div class="answer-foot"><span class="star">★ 已收藏</span><span>📋 复制</span><span>⬇ 导出</span></div>
+          <div class="followup"><input placeholder="继续追问，结果将累积在此会话…"><button>检索</button></div>
+        </div>
+        <div class="bubble a">
+          <h4>🤖 第 2 次解答（累积） <span class="round-badge">继续追问</span></h4>
+          <p>随访期间若出现实性成分增多或体积倍增时间 &lt; 400 天，应提前干预；微小实性成分 &lt; 25% 仍可按 3 个月周期观察……</p>
+          <div class="answer-foot"><span class="star">★ 收藏</span><span>📋 复制</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

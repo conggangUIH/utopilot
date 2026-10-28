@@ -1,0 +1,1031 @@
+"""W1 主窗口（PRD 3.3）。
+
+左导航 220px + 右内容区（顶栏 56px + 页签 + 状态栏）。
+五个页签：问答 / 收藏 / 模型 / 模板 / 设置。
+会话记录与收藏夹都支持关键字检索（§10.1）。
+"""
+import os
+import time
+
+from PyQt5.QtCore import QSize, Qt, QTimer
+from PyQt5.QtGui import QFont
+from PyQt5.QtWidgets import (
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMenu, QPushButton, QSpinBox, QStackedWidget, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from .. import config, errors, probe, router, search, store, theme
+from .chat_panel import ChatPanel
+from .chrome import FramelessWindow
+from .dialogs import ConfirmDialog, InputDialog, ProviderDialog, TemplateDialog
+from .widgets import EmptyState, ProgressLine, Spinner, TwoLineDelegate
+
+PAGES = [("chat", "💬", "问答"), ("fav", "⭐", "收藏"),
+         ("models", "🤖", "模型"), ("tpl", "✏️", "模板"), ("set", "⚙", "设置")]
+PLACEHOLDER = {
+    "chat": "搜索问答内容", "fav": "搜索收藏",
+    "models": "搜索 Provider / 模型", "tpl": "搜索模板", "set": "",
+}
+TITLE = {"chat": "问答", "fav": "收藏", "models": "模型管理", "tpl": "提示词模板", "set": "设置"}
+
+
+class MainWindow(FramelessWindow):
+    def __init__(self, controller):
+        super().__init__(controller, title="uTopilot", subtitle="主窗口",
+                         controls=("min", "max", "close"),
+                         min_size=config.MAIN_MIN, resizable=True)
+        self.setObjectName("Root")
+        self._page = "chat"
+        self._query = ""
+        self._sessions = []
+        self._favs = []
+        self._folders = []
+        self._cur_sid = ""
+        self._syncing = False          # 防止「选中 → load → 列表重建 → 再选中」回环
+        self.probe_worker = None
+
+        root = QHBoxLayout(self.content)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._build_nav())
+
+        right = QWidget(self.content)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(0)
+        rv.addWidget(self._build_topbar())
+        self.stack = QStackedWidget(right)
+        rv.addWidget(self.stack, 1)
+        rv.addWidget(self._build_status())
+        root.addWidget(right, 1)
+
+        self.stack.addWidget(self._build_chat_page())
+        self.stack.addWidget(self._build_fav_page())
+        self.stack.addWidget(self._build_model_page())
+        self.stack.addWidget(self._build_tpl_page())
+        self.stack.addWidget(self._build_set_page())
+
+        self.restore_geometry("mainWin", config.MAIN_SIZE)
+        self._bind()
+        self.goto("chat")
+        self.load_sessions()
+        self.load_favorites()
+        self.load_templates()
+        self.load_providers()
+
+    # ================= 骨架 =================
+    def _build_nav(self):
+        nav = QWidget(self.content)
+        nav.setObjectName("Nav")
+        nav.setFixedWidth(220)
+        v = QVBoxLayout(nav)
+        v.setContentsMargins(12, 14, 12, 10)
+        v.setSpacing(4)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        badge = QLabel("U", nav, objectName="TitleBadge")
+        badge.setFixedSize(24, 24)
+        badge.setAlignment(Qt.AlignCenter)
+        head.addWidget(badge)
+        name = QLabel("uTopilot", nav, objectName="LogoName")
+        head.addWidget(name)
+        head.addStretch(1)
+        v.addLayout(head)
+        v.addSpacing(14)
+
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        self.nav_btns = {}
+        for key, icon, label in PAGES:
+            b = QPushButton(f"{icon}  {label}", nav, objectName="NavItem")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(38)
+            self.nav_group.addButton(b)
+            self.nav_btns[key] = b
+            v.addWidget(b)
+        v.addStretch(1)
+
+        div = QFrame(nav, objectName="NavDivider")
+        div.setFixedHeight(1)
+        v.addWidget(div)
+        v.addSpacing(6)
+        ver = QLabel(f"v{config.VERSION}", nav, objectName="NavVer")
+        v.addWidget(ver)
+        return nav
+
+    def _build_topbar(self):
+        bar = QWidget(self.content)
+        bar.setObjectName("TopBar")
+        bar.setFixedHeight(56)
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(18, 0, 16, 0)
+        h.setSpacing(10)
+        self.page_title = QLabel("问答", bar, objectName="PageTitle")
+        h.addWidget(self.page_title)
+        h.addStretch(1)
+        self.search = SearchEdit(bar)
+        self.search.setObjectName("Search")
+        self.search.setFixedWidth(240)
+        self.search.setClearButtonEnabled(True)
+        self.search.setPlaceholderText(PLACEHOLDER["chat"])
+        h.addWidget(self.search)
+        return bar
+
+    def _build_status(self):
+        self.status = QLabel("", self.content)
+        self.status.setObjectName("Tiny")
+        self.status.setFixedHeight(26)
+        self.status.setContentsMargins(18, 0, 16, 0)
+        self.status.setStyleSheet(
+            f"background:{theme.tokens()['card']};border-top:1px solid {theme.tokens()['border']};")
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(lambda: self.status.setText(""))
+        return self.status
+
+    def _bind(self):
+        for key, _, _ in PAGES:
+            self.nav_btns[key].clicked.connect(lambda _, k=key: self.goto(k))
+        self.search.textChanged.connect(self._on_search)
+        self.search.returnPressed.connect(lambda: None)
+
+    # ================= 页签切换 =================
+    def goto(self, page, session_id=None):
+        if page not in self.nav_btns:
+            page = "chat"
+        self._page = page
+        self.nav_btns[page].setChecked(True)
+        self.stack.setCurrentIndex([p[0] for p in PAGES].index(page))
+        self.page_title.setText(TITLE[page])
+        is_set = page == "set"
+        self.search.setVisible(not is_set)
+        self.search.setPlaceholderText(PLACEHOLDER[page])
+        if not is_set:
+            self.search.setVisible(True)
+        if page == "chat" and session_id:
+            self._cur_sid = session_id
+            self.chat.select_session(session_id)
+        if page in ("chat", "fav", "models", "tpl"):
+            self._apply_search(self.search.text())
+
+    def _on_search(self, text):
+        self._query = text
+        self._apply_search(text)
+
+    def _apply_search(self, q):
+        if self._page == "chat":
+            self._render_sessions(q)
+        elif self._page == "fav":
+            self._render_favs(q)
+        elif self._page == "models":
+            self._filter_models(q)
+        elif self._page == "tpl":
+            self._filter_tpl(q)
+
+    def toast(self, text, kind="info"):
+        color = {"info": theme.tokens()["sub"], "ok": theme.tokens()["ok"],
+                 "warn": theme.tokens()["warn"], "error": theme.tokens()["danger"]}[kind]
+        self.status.setStyleSheet(
+            f"background:{theme.tokens()['card']};border-top:1px solid {theme.tokens()['border']};"
+            f"color:{color};")
+        self.status.setText("  " + text)
+        self._status_timer.start(2600)
+
+    def closeEvent(self, e):
+        self.save_geometry("mainWin")
+        e.ignore()
+        self.hide()                      # W1-R2：关闭 = 隐藏到托盘
+        self.c.on_main_hidden()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            if self.search.text():
+                self.search.clear()
+            else:
+                self.search.clearFocus()
+            return
+        if e.key() == Qt.Key_N and e.modifiers() & Qt.ControlModifier:
+            self.chat.new_session()
+            return
+        if e.key() == Qt.Key_K and e.modifiers() & Qt.ControlModifier:
+            self.search.setFocus()
+            self.search.selectAll()
+            return
+        if e.key() == Qt.Key_W and e.modifiers() & Qt.ControlModifier:
+            self.hide()
+            return
+        super().keyPressEvent(e)
+
+    # ================= 问答页 =================
+    def _build_chat_page(self):
+        page = QWidget(self.content)
+        h = QHBoxLayout(page)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+
+        left = QWidget(page)
+        left.setFixedWidth(300)
+        left.setObjectName("Card")
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(10, 10, 10, 10)
+        lv.setSpacing(8)
+
+        head = QHBoxLayout()
+        self.sess_count = QLabel("0 条记录", left, objectName="Tiny")
+        head.addWidget(self.sess_count)
+        head.addStretch(1)
+        new_btn = QPushButton("＋ 新建", left, objectName="GhostMini")
+        new_btn.clicked.connect(self._new_session)
+        head.addWidget(new_btn)
+        lv.addLayout(head)
+
+        self.sess_list = QListWidget(left)
+        self.sess_list.setItemDelegate(TwoLineDelegate(self.sess_list))
+        self.sess_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.sess_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.sess_list.customContextMenuRequested.connect(self._sess_menu)
+        self.sess_list.currentItemChanged.connect(self._on_sess_selected)
+        lv.addWidget(self.sess_list, 1)
+
+        self.sess_empty = EmptyState("🗂", "还没有问答记录",
+                                     "在右侧输入问题，或用 Alt+Space 快速提问", left)
+        lv.addWidget(self.sess_empty)
+        h.addWidget(left)
+
+        self.chat = ChatPanel(self.c, source="main", input_on_top=False, show_meta=False)
+        self.chat.toast.connect(self.toast)
+        self.chat.need_error.connect(lambda err: self.c.error_center.show(err, self))
+        self.chat.session_changed.connect(self._on_chat_session_changed)
+        self.chat.busy_changed.connect(lambda b: None)
+        h.addWidget(self.chat, 1)
+
+        self._render_sessions()
+        return page
+
+    def load_sessions(self):
+        self._sessions = store.get_sessions()
+        self._render_sessions()
+
+    def _render_sessions(self, q=""):
+        self.sess_list.blockSignals(True)
+        self.sess_list.clear()
+        t = theme.tokens()
+        shown = 0
+        for s in self._sessions:
+            hit, snip = search.session_hit(s, q) if q else (True, "")
+            if not hit:
+                continue
+            title = (s.get("title") or "未命名对话").strip()[:40]
+            if q and snip:
+                sub = search.highlight(snip, q, t["primary"])
+            else:
+                src = config.SOURCE_LABEL.get(s.get("source"), "主窗口")
+                sub = f"{src} · {len(s.get('rounds') or [])} 轮"
+            it = QListWidgetItem(title)
+            it.setData(Qt.UserRole, s["id"])
+            it.setData(Qt.UserRole + 1, sub)
+            self.sess_list.addItem(it)
+            shown += 1
+        self.sess_list.blockSignals(False)
+        total = len(self._sessions)
+        self.sess_count.setText(f"匹配 {shown} 项 / 共 {total} 项" if q else f"{total} 条记录")
+        self.sess_empty.setVisible(shown == 0)
+        self.sess_empty.set_text(
+            "🔍" if q else "🗂",
+            f"没有匹配「{q}」的问答" if q else "还没有问答记录",
+            "换个关键词，或点右侧「清空搜索」" if q else "在右侧输入问题，或用 Alt+Space 快速提问",
+        )
+        self.sess_list.setVisible(shown > 0)
+        if q and shown == 0:
+            self.toast(f"没有匹配「{q}」的问答", "warn")
+        if self._cur_sid:
+            self.select_session(self._cur_sid, silent=True)
+
+    def select_session(self, sid, silent=False):
+        self._cur_sid = sid
+        for i in range(self.sess_list.count()):
+            it = self.sess_list.item(i)
+            if it.data(Qt.UserRole) == sid:
+                self.sess_list.setCurrentItem(it)
+                if not silent:
+                    self.chat.load(sid)
+                return
+
+    def _on_sess_selected(self, cur, prev):
+        if cur is None or self._syncing:
+            return
+        sid = cur.data(Qt.UserRole)
+        if sid == self._cur_sid and (self.chat.session or {}).get("id") == sid:
+            return
+        self._cur_sid = sid
+        self._syncing = True
+        try:
+            self.chat.load(sid)
+        finally:
+            self._syncing = False
+
+    def _on_chat_session_changed(self, sid):
+        if self._syncing:
+            return                     # 由 load 引发，无需回灌列表
+        self._cur_sid = sid
+        self.load_sessions()
+        if sid:
+            self.select_session(sid, silent=True)
+
+    def _new_session(self):
+        self._cur_sid = ""
+        self.sess_list.clearSelection()
+        self.chat.new_session()
+        self.toast("已开始新的问答", "info")
+
+    def _sess_menu(self, pos):
+        it = self.sess_list.itemAt(pos)
+        if it is None:
+            return
+        sid = it.data(Qt.UserRole)
+        m = QMenu(self)
+        m.addAction("查看这次问答").triggered.connect(lambda: self.select_session(sid) or self.chat.load(sid))
+        m.addSeparator()
+        m.addAction("删除这次问答").triggered.connect(lambda: self._delete_session(sid))
+        m.exec_(self.sess_list.mapToGlobal(pos))
+
+    def _delete_session(self, sid):
+        dlg = ConfirmDialog("删除问答", "删除后不可恢复，确定删除这条问答记录吗？", "删除", self)
+        if dlg.exec_() != dlg.Accepted:
+            return
+        store.delete_session(sid)
+        if sid == self._cur_sid:
+            self._cur_sid = ""
+            self.chat.new_session()
+        self.load_sessions()
+        self.toast("已删除", "ok")
+
+    # ================= 收藏页 =================
+    def _build_fav_page(self):
+        page = QWidget(self.content)
+        v = QVBoxLayout(page)
+        v.setContentsMargins(18, 14, 18, 12)
+        v.setSpacing(10)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.folder = QComboBox(page)
+        self.folder.setMinimumWidth(180)
+        self.folder.currentIndexChanged.connect(lambda _: self._render_favs(self._query))
+        row.addWidget(self.folder)
+        add = QPushButton("＋ 新建收藏夹", page, objectName="Ghost")
+        add.clicked.connect(self._new_folder)
+        row.addWidget(add)
+        self.fav_count = QLabel("", page, objectName="Tiny")
+        row.addWidget(self.fav_count)
+        row.addStretch(1)
+        cp = QPushButton("复制选中", page, objectName="Ghost")
+        cp.clicked.connect(self._copy_fav)
+        row.addWidget(cp)
+        rm = QPushButton("删除选中", page, objectName="Danger")
+        rm.clicked.connect(self._delete_fav)
+        row.addWidget(rm)
+        v.addLayout(row)
+
+        self.fav_list = QListWidget(page)
+        self.fav_list.setItemDelegate(TwoLineDelegate(self.fav_list, 11.5))
+        self.fav_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.fav_list.itemDoubleClicked.connect(lambda it: self._copy_fav())
+        v.addWidget(self.fav_list, 1)
+
+        self.fav_empty = EmptyState("⭐", "暂无收藏",
+                                    "在问答或快速面板中点击「★ 收藏」即可保存", page)
+        v.addWidget(self.fav_empty)
+        return page
+
+    def load_favorites(self):
+        self._favs = store.get_favorites()
+        self._folders = store.get_folders()
+        cur = self.folder.currentData()
+        self.folder.blockSignals(True)
+        self.folder.clear()
+        self.folder.addItem(f"全部收藏（{len(self._favs)}）", None)
+        for f in self._folders:
+            n = sum(1 for x in self._favs if x.get("folder_id") == f["id"])
+            self.folder.addItem(f"{f['name']}（{n}）", f["id"])
+        i = self.folder.findData(cur)
+        self.folder.setCurrentIndex(max(0, i))
+        self.folder.blockSignals(False)
+        self._render_favs(self._query)
+
+    def _render_favs(self, q=""):
+        fid = self.folder.currentData()
+        self.fav_list.clear()
+        t = theme.tokens()
+        sess_titles = {s["id"]: (s.get("title") or "") for s in self._sessions}
+        folder_names = {f["id"]: f["name"] for f in self._folders}
+        shown = 0
+        for f in self._favs:
+            if fid and f.get("folder_id") != fid:
+                continue
+            hit, snip = search.favorite_hit(
+                f, q, sess_titles.get(f.get("session_id"), ""),
+                folder_names.get(f.get("folder_id"), ""))
+            if not hit:
+                continue
+            note = (f.get("note") or "").replace("\n", " ").strip()
+            title = note[:56] or "（空白收藏）"
+            if q and snip:
+                sub = search.highlight(snip, q, t["primary"])
+            else:
+                sub = folder_names.get(f.get("folder_id"), "默认收藏夹")
+                if f.get("session_id") in sess_titles:
+                    sub += " · " + (sess_titles[f["session_id"]] or "未命名对话")[:24]
+            it = QListWidgetItem(title)
+            it.setData(Qt.UserRole, f["id"])
+            it.setData(Qt.UserRole + 1, sub)
+            self.fav_list.addItem(it)
+            shown += 1
+        self.fav_count.setText(
+            f"匹配 {shown} 项 / 共 {len(self._favs)} 项" if q else f"共 {len(self._favs)} 项")
+        self._refresh_folder_labels(q, sess_titles, folder_names)
+        self.fav_empty.setVisible(shown == 0)
+        self.fav_empty.set_text(
+            "🔍" if q else "⭐",
+            f"没有匹配「{q}」的收藏" if q else "暂无收藏",
+            "换个关键词" if q else "在问答或快速面板中点击「★ 收藏」即可保存")
+        self.fav_list.setVisible(shown > 0)
+
+    def _refresh_folder_labels(self, q, sess_titles, folder_names):
+        """检索时下拉项显示「命中数」（W1-F5）。"""
+        self.folder.blockSignals(True)
+        self.folder.setItemText(0, f"全部收藏（{sum(1 for f in self._favs if search.favorite_hit(f, q, sess_titles.get(f.get('session_id'), ''), folder_names.get(f.get('folder_id'), ''))[0])}）"
+                             if q else f"全部收藏（{len(self._favs)}）")
+        for i in range(1, self.folder.count()):
+            fid = self.folder.itemData(i)
+            name = folder_names.get(fid, "收藏夹")
+            rows = [f for f in self._favs if f.get("folder_id") == fid]
+            if q:
+                n = sum(1 for f in rows
+                        if search.favorite_hit(f, q, sess_titles.get(f.get("session_id"), ""), name)[0])
+            else:
+                n = len(rows)
+            self.folder.setItemText(i, f"{name}（{n}）")
+        self.folder.blockSignals(False)
+
+    def _cur_fav(self):
+        it = self.fav_list.currentItem()
+        if it is None:
+            self.toast("请先选择一条收藏", "warn")
+            return None
+        fid = it.data(Qt.UserRole)
+        return next((x for x in self._favs if x["id"] == fid), None)
+
+    def _copy_fav(self):
+        f = self._cur_fav()
+        if not f:
+            return
+        from PyQt5.QtWidgets import QApplication
+        QApplication.clipboard().setText(f.get("note") or "")
+        self.toast("已复制到剪贴板", "ok")
+
+    def _delete_fav(self):
+        f = self._cur_fav()
+        if not f:
+            return
+        if ConfirmDialog("删除收藏", "确定删除这条收藏吗？", "删除", self).exec_() != 1:
+            return
+        store.delete_favorite(f["id"])
+        self.load_favorites()
+        self.toast("已删除", "ok")
+
+    def _new_folder(self):
+        d = InputDialog("新建收藏夹", "收藏夹名称", "", self)
+        if d.exec_() != 1:
+            return
+        name = d.edit.text().strip()
+        if not name:
+            return
+        store.add_folder(name)
+        self.load_favorites()
+        self.toast(f"已创建收藏夹「{name}」", "ok")
+
+    # ================= 模型页 =================
+    def _build_model_page(self):
+        page = QWidget(self.content)
+        v = QVBoxLayout(page)
+        v.setContentsMargins(18, 14, 18, 12)
+        v.setSpacing(10)
+
+        # Provider 卡片
+        card = QFrame(page, objectName="Card")
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(12, 10, 12, 10)
+        cv.setSpacing(8)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(QLabel("Provider", card, objectName="SectionTitle"))
+        row.addStretch(1)
+        for text, obj, slot in (
+            ("＋ 添加", "GhostMini", self._add_provider),
+            ("编辑", "GhostMini", self._edit_provider),
+            ("删除", "GhostMini", self._del_provider),
+        ):
+            b = QPushButton(text, card, objectName=obj)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        self.probe_btn = QPushButton("探测模型", card, objectName="Primary")
+        self.probe_btn.clicked.connect(self._start_probe)
+        row.addWidget(self.probe_btn)
+        cv.addLayout(row)
+
+        self.prov_list = QListWidget(card)
+        self.prov_list.setFixedHeight(96)
+        self.prov_list.currentItemChanged.connect(lambda *_: self._render_models())
+        cv.addWidget(self.prov_list)
+
+        self.probe_line = ProgressLine(card)
+        self.probe_line.canceled.connect(self._cancel_probe)
+        cv.addWidget(self.probe_line)
+        v.addWidget(card)
+
+        # 路由
+        rrow = QHBoxLayout()
+        rrow.setSpacing(8)
+        rrow.addWidget(QLabel("路由模式", page, objectName="Tiny"))
+        self.mode_combo = QComboBox(page)
+        self.mode_combo.addItem("自动（按延迟择优）", "auto")
+        self.mode_combo.addItem("手动（用默认模型）", "manual")
+        self.mode_combo.currentIndexChanged.connect(self._save_mode)
+        rrow.addWidget(self.mode_combo)
+        self.route_hint = QLabel("", page, objectName="Tiny")
+        rrow.addWidget(self.route_hint, 1)
+        v.addLayout(rrow)
+
+        self.model_table = QTableWidget(0, 6, page)
+        self.model_table.setHorizontalHeaderLabels(["模型", "延迟", "上下文", "能力", "状态", "默认"])
+        self.model_table.verticalHeader().setVisible(False)
+        self.model_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.model_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.model_table.setSelectionMode(QAbstractItemView.SingleSelection)
+        hh = self.model_table.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        for i in (1, 2, 3, 4, 5):
+            hh.setSectionResizeMode(i, QHeaderView.ResizeToContents)
+        v.addWidget(self.model_table, 1)
+
+        brow = QHBoxLayout()
+        brow.addStretch(1)
+        d = QPushButton("设为默认（选中行）", page, objectName="Ghost")
+        d.clicked.connect(self._set_default_model)
+        brow.addWidget(d)
+        v.addLayout(brow)
+        return page
+
+    def load_providers(self):
+        self.prov_list.blockSignals(True)
+        self.prov_list.clear()
+        for p in store.get_providers():
+            it = QListWidgetItem(f"{p.get('name', '未命名')} — {p.get('base_url', '')}")
+            it.setData(Qt.UserRole, p["id"])
+            self.prov_list.addItem(it)
+        self.prov_list.blockSignals(False)
+        if self.prov_list.count():
+            self.prov_list.setCurrentRow(0)
+        mode = store.get_settings().get("routing.mode", "auto")
+        self.mode_combo.blockSignals(True)
+        i = self.mode_combo.findData(mode)
+        self.mode_combo.setCurrentIndex(max(0, i))
+        self.mode_combo.blockSignals(False)
+        self._render_models()
+
+    def _cur_provider(self):
+        it = self.prov_list.currentItem()
+        if it is None:
+            return None
+        pid = it.data(Qt.UserRole)
+        return next((p for p in store.get_providers() if p["id"] == pid), None)
+
+    def _render_models(self):
+        p = self._cur_provider()
+        rows = [m for m in store.get_models() if p and m.get("provider_id") == p["id"]]
+        rows.sort(key=lambda m: (not m.get("ok"), m.get("ttft_ms") or 10 ** 9, m["model_name"]))
+        self.model_table.setRowCount(0)
+        for m in rows:
+            r = self.model_table.rowCount()
+            self.model_table.insertRow(r)
+            cells = [
+                m["model_name"],
+                f"{m['ttft_ms']} ms" if m.get("ttft_ms") else ("超时" if m.get("ok") is False and (m.get("error") or "").startswith("超时") else ("失败" if m.get("ok") is False else "—")),
+                str(m.get("context_window") or "—"),
+                "视觉" if m.get("vision") else "基础",
+                "可用" if m.get("ok") else ("未探测" if m.get("ok") is None else "不可用"),
+                "★" if m.get("is_default") else "",
+            ]
+            for c, val in enumerate(cells):
+                it = QTableWidgetItem(str(val))
+                if c == 0:
+                    it.setData(Qt.UserRole, m["id"])
+                if c in (1, 2, 4, 5):
+                    it.setTextAlignment(Qt.AlignCenter)
+                self.model_table.setItem(r, c, it)
+        self._filter_models(self._query if self._page == "models" else "")
+
+    def _filter_models(self, q):
+        toks = search.tokens(q)
+        shown = 0
+        for r in range(self.model_table.rowCount()):
+            text = " ".join(self.model_table.item(r, c).text()
+                            for c in (0, 3, 4) if self.model_table.item(r, c))
+            ok = all(t in text.lower() for t in toks) if toks else True
+            self.model_table.setRowHidden(r, not ok)
+            shown += 1 if ok else 0
+        p = self._cur_provider()
+        n_ok = sum(1 for m in store.get_models()
+                   if p and m.get("provider_id") == p["id"] and m.get("ok"))
+        self.route_hint.setText(f"可用 {n_ok} 个 · 显示 {shown} 个" if toks else f"可用 {n_ok} 个模型")
+
+    def _save_mode(self):
+        store.save_settings({"routing.mode": self.mode_combo.currentData()})
+        self.toast(f"路由模式：{self.mode_combo.currentText()}", "ok")
+
+    def _add_provider(self):
+        d = ProviderDialog()
+        if d.exec_() != d.Accepted:
+            return
+        store.upsert_provider(d.data())
+        self.load_providers()
+        self.toast("已保存 Provider", "ok")
+
+    def _edit_provider(self):
+        p = self._cur_provider()
+        if not p:
+            self.toast("请先选择一个 Provider", "warn")
+            return
+        d = ProviderDialog(p)
+        if d.exec_() != d.Accepted:
+            return
+        data = d.data()
+        data["id"] = p["id"]
+        if "api_key" not in data:
+            data["api_key"] = p.get("api_key", "")
+        store.upsert_provider(data)
+        self.load_providers()
+        self.toast("已保存 Provider", "ok")
+
+    def _del_provider(self):
+        p = self._cur_provider()
+        if not p:
+            self.toast("请先选择一个 Provider", "warn")
+            return
+        if ConfirmDialog("删除 Provider",
+                         f"将同时删除「{p.get('name')}」下的所有模型与探测记录，确定吗？",
+                         "删除", self).exec_() != 1:
+            return
+        store.delete_provider(p["id"])
+        self.load_providers()
+        self.toast("已删除 Provider", "ok")
+
+    def _start_probe(self):
+        p = self._cur_provider()
+        if not p:
+            self.toast("请先添加 Provider", "warn")
+            return
+        if self.probe_worker is not None and self.probe_worker.isRunning():
+            return
+        s = store.get_settings()
+        self.probe_btn.setEnabled(False)
+        self.probe_btn.setText("探测中…")
+        self.probe_line.reset()
+        self.probe_line.start(1, "正在获取模型列表…")
+        self.probe_worker = probe.ProbeWorker(
+            p, concurrency=s.get("probe.concurrency", 4), timeout=s.get("probe.timeout", 15))
+        self.probe_worker.progress.connect(self._on_probe_progress)
+        self.probe_worker.finished_ok.connect(self._on_probe_done)
+        self.probe_worker.failed.connect(self._on_probe_failed)
+        self.probe_worker.canceled.connect(self._on_probe_canceled)
+        self.probe_worker.start()
+
+    def _on_probe_progress(self, done, total, current):
+        if total <= 0:
+            return
+        self.probe_line.show()
+        txt = f"已测 {done} / {total}" + (f" · 正在测 {current}" if current and done < total else "")
+        self.probe_line.update(done, total, txt)
+
+    def _on_probe_done(self, info):
+        self.probe_btn.setEnabled(True)
+        self.probe_btn.setText("探测模型")
+        self.probe_line.finish(
+            f"✓ 完成 {info['total']} 个模型，{info['ok']} 个可用 · {info['ms'] / 1000:.1f}s")
+        self._render_models()
+        self.toast(f"探测完成：{info['ok']}/{info['total']} 可用", "ok")
+
+    def _on_probe_failed(self, err):
+        self.probe_btn.setEnabled(True)
+        self.probe_btn.setText("探测模型")
+        self.probe_line.fail("探测失败")
+        self.c.error_center.show(err, self)
+
+    def _on_probe_canceled(self, info):
+        self.probe_btn.setEnabled(True)
+        self.probe_btn.setText("探测模型")
+        self.probe_line.fail(f"已取消（完成 {info['done']}/{info['total']}）")
+        self._render_models()
+        self.toast("已取消探测，已完成的结果已保留", "warn")
+
+    def _cancel_probe(self):
+        if self.probe_worker is not None:
+            self.probe_worker.cancel()
+
+    def _set_default_model(self):
+        r = self.model_table.currentRow()
+        if r < 0:
+            self.toast("请先选择一行模型", "warn")
+            return
+        it = self.model_table.item(r, 0)
+        store.set_default_model(it.data(Qt.UserRole))
+        self._render_models()
+        self.toast(f"默认模型已设为 {it.text()}", "ok")
+
+    # ================= 模板页 =================
+    def _build_tpl_page(self):
+        page = QWidget(self.content)
+        v = QVBoxLayout(page)
+        v.setContentsMargins(18, 14, 18, 12)
+        v.setSpacing(10)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("全部模板", page, objectName="SectionTitle"))
+        self.tpl_count = QLabel("", page, objectName="Tiny")
+        row.addWidget(self.tpl_count)
+        row.addStretch(1)
+        for text, obj, slot in (
+            ("＋ 新建", "GhostMini", self._add_tpl),
+            ("编辑", "GhostMini", self._edit_tpl),
+            ("删除", "GhostMini", self._del_tpl),
+        ):
+            b = QPushButton(text, page, objectName=obj)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        v.addLayout(row)
+        self.tpl_list = QListWidget(page)
+        self.tpl_list.setItemDelegate(TwoLineDelegate(self.tpl_list))
+        self.tpl_list.itemDoubleClicked.connect(lambda _: self._edit_tpl())
+        v.addWidget(self.tpl_list, 1)
+        return page
+
+    def load_templates(self):
+        self.tpl_list.clear()
+        for t in store.get_templates():
+            it = QListWidgetItem(f"{t.get('icon', '✏️')} {t.get('name', '')}"
+                                 + ("（内置）" if t.get("isBuiltin") else ""))
+            it.setData(Qt.UserRole, t["id"])
+            prompt = (t.get("system_prompt") or "").replace("\n", " ")[:48]
+            it.setData(Qt.UserRole + 1, prompt)
+            self.tpl_list.addItem(it)
+        self.tpl_count.setText(f"{self.tpl_list.count()} 个")
+        self.chat.reload_templates()
+        self._filter_tpl(self._query if self._page == "tpl" else "")
+
+    def _filter_tpl(self, q):
+        toks = search.tokens(q)
+        shown = 0
+        for i in range(self.tpl_list.count()):
+            it = self.tpl_list.item(i)
+            tid = it.data(Qt.UserRole)
+            t = next((x for x in store.get_templates() if x["id"] == tid), {})
+            text = (t.get("name", "") + " " + (t.get("system_prompt") or "")).lower()
+            ok = all(k in text for k in toks) if toks else True
+            it.setHidden(not ok)
+            shown += 1 if ok else 0
+        self.tpl_count.setText(f"匹配 {shown} 项 / 共 {self.tpl_list.count()} 项" if toks
+                               else f"{self.tpl_list.count()} 个")
+
+    def _cur_tpl(self):
+        it = self.tpl_list.currentItem()
+        if it is None:
+            self.toast("请先选择一个模板", "warn")
+            return None
+        tid = it.data(Qt.UserRole)
+        return next((x for x in store.get_templates() if x["id"] == tid), None)
+
+    def _add_tpl(self):
+        d = TemplateDialog()
+        if d.exec_() != d.Accepted:
+            return
+        store.upsert_template(d.data())
+        self.load_templates()
+        self.toast("已保存模板", "ok")
+
+    def _edit_tpl(self):
+        t = self._cur_tpl()
+        if not t:
+            return
+        d = TemplateDialog(t)
+        if d.exec_() != d.Accepted:
+            return
+        store.upsert_template(d.data())
+        self.load_templates()
+        self.toast("已保存模板", "ok")
+
+    def _del_tpl(self):
+        t = self._cur_tpl()
+        if not t:
+            return
+        if t.get("isBuiltin"):
+            self.toast("内置模板不可删除，可先复制再修改副本", "warn")
+            return
+        if ConfirmDialog("删除模板", f"确定删除「{t.get('name')}」吗？", "删除", self).exec_() != 1:
+            return
+        store.delete_template(t["id"])
+        self.load_templates()
+        self.toast("已删除", "ok")
+
+    # ================= 设置页 =================
+    def _build_set_page(self):
+        page = QWidget(self.content)
+        v = QVBoxLayout(page)
+        v.setContentsMargins(18, 14, 18, 12)
+        v.setSpacing(10)
+
+        card1 = QFrame(page, objectName="Card")
+        c1 = QVBoxLayout(card1)
+        c1.setContentsMargins(14, 12, 14, 12)
+        c1.setSpacing(8)
+        c1.addWidget(QLabel("通用", card1, objectName="SectionTitle"))
+        r1 = QHBoxLayout()
+        r1.addWidget(QLabel("主题", card1))
+        self.theme_combo = QComboBox(card1)
+        self.theme_combo.addItem("亮色", "light")
+        self.theme_combo.addItem("暗色", "dark")
+        self.theme_combo.currentIndexChanged.connect(self._change_theme)
+        r1.addWidget(self.theme_combo)
+        r1.addSpacing(20)
+        self.autostart = QCheckBox("开机自启", card1)
+        self.autostart.stateChanged.connect(self._change_autostart)
+        r1.addWidget(self.autostart)
+        r1.addStretch(1)
+        c1.addLayout(r1)
+        v.addWidget(card1)
+
+        card2 = QFrame(page, objectName="Card")
+        c2 = QVBoxLayout(card2)
+        c2.setContentsMargins(14, 12, 14, 12)
+        c2.setSpacing(6)
+        c2.addWidget(QLabel("热键（点击后按组合键）", card2, objectName="SectionTitle"))
+        self.hk_edits = {}
+        for key, label in (("quick", "快速提问"), ("selection", "划词提问"), ("main", "主窗口")):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label, card2))
+            e = HotkeyEdit(card2)
+            e.setFixedWidth(200)
+            self.hk_edits[key] = e
+            row.addWidget(e)
+            row.addStretch(1)
+            c2.addLayout(row)
+        hkrow = QHBoxLayout()
+        hkrow.addStretch(1)
+        save_hk = QPushButton("保存热键", card2, objectName="Ghost")
+        save_hk.clicked.connect(self._save_hotkeys)
+        hkrow.addWidget(save_hk)
+        c2.addLayout(hkrow)
+        v.addWidget(card2)
+
+        card3 = QFrame(page, objectName="Card")
+        c3 = QVBoxLayout(card3)
+        c3.setContentsMargins(14, 12, 14, 12)
+        c3.setSpacing(8)
+        c3.addWidget(QLabel("数据", card3, objectName="SectionTitle"))
+        prow = QHBoxLayout()
+        self.data_path = QLabel(str(config.DATA_DIR), card3, objectName="Tiny")
+        self.data_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        prow.addWidget(self.data_path, 1)
+        openb = QPushButton("打开目录", card3, objectName="GhostMini")
+        openb.clicked.connect(self.c.open_data_dir)
+        prow.addWidget(openb)
+        c3.addLayout(prow)
+        note = QLabel("全部数据仅存本地，API Key 以机器绑定密钥加密，不会上传。", card3, objectName="Tiny")
+        c3.addWidget(note)
+        v.addWidget(card3)
+
+        card4 = QFrame(page, objectName="Card")
+        c4 = QVBoxLayout(card4)
+        c4.setContentsMargins(14, 12, 14, 12)
+        c4.setSpacing(6)
+        c4.addWidget(QLabel("高级", card4, objectName="SectionTitle"))
+        self.spin_conc = QSpinBox(card4)
+        self.spin_conc.setRange(1, 8)
+        self.spin_timeout = QSpinBox(card4)
+        self.spin_timeout.setRange(5, 60)
+        self.spin_timeout.setSuffix(" s")
+        self.spin_retry = QSpinBox(card4)
+        self.spin_retry.setRange(0, 5)
+        for label, w in (("探测并发", self.spin_conc), ("单模型探测超时", self.spin_timeout),
+                         ("换模型重试次数", self.spin_retry)):
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label, card4))
+            row.addWidget(w)
+            row.addStretch(1)
+            c4.addLayout(row)
+        arow = QHBoxLayout()
+        arow.addStretch(1)
+        save_a = QPushButton("保存高级设置", card4, objectName="Ghost")
+        save_a.clicked.connect(self._save_advanced)
+        arow.addWidget(save_a)
+        c4.addLayout(arow)
+        v.addWidget(card4)
+        v.addStretch(1)
+
+        self._load_settings()
+        return page
+
+    def _load_settings(self):
+        s = store.get_settings()
+        i = self.theme_combo.findData(s.get("theme", "light"))
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.setCurrentIndex(max(0, i))
+        self.theme_combo.blockSignals(False)
+        self.autostart.blockSignals(True)
+        self.autostart.setChecked(bool(s.get("autoStart")))
+        self.autostart.blockSignals(False)
+        hk = s.get("hotkeys") or config.DEFAULT_HOTKEYS
+        for k, e in self.hk_edits.items():
+            e.set_key(hk.get(k, ""))
+        self.spin_conc.setValue(int(s.get("probe.concurrency", 4)))
+        self.spin_timeout.setValue(int(s.get("probe.timeout", 15)))
+        self.spin_retry.setValue(int(s.get("routing.retryMax", 3)))
+
+    def _change_theme(self):
+        name = self.theme_combo.currentData()
+        self.c.apply_theme(name)
+        self.toast(f"已切换到{'暗色' if name == 'dark' else '亮色'}主题", "ok")
+
+    def _change_autostart(self, state):
+        on = bool(state)
+        self.c.set_autostart(on)
+        self.toast("已开启开机自启" if on else "已关闭开机自启", "ok")
+
+    def _save_hotkeys(self):
+        hk = {k: e.key() for k, e in self.hk_edits.items() if e.key()}
+        ok, failed = self.c.register_hotkeys(hk)
+        if failed:
+            self.toast(f"{failed} 注册失败，可能被其他程序占用", "error")
+        else:
+            store.save_settings({"hotkeys": hk})
+            self.toast("热键已保存", "ok")
+
+    def _save_advanced(self):
+        store.save_settings({
+            "probe.concurrency": self.spin_conc.value(),
+            "probe.timeout": self.spin_timeout.value(),
+            "routing.retryMax": self.spin_retry.value(),
+        })
+        self.toast("高级设置已保存", "ok")
+
+
+class SearchEdit(QLineEdit):
+    """搜索框：Esc 第一次清空、第二次失焦（W1-R6 / HS-16）。"""
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            if self.text():
+                self.clear()
+                QTimer.singleShot(0, self.setFocus)
+            else:
+                self.clearFocus()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+
+class HotkeyEdit(QLineEdit):
+    """点击后按组合键即记录（W1-S2）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setPlaceholderText("点击后按组合键")
+        self._keys = []
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta):
+            return
+        mods = []
+        if e.modifiers() & Qt.ControlModifier:
+            mods.append("Ctrl")
+        if e.modifiers() & Qt.AltModifier:
+            mods.append("Alt")
+        if e.modifiers() & Qt.ShiftModifier:
+            mods.append("Shift")
+        key = e.text().upper() if e.text() else ""
+        if not key:
+            from PyQt5.QtGui import QKeySequence
+            key = QKeySequence(e.key()).toString()
+        if not mods or not key:
+            return
+        self.setText("+".join(mods + [key]))
+
+    def set_key(self, text):
+        self.setText(text or "")
+
+    def key(self):
+        return self.text().strip()

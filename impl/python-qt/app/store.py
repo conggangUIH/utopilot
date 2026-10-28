@@ -1,0 +1,289 @@
+"""本地 JSON 存储 + API Key 加密（机器绑定的 Fernet）。
+
+写入采用「临时文件 + 原子替换」，避免进程中断导致文件半截（PRD DT-2）。
+"""
+import base64
+import hashlib
+import json
+import os
+import socket
+import time
+import uuid
+from pathlib import Path
+
+from cryptography.fernet import Fernet
+
+from . import config
+
+# ---------------- API Key 加密 ----------------
+_fernet = None
+
+
+def _machine_key() -> bytes:
+    seed = (socket.gethostname() + "|uih-topilot|" + "win").encode("utf-8")
+    return base64.urlsafe_b64encode(hashlib.sha256(seed).digest())
+
+
+def _f() -> Fernet:
+    global _fernet
+    if _fernet is None:
+        _fernet = Fernet(_machine_key())
+    return _fernet
+
+
+def encrypt_secret(v):
+    if v is None or v == "":
+        return v
+    return "enc::" + _f().encrypt(str(v).encode("utf-8")).decode("ascii")
+
+
+def decrypt_secret(v):
+    if not isinstance(v, str) or not v.startswith("enc::"):
+        return v  # 兼容旧明文
+    try:
+        return _f().decrypt(v[5:].encode("ascii")).decode("utf-8")
+    except Exception:
+        return ""
+
+
+# ---------------- 文件读写 ----------------
+def _path(key: str) -> Path:
+    return config.DATA_DIR / config.FILES[key]
+
+
+def _read(key, fallback):
+    p = _path(key)
+    try:
+        if not p.exists():
+            return fallback
+        return json.loads(p.read_text("utf-8"))
+    except Exception:
+        # 文件损坏：备份后回退默认，不丢用户可见数据（PRD DT-3）
+        try:
+            p.replace(p.with_suffix(".corrupt"))
+        except Exception:
+            pass
+        return fallback
+
+
+def _write(key, data):
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    p = _path(key)
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    os.replace(str(tmp), str(p))
+
+
+def uid() -> str:
+    return time.strftime("%y%m%d%H%M%S") + uuid.uuid4().hex[:6]
+
+
+# ---------------- 会话 / 轮次 ----------------
+def get_sessions():
+    return _read("sessions", [])
+
+
+def save_sessions(lst):
+    _write("sessions", lst)
+
+
+def get_session(sid):
+    return next((s for s in get_sessions() if s.get("id") == sid), None)
+
+
+def add_session(meta=None):
+    s = {"id": uid(), "created_at": int(time.time() * 1000), "title": "", "rounds": []}
+    if meta:
+        s.update(meta)
+    lst = get_sessions()
+    lst.insert(0, s)
+    save_sessions(lst)
+    return s
+
+
+def update_session(sid, patch):
+    lst = get_sessions()
+    s = next((x for x in lst if x["id"] == sid), None)
+    if s is None:
+        return None
+    s.update(patch or {})
+    save_sessions(lst)
+    return s
+
+
+def add_round(session_id, rnd):
+    lst = get_sessions()
+    s = next((x for x in lst if x["id"] == session_id), None)
+    if not s:
+        return None
+    r = {"id": uid(), "seq": len(s["rounds"]) + 1, "created_at": int(time.time() * 1000)}
+    r.update(rnd)
+    s["rounds"].append(r)
+    if not s.get("title") and rnd.get("question"):
+        s["title"] = str(rnd["question"]).strip()[:40]
+    save_sessions(lst)
+    return r
+
+
+def delete_session(sid):
+    save_sessions([x for x in get_sessions() if x["id"] != sid])
+
+
+# ---------------- 收藏 ----------------
+def get_folders():
+    f = _read("folders", None)
+    if not f:
+        f = [{"id": "default", "name": "默认收藏夹", "sort": 0}]
+        _write("folders", f)
+    return f
+
+
+def add_folder(name):
+    f = get_folders()
+    item = {"id": uid(), "name": name, "sort": len(f)}
+    f.append(item)
+    _write("folders", f)
+    return item
+
+
+def get_favorites():
+    return _read("favorites", [])
+
+
+def add_favorite(fav):
+    lst = get_favorites()
+    item = {"id": uid(), "created_at": int(time.time() * 1000)}
+    item.update(fav)
+    lst.insert(0, item)
+    _write("favorites", lst)
+    return item
+
+
+def delete_favorite(fid):
+    _write("favorites", [x for x in get_favorites() if x["id"] != fid])
+
+
+# ---------------- 提示词模板 ----------------
+def get_templates():
+    t = _read("templates", None)
+    from .templates import builtins
+    b = builtins()
+    if not t:
+        _write("templates", b)
+        return b
+    # 升级迁移：按 id 补齐新增内置模板，不覆盖用户模板与顺序（PRD TP-4）
+    ids = {x.get("id") for x in t}
+    missing = [x for x in b if x["id"] not in ids]
+    if missing:
+        t = list(t) + missing
+        _write("templates", t)
+    return t
+
+
+def save_templates(lst):
+    _write("templates", lst)
+
+
+def upsert_template(tpl):
+    lst = get_templates()
+    if tpl.get("id"):
+        i = next((k for k, x in enumerate(lst) if x["id"] == tpl["id"]), -1)
+        if i >= 0:
+            lst[i].update(tpl)
+        else:
+            lst.append(tpl)
+    else:
+        item = {"id": uid(), "isBuiltin": False, "icon": "✏️"}
+        item.update(tpl)
+        lst.append(item)
+    save_templates(lst)
+    return lst
+
+
+def delete_template(tid):
+    save_templates([x for x in get_templates() if x["id"] != tid or x.get("isBuiltin")])
+
+
+# ---------------- 大模型 Provider / Model ----------------
+def get_providers():
+    out = []
+    for p in _read("providers", []):
+        q = dict(p)
+        q["api_key"] = decrypt_secret(q.get("api_key"))
+        out.append(q)
+    return out
+
+
+def save_providers(lst):
+    out = []
+    for p in lst:
+        q = dict(p)
+        q["api_key"] = encrypt_secret(q.get("api_key"))
+        out.append(q)
+    _write("providers", out)
+
+
+def upsert_provider(p):
+    lst = _read("providers", [])
+    item = dict(p)
+    item["api_key"] = encrypt_secret(p.get("api_key"))
+    if item.get("id"):
+        i = next((k for k, x in enumerate(lst) if x["id"] == item["id"]), -1)
+        if i >= 0:
+            lst[i].update(item)
+        else:
+            lst.append(item)
+    else:
+        item.setdefault("enabled", True)
+        item.setdefault("protocol", "openai")
+        item["id"] = uid()
+        lst.append(item)
+    _write("providers", lst)
+    return get_providers()
+
+
+def delete_provider(pid):
+    _write("providers", [x for x in _read("providers", []) if x["id"] != pid])
+    save_models([m for m in get_models() if m.get("provider_id") != pid])
+
+
+def get_models():
+    return _read("models", [])
+
+
+def save_models(lst):
+    _write("models", lst)
+
+
+def models_of(provider_id):
+    return [m for m in get_models() if m.get("provider_id") == provider_id]
+
+
+def replace_models_of(provider_id, models):
+    """替换某 Provider 的模型列表，保留原默认标记（PRD MP-18）。"""
+    all_models = [m for m in get_models() if m.get("provider_id") != provider_id]
+    all_models.extend(models)
+    save_models(all_models)
+    return all_models
+
+
+def set_default_model(model_id):
+    models = get_models()
+    for m in models:
+        m["is_default"] = (m.get("id") == model_id)
+    save_models(models)
+    return models
+
+
+# ---------------- 设置 ----------------
+def get_settings():
+    s = dict(config.SETTINGS_DEFAULTS)
+    s.update(_read("settings", {}) or {})
+    return s
+
+
+def save_settings(patch):
+    s = _read("settings", {}) or {}
+    s.update(patch or {})
+    _write("settings", s)
+    return s

@@ -1,0 +1,28 @@
+# 文档索引
+
+本项目的文档分为**共享文档**与**版本专属文档**两类，避免互相污染。
+
+## 共享文档（`docs/`）
+
+| 文档 | 说明 | 状态 |
+|---|---|---|
+| [PRD-uTopilot.md](PRD-uTopilot.md) | **产品需求文档 v3.1**：五窗体 + W6 错误窗、交接流程与队列、智能探测与路由、失败换模型重试、进度反馈、关键字检索（记录/收藏）、数据契约、验收清单 | ✅ **唯一有效需求源** |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 工程架构、目录分层、单实现（PyQt5）决策 | ✅ 有效 |
+| [SHARED-CONTRACT.md](SHARED-CONTRACT.md) | 运行契约（Provider 协议 / 模板 / 主题 / 热键 / 存储路径） | ✅ 有效 |
+| [INTERACTION.md](INTERACTION.md) | 交互细则补充（已并入 PRD 第 3–7、10 章） | ⚠️ 历史参考 |
+| [SDD-uTopilot.md](SDD-uTopilot.md) | 初版设计文档（Electron 时代，含里程碑） | 🗄 已被 PRD v3.1 取代 |
+
+共享设计资产见 [`../design/`](../design/)；共享契约数据见 [`../shared/`](../shared/)。
+
+## 版本专属文档
+
+| 版本 | 文档 | 状态 |
+|---|---|---|
+| Python + PyQt5 | [`../impl/python-qt/README.md`](../impl/python-qt/README.md) | ✅ 活跃开发 |
+| Electron | [`../archive/electron/README.md`](../archive/electron/README.md) | 🗄 已归档冻结 |
+
+## 约定
+
+- **产品行为、交互细节、数据契约**只写在 `docs/`，不写进任何单一版本的 README。
+- **版本专属**的构建步骤、依赖、目录结构、已知问题写在各自的 README 中。
+- 实现与 PRD 冲突时，**先改 PRD 再改代码**，不允许「代码即规范」。

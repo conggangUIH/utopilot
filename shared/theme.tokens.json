@@ -1,0 +1,20 @@
+{
+  "brand": {
+    "primary": "#4F6BFF",
+    "accent": "#7C5CFF"
+  },
+  "light": {
+    "bg": "#F5F7FB",
+    "card": "#FFFFFF",
+    "text": "#1F2430",
+    "sub": "#6B7280",
+    "border": "#E8EBF2"
+  },
+  "dark": {
+    "bg": "#151922",
+    "card": "#1E2330",
+    "text": "#E6E9F0",
+    "sub": "#9AA3B2",
+    "border": "#2A3142"
+  }
+}

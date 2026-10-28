@@ -1,0 +1,235 @@
+"""主题：亮 / 暗 token 与全局 QSS。
+
+token 与 docs/PRD-uTopilot.md 第 13 章、shared/theme.tokens.json 保持一致。
+markdown 渲染（mdrender）也从此处取当前主题色，避免暗色下出现白底黑字。
+"""
+from string import Template
+
+from PyQt5.QtGui import QColor, QPalette
+
+LIGHT = dict(
+    bg="#F5F7FB", card="#FFFFFF", text="#1F2430", sub="#6B7280", border="#E8EBF2",
+    primary="#4F6BFF", accent="#7C5CFF", primaryh="#4058E0",
+    hover="#F0F3FF", activebg="#EEF1FF", inputbg="#FFFFFF",
+    danger="#E5484D", dangerf="#B3261E", dangerbg="#FDECEC", warn="#E8833A", warnbg="#FDF1E4",
+    ok="#2FA36B", okbg="#E8F6EE", scroll="#C9CFDD",
+    codebg="#0F172A", codetext="#E2E8F0", inlinecode="#EEF1F8",
+    qbg="rgba(79,107,255,0.08)", qline="#4F6BFF",
+    tablehead="#F2F4FA", cardbg="#F5F7FB",
+)
+
+DARK = dict(
+    bg="#151922", card="#1E2330", text="#E6E9F0", sub="#9AA3B2", border="#2A3142",
+    primary="#6E8BFF", accent="#8E7BFF", primaryh="#5878F0",
+    hover="#262D3C", activebg="#2A3346", inputbg="#1B2130",
+    danger="#FF6B6F", dangerf="#FF9A9D", dangerbg="#3A2326", warn="#F0A05A", warnbg="#3A2E22",
+    ok="#4CC38A", okbg="#1F3A2C", scroll="#3A4256",
+    codebg="#0F131C", codetext="#DCE3F0", inlinecode="#242B3A",
+    qbg="rgba(110,139,255,0.14)", qline="#6E8BFF",
+    tablehead="#232A39", cardbg="#1A1F2B",
+)
+
+_current = "light"
+
+
+def tokens():
+    """当前主题 token 字典。"""
+    return DARK if _current == "dark" else LIGHT
+
+
+_QSS = Template("""
+QWidget {
+    color: $text;
+    font-family: "Microsoft YaHei","Segoe UI","PingFang SC";
+    font-size: 13px;
+}
+QToolTip { background: $card; color: $text; border: 1px solid $border; padding: 4px 6px; border-radius: 6px; }
+
+/* ---------- 无边框窗口骨架 ---------- */
+#WinBody, #SessionRoot, #QuickRoot, #Root { background: $bg; }
+#TitleBar { background: $card; border-top-left-radius: 11px; border-top-right-radius: 11px; }
+#TitleBadge {
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 $primary,stop:1 $accent);
+    color: #ffffff; font-weight: 700; border-radius: 6px; font-size: 13px;
+}
+#TitleText { font-size: 13px; font-weight: 600; }
+#TitleSub { color: $sub; font-size: 12px; }
+QPushButton#WinBtn, QPushButton#WinBtnClose {
+    background: transparent; border: none; color: $sub; font-size: 13px;
+    border-radius: 0px;
+}
+QPushButton#WinBtn:hover { background: $hover; color: $text; }
+QPushButton#WinBtnClose:hover { background: $danger; color: #ffffff; }
+QPushButton#GhostMini {
+    background: transparent; border: none; color: $sub; padding: 4px 9px; border-radius: 6px;
+}
+QPushButton#GhostMini:hover { background: $hover; color: $primary; }
+QPushButton#GhostMini:checked { background: $activebg; color: $primary; }
+
+/* ---------- 导航 ---------- */
+#Nav { background: $card; border-right: 1px solid $border; border-bottom-left-radius: 11px; }
+#LogoName { font-size: 16px; font-weight: 600; color: $text; }
+#NavItem {
+    text-align: left; padding: 10px 14px; border: none; border-radius: 9px;
+    color: $sub; background: transparent;
+}
+#NavItem:hover { background: $hover; }
+#NavItem:checked { background: $activebg; color: $primary; font-weight: 600; }
+#NavVer { color: $sub; font-size: 11px; }
+#NavDivider { background: $border; }
+
+/* ---------- 顶栏 / 搜索 ---------- */
+#TopBar { background: $card; border-bottom: 1px solid $border; }
+#PageTitle { font-size: 15px; font-weight: 600; }
+QLineEdit#Search {
+    background: $bg; border: 1px solid $border; border-radius: 8px;
+    padding: 6px 10px; color: $text;
+}
+QLineEdit#Search:focus { border: 1px solid $primary; background: $card; }
+
+/* ---------- 通用控件 ---------- */
+QLineEdit, QComboBox, QPlainTextEdit, QTextEdit {
+    background: $inputbg; border: 1px solid $border; border-radius: 8px;
+    padding: 6px 9px; color: $text;
+    selection-background-color: $primary; selection-color: #ffffff;
+}
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus { border: 1px solid $primary; }
+QLineEdit:disabled, QComboBox:disabled { color: $sub; background: $hover; }
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox QAbstractItemView {
+    background: $card; border: 1px solid $border; padding: 4px;
+    selection-background-color: $activebg; selection-color: $primary; outline: none;
+}
+QTextBrowser, QTextEdit#AnswerView {
+    background: transparent; border: none; padding: 0px;
+}
+QTextBrowser#DocView {
+    background: $card; border: 1px solid $border; border-radius: 10px; padding: 10px;
+}
+
+QPushButton#Primary {
+    background: $primary; color: #ffffff; border: none; border-radius: 8px; padding: 7px 16px;
+    font-weight: 600;
+}
+QPushButton#Primary:hover { background: $primaryh; }
+QPushButton#Primary:pressed { background: $primaryh; }
+QPushButton#Primary:disabled { background: $border; color: $sub; }
+QPushButton#Ghost {
+    background: $hover; color: $primary; border: none; border-radius: 8px; padding: 6px 14px;
+}
+QPushButton#Ghost:hover { background: $activebg; }
+QPushButton#Ghost:disabled { color: $sub; background: $hover; }
+QPushButton#Danger {
+    background: $dangerbg; color: $danger; border: none; border-radius: 8px; padding: 6px 12px;
+}
+QPushButton#Danger:hover { background: $danger; color: #ffffff; }
+QPushButton#Danger:disabled { color: $sub; background: $hover; }
+QPushButton#Link { background: transparent; border: none; color: $primary; padding: 2px 4px; }
+QPushButton#Link:hover { text-decoration: underline; }
+
+#Card { background: $card; border: 1px solid $border; border-radius: 12px; }
+#Muted { color: $sub; }
+#Tiny { color: $sub; font-size: 11.5px; }
+#SectionTitle { font-size: 14px; font-weight: 600; color: $text; }
+#Tag { color: $primary; background: $activebg; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
+#TagWarn { color: $warn; background: $warnbg; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
+#TagOk { color: $ok; background: $okbg; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
+#TagDanger { color: $danger; background: $dangerbg; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
+#Divider { background: $border; }
+
+/* ---------- 列表 / 表格 ---------- */
+QListWidget {
+    background: transparent; border: 1px solid $border; border-radius: 10px; outline: none; padding: 4px;
+}
+QListWidget::item { padding: 9px 10px; border-radius: 7px; color: $text; }
+QListWidget::item:hover { background: $hover; }
+QListWidget::item:selected { background: $activebg; color: $primary; }
+QListWidget::item:disabled { color: $sub; }
+
+QTableWidget {
+    background: $card; border: 1px solid $border; border-radius: 10px;
+    gridline-color: $border; outline: none;
+}
+QHeaderView::section {
+    background: $tablehead; color: $sub; border: none;
+    border-bottom: 1px solid $border; padding: 7px 6px; font-weight: 600;
+}
+QTableWidget::item { padding: 4px 6px; }
+QTableWidget::item:selected { background: $activebg; color: $primary; }
+
+QCheckBox { spacing: 8px; }
+
+/* ---------- 进度 ---------- */
+QProgressBar {
+    background: $hover; border: none; border-radius: 3px; height: 6px; text-align: center;
+}
+QProgressBar::chunk { background: $primary; border-radius: 3px; }
+
+/* ---------- 状态栏 / 滚动条 / 菜单 ---------- */
+QStatusBar {
+    background: $card; border-top: 1px solid $border; color: $sub; font-size: 12px;
+    padding: 2px 12px;
+}
+QStatusBar::item { border: none; }
+
+QScrollBar:vertical { width: 8px; background: transparent; margin: 2px; }
+QScrollBar::handle:vertical { background: $scroll; border-radius: 4px; min-height: 24px; }
+QScrollBar::handle:vertical:hover { background: $sub; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal { height: 8px; background: transparent; margin: 2px; }
+QScrollBar::handle:horizontal { background: $scroll; border-radius: 4px; min-width: 24px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
+
+QMenu { background: $card; border: 1px solid $border; border-radius: 8px; padding: 5px; }
+QMenu::item { padding: 7px 18px; border-radius: 6px; color: $text; }
+QMenu::item:selected { background: $activebg; color: $primary; }
+QMenu::separator { height: 1px; background: $border; margin: 4px 8px; }
+
+/* ---------- 对话 ---------- */
+#QuickBar { background: $card; border: 1px solid $border; border-radius: 15px; }
+#QuickInput {
+    background: transparent; border: none; font-size: 15px; padding: 2px 4px; color: $text;
+}
+#QuickInput:focus { border: none; }
+#RoundQ {
+    color: $primary; font-weight: 600; font-size: 13px;
+}
+#RoundMeta { color: $sub; font-size: 11.5px; }
+#ResultCard { background: $cardbg; border: 1px solid $border; border-radius: 10px; }
+#ResultKey { color: $sub; font-size: 12px; }
+#ResultVal { color: $text; font-size: 12.5px; }
+#JumpBtn {
+    background: $primary; color: #ffffff; border: none; border-radius: 14px;
+    padding: 5px 14px; font-size: 12px;
+}
+#JumpBtn:hover { background: $primaryh; }
+""")
+
+
+def stylesheet(theme="light"):
+    t = DARK if theme == "dark" else LIGHT
+    return _QSS.substitute(**t)
+
+
+def apply(app, theme="light"):
+    global _current
+    _current = "dark" if theme == "dark" else "light"
+    app.setStyleSheet(stylesheet(_current))
+    # 让原生对话框（文件选择等）也跟随主题
+    pal = QPalette()
+    t = tokens()
+    pal.setColor(QPalette.Window, QColor(t["bg"]))
+    pal.setColor(QPalette.WindowText, QColor(t["text"]))
+    pal.setColor(QPalette.Base, QColor(t["inputbg"]))
+    pal.setColor(QPalette.Text, QColor(t["text"]))
+    pal.setColor(QPalette.Button, QColor(t["card"]))
+    pal.setColor(QPalette.ButtonText, QColor(t["text"]))
+    pal.setColor(QPalette.Highlight, QColor(t["primary"]))
+    pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    app.setPalette(pal)
+
+
+def current():
+    return _current

@@ -1,0 +1,4 @@
+PyQt5==5.15.11
+requests>=2.31.0
+cryptography>=42.0.0
+keyboard>=0.13.5

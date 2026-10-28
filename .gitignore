@@ -1,0 +1,23 @@
+# ---- Electron（归档目录同样排除依赖与构建产物） ----
+impl/electron/node_modules/
+impl/electron/dist/
+impl/electron/release/
+archive/electron/node_modules/
+archive/electron/dist/
+archive/electron/release/
+**/node_modules/
+
+# ---- WorkBuddy 工作区内部数据 ----
+.workbuddy/
+
+# ---- Python ----
+**/__pycache__/
+*.py[cod]
+**/.venv/
+.venv/
+
+# ---- 构建/临时 ----
+*.log
+*.blockmap
+.DS_Store
+Thumbs.db
