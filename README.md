@@ -19,7 +19,7 @@
 uTopilot/
 ├─ README.md                # 项目总览（本文件）
 ├─ docs/                    # 【共享】需求 / 架构 / 契约
-│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.1（唯一有效需求源）
+│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.2（唯一有效需求源）
 │  ├─ ARCHITECTURE.md
 │  ├─ SHARED-CONTRACT.md
 │  └─ INTERACTION.md

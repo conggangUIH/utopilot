@@ -10,6 +10,10 @@
 - 模型列表：`GET {base_url}/models` → `{ data: [{ id, context_length? }] }`。
 - 对话：`POST {base_url}/chat/completions`，`stream: true`，SSE 行以 `data:` 前缀，`[DONE]` 结束。
 - 出厂默认 Provider 见 `shared/provider.default.json`（不含真实 Key）。
+- **密钥来源（优先级从高到低）**：环境变量 `UTOPILOT_API_KEY` → 本地加密存储 `llm_providers.json` → 空。
+  - 环境变量注入的 Key 仅内存持有、**不落盘**；UI 需标注「来自环境变量」。
+  - 解析为空时不得静默失败：跳过探测并引导用户配置（PRD §6.1.1 MP-8）。
+- **仓库禁止携带真实密钥**：任何提交到版本库的文件（源码 / 示例配置 / 文档）中 `api_key` 只能是占位符 `<YOUR_API_KEY>`；已入库的密钥视为泄露，只能轮换，不能靠后续删除修复。
 - 非对话模型过滤：正则 `bge|embed|rerank|jina|image|tts|whisper|clip|speech`。
 
 ## 2. 提示词模板
@@ -75,3 +79,4 @@
 | 2026-10-28 | 2.0.2 | 全局 answer_contract 的「诚实原则」升级为「科学、严谨、尊重事实」（区分事实/共识/推断、不编造数据/引用/版本/API、专业领域标注边界）；两新工程模板补充领域级严谨约束 |
 | 2026-10-28 | 2.0.3 | 新增内置模板：DSA 血管造影（tpl_dsa），结构化血管段/病灶评估 + 量化口径标注 + 未提供即标注“未提供” |
 | 2026-10-28 | 2.0.4 | 新增 `docs/INTERACTION.md` 交互规范；两版对齐：主窗口内置问答、停止生成与部分落盘、全局搜索、收藏夹过滤、一次性模型探测、主题全窗口同步、内置模板启动自动补齐 |
+| 2026-10-28 | 2.1.0 | 新增密钥来源契约：`UTOPILOT_API_KEY` 环境变量优先、不落盘、空值引导；仓库禁止携带真实 Key（占位符 `<YOUR_API_KEY>`） |
