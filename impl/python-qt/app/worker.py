@@ -129,11 +129,13 @@ class ChatWorker(QThread):
                 return
 
             last_err = last_err or {"code": "model_busy", "reason": "未知原因", "status": None}
-            # 鉴权 / 地址这类配置错误不值得在模型间反复试（也要给用户明确指引）
-            fatal = last_err.get("code") in ("auth", "bad_url")
+            code = last_err.get("code") or "all_failed"
+            # ERR-R1：配置类不反复重试（auth/bad_url 只换 1 个模型，用于分辨整把 Key 错与单模型无权限）
+            cfg = errors.is_config(code)
+            allowed = errors.is_retryable(code) and (attempt < 2 if cfg else True)
             has_next = idx + 1 < len(pl["candidates"]) and attempt < budget
 
-            if has_next and not (fatal and attempt >= 2):
+            if has_next and allowed:
                 nxt = pl["candidates"][idx + 1]
                 self.reset.emit(got_text)
                 self.phase.emit("retrying", {
@@ -160,9 +162,13 @@ class ChatWorker(QThread):
                         f"HTTP：{last_err.get('status') or '—'}"),
             )
             if attempt > 1 and err["code"] != "all_failed":
-                err["body"] = f"已尝试 {attempt} 个模型仍失败。最后原因：{last_err.get('reason') or '未知'}"
-                err["code"] = "all_failed"
-                err["title"] = "请求失败：所有模型均失败"
+                if errors.is_config(err["code"]):
+                    # ERR-R2：配置类保留真实 code，只补充尝试次数；否则主操作会变成「重试」而陷入 401 循环
+                    err["body"] = f"已尝试 {attempt} 个模型仍失败。{err['body']}"
+                else:
+                    err["body"] = f"已尝试 {attempt} 个模型仍失败。最后原因：{last_err.get('reason') or '未知'}"
+                    err["code"] = "all_failed"
+                    err["title"] = "请求失败：所有模型均失败"
             self.failed.emit(err)
             return
 

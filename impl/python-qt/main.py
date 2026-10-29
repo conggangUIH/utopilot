@@ -41,6 +41,7 @@ class Controller:
         self.app = app
         self.hotkeys = HotkeyManager()
         self.boot_probe = None
+        self._failed_q = ""          # 交接失败待续的问题（handoff_failed 主操作回填）
         self._boot()
 
     # ================= 启动 =================
@@ -91,8 +92,9 @@ class Controller:
             pass
 
     def _on_boot_probe_failed(self, err):
+        from app import errors
         err = dict(err)
-        if err.get("code") not in ("auth", "bad_url"):
+        if not errors.is_config(err.get("code")):
             err["level"] = "warn"      # 静默降级：5s 自动消失（3.9.4）
         # 配置类错误（Key 错 / 地址错）不降级：用户不主动改就永远探测不了（W6-R19）
         self.error_center.show(err, None)
@@ -211,6 +213,7 @@ class Controller:
                 self.session_win.dispatch(snapshot)
         except Exception as e:
             from app import errors
+            self._failed_q = q
             err = errors.describe("handoff_failed", detail=str(e))
             QTimer.singleShot(50, lambda: (
                 self.quick_win.rollback(q),
@@ -228,6 +231,19 @@ class Controller:
         """重新探测（W6-R18）：探测类错误的主操作落在这里，而不是重发上次提问。"""
         self.show_main(page="models", provider_id=provider_id)
         self.main_win.probe_current(provider_id)
+
+    def ask_in_main(self):
+        """交接失败后的落点（ERR-R4）：把问题回填到主窗输入框并聚焦，不自动发送。
+
+        不自动发送是有意的：同一条问题刚刚派发失败过，直接重投可能重复投递，
+        也让用户失去改主意的机会。
+        """
+        q = self._failed_q or ""
+        self._failed_q = ""
+        self.show_main(page="chat")
+        if q:
+            self.main_win.chat.input.setText(q)
+        self.main_win.chat.input.setFocus()
 
     def open_queue(self):
         if not self.session_win.isVisible():
@@ -287,12 +303,29 @@ class Controller:
         self.app.quit()
 
 
+def _audit_errors():
+    """启动自检（ERR-R4）：错误目录与响应策略对齐，缺口写入 app.log 与 stderr。"""
+    from app import errors
+    problems = errors.validate()
+    if not problems:
+        return
+    msg = "错误目录自检发现 " + str(len(problems)) + " 处缺口：\n" + "\n".join(problems)
+    print(msg, file=sys.stderr)
+    try:
+        config.APP_DIR.mkdir(parents=True, exist_ok=True)
+        with open(config.APP_DIR / "app.log", "a", encoding="utf-8") as f:
+            f.write("\n" + time.strftime("%Y-%m-%d %H:%M:%S") + " [audit]\n" + msg + "\n")
+    except Exception:
+        pass
+
+
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName(config.APP_NAME)
     app.setApplicationDisplayName(config.APP_TITLE)
     app.setQuitOnLastWindowClosed(False)
     sys.excepthook = _log_exception
+    _audit_errors()
     Controller(app)
     sys.exit(app.exec_())
 

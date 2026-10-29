@@ -354,22 +354,23 @@ class ErrorCenter:
             self.stack.remove(w)
 
     def _on_action(self, action, err=None):
-        kind, _, code = action.partition(":")
+        which, _, _code = action.partition(":")
         err = err or {}
-        pid = err.get("provider_id") or None      # W6-R17：跳转须定位到具体 Provider
-        origin = err.get("origin") or "chat"      # W6-R18：按来源分发主操作
+        pid = err.get("provider_id") or None       # W6-R17：跳转须定位到具体 Provider
+        if which == "config":
+            self.c.show_main(page="models", provider_id=pid)
+            return
+        kind = errors.action_kind(err)             # ERR-R3：策略集中声明，此处不做 code 判断
         if kind == "config":
             self.c.show_main(page="models", provider_id=pid)
-        elif kind == "action":
-            if code in ("no_model", "no_key", "auth", "bad_url"):
-                self.c.show_main(page="models", provider_id=pid)
-            elif code == "probe_failed" or origin == "probe":
-                self.c.retry_probe(pid)          # 探测失败重试探测，绝不重发上次提问
-            elif code in ("all_failed", "network", "rate_limit", "model_busy",
-                          "first_token_timeout", "first_failed"):
-                self.c.retry_last()
-            elif code == "data_corrupt":
-                self.c.open_data_dir()
+        elif kind == "probe":
+            self.c.retry_probe(pid)                # W6-R18：探测失败重试探测
+        elif kind == "retry":
+            self.c.retry_last()
+        elif kind == "main_chat":
+            self.c.ask_in_main()                   # ERR-R4：handoff_failed 的落点，不再是死按钮
+        elif kind == "dir":
+            self.c.open_data_dir()
 
     def close_all(self):
         for w in list(self.stack):
