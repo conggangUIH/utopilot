@@ -357,13 +357,16 @@ class ErrorCenter:
         kind, _, code = action.partition(":")
         err = err or {}
         pid = err.get("provider_id") or None      # W6-R17：跳转须定位到具体 Provider
+        origin = err.get("origin") or "chat"      # W6-R18：按来源分发主操作
         if kind == "config":
             self.c.show_main(page="models", provider_id=pid)
         elif kind == "action":
             if code in ("no_model", "no_key", "auth", "bad_url"):
                 self.c.show_main(page="models", provider_id=pid)
+            elif code == "probe_failed" or origin == "probe":
+                self.c.retry_probe(pid)          # 探测失败重试探测，绝不重发上次提问
             elif code in ("all_failed", "network", "rate_limit", "model_busy",
-                          "first_token_timeout", "first_failed", "probe_failed"):
+                          "first_token_timeout", "first_failed"):
                 self.c.retry_last()
             elif code == "data_corrupt":
                 self.c.open_data_dir()

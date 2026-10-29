@@ -65,14 +65,33 @@ class ProbeWorker(QThread):
     def cancel(self):
         self._cancel = True
 
+    # ---------- 失败上报 ----------
+    def _fail(self, code, **kw):
+        """统一附带 Provider 定位与来源（MP-20 / W6-R17 / W6-R18）。"""
+        kw.setdefault("provider", self.provider.get("name", ""))
+        kw.setdefault("provider_id", self.provider.get("id", ""))
+        self.failed.emit(errors.describe(code, origin="probe", **kw))
+
+    @staticmethod
+    def classify(exc):
+        """把 GET /models 的失败归类（MP-20）。
+
+        只有「配置类」才复用既有 code，因为它们的文案与「去配置」动作对探测同样成立；
+        其余原因（网络、5xx、429…）一律归 probe_failed —— 那些文案描述的是「已切模型」，
+        在探测语境下并不成立。
+        """
+        status = getattr(exc, "status", None)
+        code = errors.http_code(status) if status else ""
+        return code if code in ("auth", "bad_url") else "probe_failed"
+
     # ---------- 主流程 ----------
     def run(self):
         try:
             self._run()
         except Exception as e:
             import traceback
-            self.failed.emit(errors.describe("probe_failed", reason=str(e)[:160],
-                                             detail=traceback.format_exc()[-800:]))
+            self._fail("probe_failed", reason=str(e)[:160],
+                       detail=traceback.format_exc()[-800:])
 
     def _run(self):
         from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -81,17 +100,15 @@ class ProbeWorker(QThread):
         try:
             listing = llm.list_models(self.provider, timeout=self.timeout + 5)
         except Exception as e:
-            self.failed.emit(errors.describe("probe_failed", reason=str(e)[:160],
-                                             provider=self.provider.get("name", ""),
-                                             detail=str(e)))
+            self._fail(self.classify(e), reason=str(e)[:160],
+                       status=getattr(e, "status", None), detail=str(e))
             return
 
         names = [m["model_name"] for m in listing if llm.is_chat_model(m["model_name"])]
         if self.only_models:
             names = [n for n in names if n in set(self.only_models)]
         if not names:
-            self.failed.emit(errors.describe("probe_failed", reason="该服务商没有可用的对话模型",
-                                             provider=self.provider.get("name", "")))
+            self._fail("probe_failed", reason="该服务商没有可用的对话模型")
             return
 
         ctx = {m["model_name"]: m.get("context_length") for m in listing}

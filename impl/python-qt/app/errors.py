@@ -27,7 +27,7 @@ TABLE = {
     "network": ("请求失败", "error", "网络不可达",
                 "无法连接到服务地址，请检查网络或代理设置", "重试"),
     "probe_failed": ("请求失败", "error", "探测失败",
-                     "无法获取模型列表（{reason}），请检查 Base URL 与 Key", "重试"),
+                     "无法获取模型列表（{reason}），请检查 Base URL 与 Key", "重新探测"),
     "data_corrupt": ("数据异常", "warn", "数据文件损坏",
                      "已重置为默认并备份为 .corrupt 文件，原记录可能部分丢失", "打开目录"),
     "handoff_failed": ("打开失败", "error", "无法打开会话窗",
@@ -41,8 +41,9 @@ TABLE = {
 def describe(code, **kw):
     """生成统一错误描述。
 
-    返回 dict：code / level / prefix / title / body / action / detail
+    返回 dict：code / level / prefix / title / body / action / detail / origin
     `title` 已按 W6-R4 组合为「发生了什么：定性」，可直接作为窗口标题。
+    `origin` 标记错误来源（chat / probe），供 W6-R18 决定「重试」类动作的分发目标。
     """
     prefix, level, qualifier, body, action = TABLE.get(code, _DEFAULT)
     try:
@@ -58,6 +59,7 @@ def describe(code, **kw):
         "body": body,
         "action": action,
         "detail": kw.get("detail") or "",
+        "origin": kw.get("origin") or "chat",
         "reason": kw.get("reason") or "",
         "status": kw.get("status"),
         "provider": kw.get("provider") or "",

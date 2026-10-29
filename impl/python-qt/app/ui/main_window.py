@@ -725,6 +725,12 @@ class MainWindow(FramelessWindow):
         self.load_providers()
         self.toast("已删除 Provider", "ok")
 
+    def probe_current(self, provider_id=None):
+        """按 id 定位并启动探测（W6-R18「重新探测」入口）。"""
+        if provider_id:
+            self.select_provider(provider_id)
+        self._start_probe()
+
     def _start_probe(self):
         p = self._cur_provider()
         if not p:

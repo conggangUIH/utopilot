@@ -222,6 +222,11 @@ class Controller:
         else:
             self.main_win.chat.retry()
 
+    def retry_probe(self, provider_id=None):
+        """重新探测（W6-R18）：探测类错误的主操作落在这里，而不是重发上次提问。"""
+        self.show_main(page="models", provider_id=provider_id)
+        self.main_win.probe_current(provider_id)
+
     def open_queue(self):
         if not self.session_win.isVisible():
             self.session_win.show()

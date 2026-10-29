@@ -113,12 +113,21 @@ def error_event(exc=None, status=None, text=None, code=None, **kw):
 
 
 # ---------------- 模型列表 ----------------
+class LLMError(RuntimeError):
+    """带 HTTP 状态码的请求错误（MP-20）：上层据此区分鉴权、地址、限流等原因。"""
+
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
 def list_models(provider, timeout=15):
     """一次 GET /models 拉全量（MP-10）。返回 [{model_name, context_length}]。"""
     url = base_url(provider) + "/models"
     r = requests.get(url, headers=headers(provider), timeout=timeout)
     if r.status_code >= 400:
-        raise RuntimeError(reason_from_text(r.text, r.status_code))
+        raise LLMError(reason_from_text(r.text, r.status_code), r.status_code)
     j = r.json()
     arr = j.get("data") if isinstance(j, dict) else None
     if arr is None and isinstance(j, list):
