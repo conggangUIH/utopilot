@@ -6,11 +6,11 @@
 
 | 文档 | 说明 | 状态 |
 |---|---|---|
-| [PRD-uTopilot.md](PRD-uTopilot.md) | **产品需求文档 v3.5**：五窗体 + W6 错误窗、交接流程与队列、智能探测与路由、失败换模型重试、进度反馈、关键字检索（记录/收藏）、数据契约、验收清单 | ✅ **唯一有效需求源** |
+| [PRD-uTopilot.md](PRD-uTopilot.md) | **产品需求文档 v3.6**：五窗体 + W6 错误窗、交接流程与队列、智能探测与路由、失败换模型重试、进度反馈、关键字检索（记录/收藏）、数据契约、验收清单 | ✅ **唯一有效需求源** |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 工程架构、目录分层、单实现（PyQt5）决策 | ✅ 有效 |
 | [SHARED-CONTRACT.md](SHARED-CONTRACT.md) | 运行契约（Provider 协议 / 模板 / 主题 / 热键 / 存储路径） | ✅ 有效 |
 | [INTERACTION.md](INTERACTION.md) | 交互细则补充（已并入 PRD 第 3–7、10 章） | ⚠️ 历史参考 |
-| [SDD-uTopilot.md](SDD-uTopilot.md) | 初版设计文档（Electron 时代，含里程碑） | 🗄 已被 PRD v3.5 取代 |
+| [SDD-uTopilot.md](SDD-uTopilot.md) | 初版设计文档（Electron 时代，含里程碑） | 🗄 已被 PRD v3.6 取代 |
 
 共享设计资产见 [`../design/`](../design/)；共享契约数据见 [`../shared/`](../shared/)。
 
