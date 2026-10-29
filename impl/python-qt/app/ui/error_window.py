@@ -119,11 +119,11 @@ class ErrorWindow(QWidget):
         copy = QPushButton("复制详情", pad, objectName="Ghost")
         copy.clicked.connect(self.copy_detail)
         row.addWidget(copy)
-        if self.err.get("level") == "fatal":
+        act_text = self.err.get("action")
+        if self.err.get("level") == "fatal" and act_text != "去配置":
             cfg = QPushButton("去配置", pad, objectName="Ghost")
             cfg.clicked.connect(lambda: self._fire("config"))
             row.addWidget(cfg)
-        act_text = self.err.get("action")
         if act_text:
             main_btn = QPushButton(act_text, pad, objectName="Primary")
             main_btn.clicked.connect(lambda: self._fire("action"))

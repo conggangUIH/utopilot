@@ -92,7 +92,9 @@ class Controller:
 
     def _on_boot_probe_failed(self, err):
         err = dict(err)
-        err["level"] = "warn"          # 静默降级：5s 自动消失（3.9.4）
+        if err.get("code") not in ("auth", "bad_url"):
+            err["level"] = "warn"      # 静默降级：5s 自动消失（3.9.4）
+        # 配置类错误（Key 错 / 地址错）不降级：用户不主动改就永远探测不了（W6-R19）
         self.error_center.show(err, None)
 
     # ================= 托盘 =================
