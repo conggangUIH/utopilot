@@ -246,12 +246,17 @@ class ChatPanel(QWidget):
             self.input.setFocus()
             return False
         if not router.has_usable_model():
-            err = errors.describe("no_model")
+            provs = store.get_providers()
+            p0 = provs[0] if provs else {}
+            err = errors.describe("no_model", provider=p0.get("name", ""),
+                                  provider_id=p0.get("id", ""))
             self._inline_error(err)
             self.need_error.emit(err)
             return False
         if not router.has_usable_key():
-            err = errors.describe("no_key")   # FL-43：有模型但无密钥，配置问题不伪装成 401
+            kp = store.keyless_provider() or {}
+            err = errors.describe("no_key", provider=kp.get("name", ""),
+                                  provider_id=kp.get("id", ""))   # FL-43：配置问题不伪装成 401
             self._inline_error(err)
             self.need_error.emit(err)
             return False

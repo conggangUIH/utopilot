@@ -335,7 +335,7 @@ class ErrorCenter:
             self.stack.pop(0).dismiss()
 
         w = ErrorWindow(err, anchor)
-        w.action.connect(self._on_action)
+        w.action.connect(lambda act, e=err: self._on_action(act, e))
         w.closed.connect(self._drop)
         self.stack.append(w)
         self._restack(w)
@@ -353,13 +353,15 @@ class ErrorCenter:
         if w in self.stack:
             self.stack.remove(w)
 
-    def _on_action(self, action):
+    def _on_action(self, action, err=None):
         kind, _, code = action.partition(":")
+        err = err or {}
+        pid = err.get("provider_id") or None      # W6-R17：跳转须定位到具体 Provider
         if kind == "config":
-            self.c.show_main(page="models")
+            self.c.show_main(page="models", provider_id=pid)
         elif kind == "action":
-            if code in ("no_model", "auth", "bad_url"):
-                self.c.show_main(page="models")
+            if code in ("no_model", "no_key", "auth", "bad_url"):
+                self.c.show_main(page="models", provider_id=pid)
             elif code in ("all_failed", "network", "rate_limit", "model_busy",
                           "first_token_timeout", "first_failed", "probe_failed"):
                 self.c.retry_last()

@@ -63,7 +63,10 @@ class ChatWorker(QThread):
         pl = router.plan(self.provider_id, self.mode)
         self.plan = pl
         if not pl["candidates"]:
-            self.failed.emit(errors.describe("no_model", detail="llm_models.json 为空"))
+            p0 = (store.get_providers() or [{}])[0]
+            self.failed.emit(errors.describe("no_model", detail="llm_models.json 为空",
+                                             provider=p0.get("name", ""),
+                                             provider_id=p0.get("id", "")))
             return
         if self._stop:
             self.aborted.emit("", {"model": "", "attempts": 0})
@@ -149,6 +152,7 @@ class ChatWorker(QThread):
                 reason=last_err.get("reason") or "未知原因",
                 model=model_name,
                 provider=cand.get("provider_name", ""),
+                provider_id=cand.get("provider_id", ""),
                 timeout=timeout,
                 n=attempt,
                 detail=(f"已尝试：{' / '.join(tried)}\n"

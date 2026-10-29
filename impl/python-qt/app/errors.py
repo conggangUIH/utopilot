@@ -61,6 +61,7 @@ def describe(code, **kw):
         "reason": kw.get("reason") or "",
         "status": kw.get("status"),
         "provider": kw.get("provider") or "",
+        "provider_id": kw.get("provider_id") or "",
         "model": kw.get("model") or "",
     }
 

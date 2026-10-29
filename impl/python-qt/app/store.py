@@ -224,6 +224,14 @@ def stored_key(provider_id) -> str:
     return ""
 
 
+def keyless_provider():
+    """第一个启用但未配置密钥的 Provider（W6-R17 跳转定位用），无则 None。"""
+    for p in get_providers():
+        if p.get("enabled", True) and not p.get("api_key"):
+            return p
+    return None
+
+
 def resolve_provider(p) -> dict:
     """按 MP-7 优先级解析有效密钥，并标注来源 `key_source`：env / store / none。"""
     q = dict(p)

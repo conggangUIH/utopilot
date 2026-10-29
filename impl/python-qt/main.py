@@ -158,7 +158,7 @@ class Controller:
         return store.get_settings().get("hotkeys") or dict(config.DEFAULT_HOTKEYS)
 
     # ================= 窗口动作 =================
-    def show_main(self, page="chat", session_id=None):
+    def show_main(self, page="chat", session_id=None, provider_id=None):
         self.main_win.show()
         if self.main_win.isMinimized():
             self.main_win.showNormal()
@@ -166,7 +166,7 @@ class Controller:
         self.main_win.activateWindow()
         self.main_win.load_sessions()
         if page:
-            self.main_win.goto(page, session_id)
+            self.main_win.goto(page, session_id, provider_id)
         if session_id:
             self.main_win.chat.load(session_id)
 

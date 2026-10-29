@@ -154,7 +154,7 @@ class MainWindow(FramelessWindow):
         self.search.returnPressed.connect(lambda: None)
 
     # ================= 页签切换 =================
-    def goto(self, page, session_id=None):
+    def goto(self, page, session_id=None, provider_id=None):
         if page not in self.nav_btns:
             page = "chat"
         self._page = page
@@ -169,8 +169,22 @@ class MainWindow(FramelessWindow):
         if page == "chat" and session_id:
             self._cur_sid = session_id
             self.chat.select_session(session_id)
+        if page == "models" and provider_id:
+            self.select_provider(provider_id)
         if page in ("chat", "fav", "models", "tpl"):
             self._apply_search(self.search.text())
+
+    def select_provider(self, provider_id):
+        """选中指定 Provider（W6-R17 定位）；找不到则退回第一行。"""
+        if self.prov_list.count() == 0:
+            self.load_providers()
+        for i in range(self.prov_list.count()):
+            if self.prov_list.item(i).data(Qt.UserRole) == provider_id:
+                self.prov_list.setCurrentRow(i)
+                return True
+        if self.prov_list.count():
+            self.prov_list.setCurrentRow(0)
+        return False
 
     def _on_search(self, text):
         self._query = text
