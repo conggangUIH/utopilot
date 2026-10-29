@@ -327,3 +327,39 @@ def save_settings(patch):
     s.update(patch or {})
     _write("settings", s)
     return s
+
+
+# ---------------- 错误响应策略（外部可配置，PRD 3.9.7 / ERR-R5） ----------------
+def get_error_policy():
+    """读取用户覆盖文件（error_policy.json）；不存在或损坏返回 None。"""
+    return _read("error_policy", None)
+
+
+def save_error_policy(policy):
+    """写回用户覆盖文件（临时文件 + 原子替换，与 _write 同语义）。"""
+    _write("error_policy", policy)
+    return policy
+
+
+def ensure_error_policy_file():
+    """首次运行写出示例文件，供用户查看结构与扩展；已存在则不动（避免覆盖用户改动）。"""
+    p = config.DATA_DIR / config.FILES["error_policy"]
+    if not p.exists():
+        _write("error_policy", {
+            "_help": (
+                "错误响应策略覆盖文件（外部可配置）。仅在 codes 下写你想覆盖或新增的 code；"
+                "未列出的 code 沿用内置出厂默认。fallback 用于「策略未覆盖的未知 code」的兜底渲染与动作。"
+                "行为字段（kind / level）的取值必须来自文件内的 reference 对照表，不要写对照表以外的字符串；"
+                "非法值会在启动时自检并报出、自动安全降级。省略 kind 或写 null 表示「无主操作」。"
+                "支持的 code 字段：retryable(bool) / kind / level / prefix / qualifier / body / action。"
+            ),
+            "reference": {
+                "kinds": dict(config.ERROR_KIND_REFERENCE),
+                "levels": dict(config.ERROR_LEVEL_REFERENCE),
+            },
+            "fallback": {},
+            "codes": {},
+            "config_codes": [],
+            "config_http_codes": [],
+        })
+    return p

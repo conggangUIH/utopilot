@@ -82,7 +82,7 @@ class ProbeWorker(QThread):
         """
         status = getattr(exc, "status", None)
         code = errors.http_code(status) if status else ""
-        return code if code in errors.CONFIG_HTTP_CODES else "probe_failed"
+        return code if code in errors.get_config_http_codes() else "probe_failed"
 
     # ---------- 主流程 ----------
     def run(self):

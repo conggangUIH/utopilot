@@ -47,6 +47,7 @@ class Controller:
     # ================= 启动 =================
     def _boot(self):
         config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        store.ensure_error_policy_file()      # PRD 3.9.7：首次运行写出策略示例文件，供外部覆盖/扩展
         store.get_templates()
         self._seed_provider()
         theme.apply(self.app, store.get_settings().get("theme", "light"))

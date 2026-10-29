@@ -24,7 +24,26 @@ FILES = {
     "providers": "llm_providers.json",
     "models": "llm_models.json",
     "settings": "settings.json",
+    "error_policy": "error_policy.json",      # 错误响应策略外部覆盖文件（PRD 3.9.7 / ERR-R5）
 }
+
+# ---------------- 错误策略行为取值对照表（PRD 3.9.7 / ERR-R5） ----------------
+# 行为字段（kind / level）的合法取值与含义，作为 error_policy.json 自带对照表的单一事实来源。
+# 用户从表中选取，不得写任意字符串；非法值在启动自检中报告并安全降级。
+ERROR_KIND_REFERENCE = {
+    "config": "打开主窗「模型管理」并定位出错的 Provider（去配置）",
+    "retry": "重发上次提问（手动重试，自动换模型失败后的兜底）",
+    "probe": "重新探测该 Provider 的模型列表",
+    "main_chat": "回到主窗口会话页，问题回填输入框并聚焦（不自动发送）",
+    "dir": "打开数据目录",
+}
+ERROR_LEVEL_REFERENCE = {
+    "warn": "警告：轻提示，5s 自动消失",
+    "error": "错误：需用户关注，8s 自动消失",
+    "fatal": "严重：必须处理，不自动消失",
+    "info": "信息：中性提示",
+}
+# 省略 kind 或写 null 表示「无主操作」（仅提示，不提供按钮）。
 
 DEFAULT_HOTKEYS = {"quick": "Alt+Space", "selection": "Alt+Q", "main": "Alt+Shift+U"}
 
