@@ -10,7 +10,7 @@ import time
 from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMenu, QPushButton, QSpinBox, QStackedWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -983,6 +983,7 @@ class MainWindow(FramelessWindow):
         arow.addWidget(save_a)
         c4.addLayout(arow)
         v.addWidget(card4)
+        v.addWidget(self._build_error_policy_card())
         v.addStretch(1)
 
         self._load_settings()
@@ -1030,6 +1031,225 @@ class MainWindow(FramelessWindow):
             "routing.retryMax": self.spin_retry.value(),
         })
         self.toast("高级设置已保存", "ok")
+
+
+    # ================= 错误响应策略（PRD 3.9.7 / ERR-R5，设置页可配置） =================
+    def _build_error_policy_card(self):
+        card = QFrame(self.content, objectName="Card")
+        c = QVBoxLayout(card)
+        c.setContentsMargins(14, 12, 14, 12)
+        c.setSpacing(8)
+        head = QHBoxLayout()
+        head.addWidget(QLabel("错误响应策略", card, objectName="SectionTitle"))
+        head.addStretch(1)
+        head.addWidget(QLabel("级别/主操作只能从下拉选择，正文支持 {status}/{reason}/{n} 变量",
+                             card, objectName="Tiny"))
+        c.addLayout(head)
+
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        self.err_list = QListWidget(card)
+        self.err_list.setFixedWidth(210)
+        self.err_list.currentItemChanged.connect(self._on_err_selected)
+        body.addWidget(self.err_list)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight)
+        self.err_code_lbl = QLabel("", card, objectName="Tiny")
+        self.err_level = QComboBox(card)
+        self.err_kind = QComboBox(card)
+        self.err_retry = QCheckBox("允许自动换模型重试", card)
+        self.err_action = QLineEdit(card)
+        self.err_prefix = QLineEdit(card)
+        self.err_qualifier = QLineEdit(card)
+        self.err_body = QLineEdit(card)
+        for combo, ref in ((self.err_level, config.ERROR_LEVEL_REFERENCE),
+                           (self.err_kind, config.ERROR_KIND_REFERENCE)):
+            for val, desc in ref.items():
+                combo.addItem(f"{val} · {desc.split('：')[0]}", val)
+            if combo is self.err_kind:
+                combo.insertItem(0, "无主操作（仅提示）", None)
+        for w in (self.err_level, self.err_kind, self.err_retry, self.err_action,
+                  self.err_prefix, self.err_qualifier, self.err_body):
+            if w is self.err_retry:
+                w.stateChanged.connect(lambda *_: self._commit_err_form())
+            else:
+                w.currentIndexChanged.connect(lambda *_: self._commit_err_form()) if isinstance(w, QComboBox) \
+                    else w.textChanged.connect(lambda *_: self._commit_err_form())
+        form.addRow("错误码", self.err_code_lbl)
+        form.addRow("级别", self.err_level)
+        form.addRow("主操作", self.err_kind)
+        form.addRow("自动重试", self.err_retry)
+        form.addRow("按钮文案", self.err_action)
+        form.addRow("前缀", self.err_prefix)
+        form.addRow("标题", self.err_qualifier)
+        form.addRow("正文", self.err_body)
+        right = QWidget(card)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.addLayout(form)
+        rv.addStretch(1)
+        body.addWidget(right, 1)
+        c.addLayout(body)
+
+        btns = QHBoxLayout()
+        addb = QPushButton("＋ 新增错误码", card, objectName="GhostMini")
+        addb.clicked.connect(self._add_err_code)
+        saveb = QPushButton("保存", card, objectName="Primary")
+        saveb.clicked.connect(self._save_err_policy)
+        resetb = QPushButton("恢复出厂默认", card, objectName="Danger")
+        resetb.clicked.connect(self._reset_err_policy)
+        btns.addWidget(addb)
+        btns.addStretch(1)
+        btns.addWidget(resetb)
+        btns.addWidget(saveb)
+        c.addLayout(btns)
+        self.err_issues = QLabel("", card, objectName="Tiny")
+        self.err_issues.setWordWrap(True)
+        c.addWidget(self.err_issues)
+
+        self.err_model = {}
+        self._cur_err_code = None
+        self._load_err_policy()
+        return card
+
+    def _load_err_policy(self):
+        errors.reload()
+        table = errors.get_table()
+        policy = errors.get_policy()
+        self.err_model = {}
+        # 出厂码在前、用户新增码在后，便于定位
+        for code in sorted(table.keys(), key=lambda x: (x in errors.FACTORY_TABLE, x)):
+            row = table[code]
+            pol = policy.get(code, [errors.FACTORY_FALLBACK["retryable"],
+                                    errors.FACTORY_FALLBACK["kind"]])
+            self.err_model[code] = {
+                "prefix": row[0], "level": row[1], "qualifier": row[2],
+                "body": row[3], "action": row[4],
+                "retryable": bool(pol[0]), "kind": pol[1],
+            }
+        self.err_list.blockSignals(True)
+        self.err_list.clear()
+        for code in self.err_model:
+            self.err_list.addItem(code)
+        self.err_list.blockSignals(False)
+        if self.err_list.count():
+            self.err_list.setCurrentRow(0)
+        else:
+            self._cur_err_code = None
+
+    def _on_err_selected(self, cur, prev):
+        self._commit_err_form()  # 切走前先保存上一码编辑
+        if cur is None:
+            self._cur_err_code = None
+            return
+        code = cur.text()
+        self._cur_err_code = code
+        m = self.err_model.get(code, {})
+        self.err_code_lbl.setText(code)
+        # 填充期间屏蔽信号，避免逐字段 setX 触发 _commit_err_form 把未填字段误写成空
+        for w in (self.err_level, self.err_kind, self.err_retry, self.err_action,
+                  self.err_prefix, self.err_qualifier, self.err_body):
+            w.blockSignals(True)
+        li = self.err_level.findData(m.get("level"))
+        self.err_level.setCurrentIndex(li if li >= 0 else 0)
+        kind = m.get("kind")
+        self.err_kind.setCurrentIndex(0 if kind is None else self.err_kind.findData(kind))
+        self.err_retry.setChecked(bool(m.get("retryable")))
+        self.err_action.setText(m.get("action") or "")
+        self.err_prefix.setText(m.get("prefix") or "")
+        self.err_qualifier.setText(m.get("qualifier") or "")
+        self.err_body.setText(m.get("body") or "")
+        for w in (self.err_level, self.err_kind, self.err_retry, self.err_action,
+                  self.err_prefix, self.err_qualifier, self.err_body):
+            w.blockSignals(False)
+
+    def _commit_err_form(self):
+        code = self._cur_err_code
+        if not code or code not in self.err_model:
+            return
+        self.err_model[code].update({
+            "level": self.err_level.currentData(),
+            "kind": self.err_kind.currentData(),
+            "retryable": self.err_retry.isChecked(),
+            "action": self.err_action.text().strip(),
+            "prefix": self.err_prefix.text().strip(),
+            "qualifier": self.err_qualifier.text().strip(),
+            "body": self.err_body.text().strip(),
+        })
+
+    def _add_err_code(self):
+        d = InputDialog("新增错误码", "错误码（英文/数字/下划线，如 my_provider_err）", "", self)
+        if d.exec_() != d.Accepted:
+            return
+        code = d.edit.text().strip()
+        if not code or code in self.err_model:
+            self.toast("错误码无效或已存在", "warn")
+            return
+        self.err_model[code] = dict(errors.FACTORY_FALLBACK)
+        self.err_list.addItem(code)
+        self.err_list.setCurrentRow(self.err_list.count() - 1)
+        self.toast(f"已新增错误码「{code}」", "ok")
+
+    def _save_err_policy(self):
+        self._commit_err_form()
+        raw = store.get_error_policy() or {}
+        reference = raw.get("reference") or {
+            "kinds": dict(config.ERROR_KIND_REFERENCE),
+            "levels": dict(config.ERROR_LEVEL_REFERENCE),
+        }
+        _help = raw.get("_help") or (
+            "错误响应策略覆盖文件（外部可配置）。仅在 codes 下写你想覆盖或新增的 code；"
+            "未列出的 code 沿用内置出厂默认。行为字段（kind/level）必须来自文件内的 reference 对照表。")
+        preserved = {
+            "_help": _help, "reference": reference,
+            "fallback": raw.get("fallback", {}),
+            "config_codes": raw.get("config_codes", []),
+            "config_http_codes": raw.get("config_http_codes", []),
+        }
+        # 仅写与出厂默认的差量：用户没动过的字段继续沿用内置默认（ERR-R5）
+        codes = {}
+        for code, m in self.err_model.items():
+            if code in errors.FACTORY_TABLE:
+                fr = errors.FACTORY_TABLE[code]
+                fp = errors.FACTORY_POLICY[code]
+                base = {"prefix": fr[0], "level": fr[1], "qualifier": fr[2],
+                        "body": fr[3], "action": fr[4],
+                        "retryable": bool(fp[0]), "kind": fp[1]}
+            else:
+                base = dict(errors.FACTORY_FALLBACK)
+            diff = {k: m[k] for k in m if m[k] != base.get(k)}
+            if diff:
+                codes[code] = diff
+        preserved["codes"] = codes
+        store.save_error_policy(preserved)
+        errors.reload()
+        problems = errors.validate()
+        if problems:
+            self.err_issues.setText("⚠ 已保存，但有 " + str(len(problems)) +
+                                    " 处需关注：" + "；".join(problems))
+        else:
+            self.err_issues.setText("✓ 已保存，所有策略校验通过")
+        self.toast("错误响应策略已保存（仅记录与默认不同的部分）", "ok")
+
+    def _reset_err_policy(self):
+        if ConfirmDialog("恢复出厂默认", "将清除你对错误响应策略的全部自定义，恢复内置默认。确定吗？",
+                         "恢复", self).exec_() != d.Accepted:
+            return
+        raw = store.get_error_policy() or {}
+        preserved = {
+            "_help": raw.get("_help") or "错误响应策略覆盖文件（外部可配置）。",
+            "reference": raw.get("reference") or {
+                "kinds": dict(config.ERROR_KIND_REFERENCE),
+                "levels": dict(config.ERROR_LEVEL_REFERENCE),
+            },
+            "fallback": {}, "config_codes": [], "config_http_codes": [], "codes": {},
+        }
+        store.save_error_policy(preserved)
+        errors.reload()
+        self._load_err_policy()
+        self.err_issues.setText("已恢复出厂默认")
+        self.toast("已恢复出厂默认", "ok")
 
 
 class SearchEdit(QLineEdit):
