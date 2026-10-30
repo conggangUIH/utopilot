@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>uTopilot AI 助手图标 · 怀拥之光（浅色）</title>
+  <desc>UIH 字母 U 化为张开的怀抱，怀抱蓝色 AI 芯核，中心暖橙圆点代表人文温度</desc>
+  <g>
+    <path d="M148 108 V 262 A 108 108 0 0 0 364 262 V 108"
+          fill="none" stroke="#185FA5" stroke-width="48"
+          stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="256" cy="246" r="56" fill="#E6F1FB" stroke="#185FA5" stroke-width="10"/>
+    <circle cx="256" cy="246" r="22" fill="#D85A30"/>
+  </g>
+</svg>

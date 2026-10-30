@@ -1,0 +1,13 @@
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <title>uTopilot Logo · 白色线稿版</title>
+  <desc>透明底单色描边版，用于深色界面、托盘、水印等场景。红色亮点保留。</desc>
+
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="32" y="32" width="448" height="448" rx="112" stroke-width="18"/>
+    <path d="M150 458 L112 498 L202 464" stroke-width="18"/>
+    <path d="M174 150 V 278 A 82 82 0 0 0 338 278 V 150"
+          stroke-width="54"/>
+  </g>
+
+  <circle cx="256" cy="252" r="30" fill="#FF3B30"/>
+</svg>

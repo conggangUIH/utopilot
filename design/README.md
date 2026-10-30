@@ -4,12 +4,24 @@
 
 | 路径 | 说明 |
 |---|---|
-| `logo/uTopilot-logo.svg` | 品牌 Logo（字母 U + 渐变 + 光点，表达智能感知） |
+| `logo/uTopilot-logo.svg` | 应用 Logo 主标（会话气泡 + 字母 U + 红色亮点，渐变版） |
+| `logo/uTopilot-logo-outline.svg` | 白色描边版：透明底，用于深色界面 / 托盘 / 水印 |
+| `logo/archive/uTopilot-logo-v1.svg` | 旧版 Logo（渐变底板 + U + 右上角光点），仅留档 |
+| `ai-assistant-icon-u-light.svg` / `-dark.svg` | 备选 AI 助手图标（U 怀抱 + AI 芯核） |
 | `mockup/main-window.html` | 主窗口交互原型（左导航 + 右内容，可用浏览器直接打开） |
+
+## Logo 释义（会话气泡 + U + 红色亮点）
+
+- **U**：取自 UIH 首字母，垂直双臂 + 正半圆碗底，圆润笔端带来柔和、可托举的观感 —— 人文关怀。
+- **会话气泡**：圆角方底 + 左下角尾巴，表达「对话、回应、陪伴」—— AI 助手。
+- **红色亮点**：位于 U 的怀中被托住的位置，一语双关 —— AI 的智能之芯，也是人的心跳 / 温度。
+- **蓝色系**：延续 UIH 科技蓝，渐变表达算力流动。
 
 ## 设计规范摘要
 
-- 品牌色：`primary #4F6BFF`，`accent #7C5CFF`。
+- 品牌色：`primary #4F6BFF`，`accent #7C5CFF`，`highlight #FF3B30`（红色亮点专用，仅作点睛，不作大面积底色）。
 - 风格：现代化 Web、极简、卡片化；圆角 8–14px；柔和悬停；细滚动条。
 - 布局：左侧 220px 导航 + 右侧内容区；亮/暗双主题。
+- Logo 使用：安全留白不小于 Logo 高度的 1/8；深色底用描边版；主标不得拉伸、旋转或改色。
+- Logo 构建约束：U 必须用「垂直双臂 + 正半圆（`A r r 0 0 0`，半径为两臂间距的一半）」构造，接缝处切线自然连续。**不要**用贝塞尔给双臂做「外张」，实测会让 U 从腰部起向中间收，整体变成捏扁的漏斗形。改完必须重跑像素剖面校验（见日志 2026-10-30）。
 - 完整 token 见 [`../shared/theme.tokens.json`](../shared/theme.tokens.json)。

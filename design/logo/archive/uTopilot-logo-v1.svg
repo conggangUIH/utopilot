@@ -1,0 +1,17 @@
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4F6BFF"/>
+      <stop offset="1" stop-color="#7C5CFF"/>
+    </linearGradient>
+  </defs>
+  <!-- 圆角方底 -->
+  <rect x="32" y="32" width="448" height="448" rx="112" fill="url(#g)"/>
+  <!-- 字母 U：圆润笔画 -->
+  <path d="M168 136 v150 a88 88 0 0 0 176 0 V136"
+        fill="none" stroke="#FFFFFF" stroke-width="52"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 智能点：U 右上角的光点，象征 AI 感知 -->
+  <circle cx="352" cy="128" r="26" fill="#FFFFFF"/>
+  <circle cx="352" cy="128" r="12" fill="#4F6BFF"/>
+</svg>
