@@ -1,6 +1,6 @@
 """通用 UI 组件：进度圈 / 阶段条 / 进度条 / 空态 / 结果卡片 / 会话记录视图。"""
-from PyQt5.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QPainter, QPen
+from PyQt5.QtCore import QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QPainter, QPen
 from PyQt5.QtWidgets import (
     QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QTextBrowser,
@@ -574,12 +574,13 @@ class TranscriptView(QScrollArea):
 
 
 class TwoLineDelegate(QStyledItemDelegate):
-    """两行列表项：标题 + 副行（支持关键词高亮 HTML）。
+    """两行列表项：图标块 + 标题 + 副行（支持关键词高亮 HTML）。
 
     高度按内容自适应（副行换行会撑高本行，不再溢出压到下一项）；
     绘制裁剪到本项矩形，任何长度文案都不会与相邻行重叠。
 
-    数据角色：DisplayRole=标题，UserRole+1=副行 HTML，UserRole+2=业务 id。
+    数据角色：DisplayRole=标题，UserRole+1=副行 HTML，UserRole+2=业务 id，
+    UserRole+3=图标字符（缺省取标题首字）。
     """
 
     PAD_X = 12        # 文本左右内缩（相对 item 矩形）
@@ -588,10 +589,16 @@ class TwoLineDelegate(QStyledItemDelegate):
     TITLE_H = 22      # 标题行高
     GAP = 3           # 标题与副行间距
     MIN_H = 58        # 单行副行的最小行高（行间留白，避免密排拥挤）
+    ICON = 24         # 左侧图标块边长
+    ICON_GAP = 10     # 图标与文本间距
 
-    def __init__(self, parent=None, sub_size=11.5):
+    def __init__(self, parent=None, sub_size=11.5, show_icon=True):
         super().__init__(parent)
         self.sub_size = sub_size
+        self.show_icon = show_icon
+
+    def _text_dx(self):
+        return self.ICON + self.ICON_GAP if self.show_icon else 0
 
     def _content_width(self, option):
         """副行可用文本宽度（与 paint 中一致）。"""
@@ -602,8 +609,8 @@ class TwoLineDelegate(QStyledItemDelegate):
                 w = view.viewport().width()
             except Exception:
                 w = 320
-        # 外层 4px 左右内缩 + 文本左右 pad
-        return max(40, w - 2 * 4 - 2 * self.PAD_X)
+        # 外层 4px 左右内缩 + 文本左右 pad + 图标占位
+        return max(40, w - 2 * 4 - 2 * self.PAD_X - self._text_dx())
 
     def _sub_doc(self, sub, width):
         from PyQt5.QtGui import QTextDocument
@@ -647,23 +654,50 @@ class TwoLineDelegate(QStyledItemDelegate):
 
         title = index.data(Qt.DisplayRole) or ""
         sub = index.data(Qt.UserRole + 1) or ""
+        dx = self._text_dx()
+
+        if self.show_icon:
+            ch = index.data(Qt.UserRole + 3) or initial_of(title)
+            # 用整数 QRect 重载绘制：QRectF 版 drawText 在部分 PyQt5 组合下会崩
+            ic = QRect(int(r.x() + self.PAD_X),
+                       int(r.y() + (r.height() - self.ICON) / 2),
+                       self.ICON, self.ICON)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(t["card"] if selected else t["activebg"]))
+            p.drawRoundedRect(ic, 7, 7)
+            fi = QFont(option.font)
+            fi.setPointSizeF(9)
+            fi.setBold(True)
+            p.setFont(fi)
+            p.setPen(QColor(t["primary"]))
+            p.drawText(ic, Qt.AlignCenter, ch)
 
         f = option.font
         f.setPointSizeF(10)
         f.setBold(selected)
         p.setFont(f)
         p.setPen(QColor(t["primary"] if selected else t["text"]))
-        title_rect = QRectF(r.x() + self.PAD_X, r.y() + self.PAD_TOP,
-                            r.width() - 2 * self.PAD_X, self.TITLE_H)
+        title_rect = QRectF(r.x() + self.PAD_X + dx, r.y() + self.PAD_TOP,
+                            r.width() - 2 * self.PAD_X - dx, self.TITLE_H)
         fm = p.fontMetrics()
         p.drawText(title_rect, Qt.AlignLeft | Qt.AlignVCenter,
                    fm.elidedText(title, Qt.ElideRight, int(title_rect.width())))
 
         if sub:
             doc = self._sub_doc(sub, self._content_width(option))
-            p.translate(r.x() + self.PAD_X, r.y() + self.PAD_TOP + self.TITLE_H + self.GAP)
+            p.translate(r.x() + self.PAD_X + dx,
+                        r.y() + self.PAD_TOP + self.TITLE_H + self.GAP)
             doc.drawContents(p)
         p.restore()
+
+
+# ================= 列表/卡片图标块 =================
+def initial_of(text, fallback="·"):
+    """图标块里显示的字：首个字母（大写）或首个汉字；找不到可用字符时用 fallback。"""
+    for ch in (text or "").strip():
+        if ch.isalnum():
+            return ch.upper() if ch.isascii() else ch
+    return fallback
 
 
 # ================= 模板卡片（PRD W1-T3） =================
@@ -832,6 +866,11 @@ class ModelCard(QFrame):
         h = QHBoxLayout(self)
         h.setContentsMargins(12, 10, 12, 10)
         h.setSpacing(10)
+
+        ic = QLabel(initial_of(self._name_raw), self, objectName="ModelIcon")
+        ic.setFixedSize(24, 24)
+        ic.setAlignment(Qt.AlignCenter)
+        h.addWidget(ic, 0, Qt.AlignVCenter)
 
         v = QVBoxLayout()
         v.setContentsMargins(0, 0, 0, 0)

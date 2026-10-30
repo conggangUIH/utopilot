@@ -357,6 +357,11 @@ QSplitter::handle:hover { background: $primary; }
 #ModelCard[selected="true"] { border: 1px solid $primary; background: $activebg; }
 #ModelName { font-size: 13px; font-weight: 600; color: $text; }
 #ModelCard[selected="true"] #ModelName { color: $primary; }
+#ModelIcon {
+    background: $activebg; border-radius: 7px; color: $primary;
+    font-size: 12px; font-weight: 600;
+}
+#ModelCard[selected="true"] #ModelIcon { background: $card; }
 #ModelMeta { color: $sub; font-size: 12px; }
 #ModelBadge { font-size: 11px; border-radius: 4px; padding: 1px 6px; background: $tablehead; color: $sub; }
 #ModelBadge[state="ok"] { background: $okbg; color: $ok; }
