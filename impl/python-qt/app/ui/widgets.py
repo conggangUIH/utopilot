@@ -1,6 +1,6 @@
 """通用 UI 组件：进度圈 / 阶段条 / 进度条 / 空态 / 结果卡片 / 会话记录视图。"""
 from PyQt5.QtCore import QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QPainter, QPen
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PyQt5.QtWidgets import (
     QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
     QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
@@ -848,13 +848,11 @@ def _elide_lines(text, font, width, max_lines):
 
 
 class TemplateCard(QFrame):
-    """模板卡片：图标块 + 标题（+ 内置标记）+ 两行描述。"""
+    """模板卡片：图标块 + 标题（+ 内置标记）+ 两行描述（高度按字体度量，TH-17）。"""
 
     clicked = pyqtSignal(str)
     activated = pyqtSignal(str)
     menu_requested = pyqtSignal(str, object)
-
-    DESC_H = 34
 
     def __init__(self, item, parent=None):
         super().__init__(parent)
@@ -894,24 +892,32 @@ class TemplateCard(QFrame):
 
         self.desc = QLabel("", self, objectName="TplDesc")
         self.desc.setWordWrap(True)
-        self.desc.setFixedHeight(self.DESC_H)
         self.desc.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         v.addWidget(self.desc)
         v.addStretch(1)
         h.addLayout(v, 1)
 
-        self.setFixedHeight(12 + 40 + 2 + self.DESC_H + 12 - 6)
+        # 两行描述高度按真实字体行距计算（TH-17）。构造期字体尚未被 QSS 覆盖、
+        # 度量偏小，先给 2 行的保守值；QSS 生效后在 _fit(True) 里按真实行距校正
+        self.desc.setFixedHeight(36)
+        self.setFixedHeight(12 + 40 + 2 + 36 + 12 - 6)
 
     # ---------- 排版 ----------
     def showEvent(self, e):
         super().showEvent(e)
-        QTimer.singleShot(0, self._fit)
+        QTimer.singleShot(0, lambda: self._fit(fix_height=True))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._fit()
 
-    def _fit(self):
+    def _fit(self, fix_height=False):
+        if fix_height:
+            fm = self.desc.fontMetrics()
+            need = 2 * fm.lineSpacing() + 2
+            if need != self.desc.height():
+                self.desc.setFixedHeight(need)
+                self.setFixedHeight(12 + 40 + 2 + need + 12 - 6)
         w = max(60, self.desc.width())
         self.desc.setText(_elide_lines(self._desc, self.desc.font(), w, 2))
         fm = self.name.fontMetrics()
