@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.7，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.9，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -87,6 +87,10 @@ python -m venv .venv
 ## 默认大模型
 
 出厂预置 United Imaging AI Gateway（`https://ai-gw.united-imaging.com/v1`），首次启动自动探测一次并选延迟最低的模型作默认；探测失败静默降级为 W6 提示，不阻塞启动。
+
+## 错误响应策略（可配置）
+
+十四类错误的「级别 / 主操作 / 是否自动重试 / 文案」均可在 **设置 → 错误响应策略** 面板里逐码调整（级别、主操作为受限下拉，取值来自内置对照表，不能乱填）。想更彻底地定制，可编辑数据目录下的 `error_policy.json`（首次启动自动生成示例文件，含 `_help` 与 `reference` 对照表）。文件损坏或字段非法时自动退回出厂默认，不会崩。
 
 ## 自检
 
