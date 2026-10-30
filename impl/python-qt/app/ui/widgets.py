@@ -238,6 +238,35 @@ class ProgressLine(QWidget):
         self.hide()
 
 
+class ElideLabel(QLabel):
+    """单行标题标签：宽度不足时以「…」收尾，且不撑宽父布局（TH-1）。"""
+
+    def __init__(self, text="", parent=None, **kw):
+        super().__init__(text, parent, **kw)
+        self._full = text or ""
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def setText(self, text):
+        self._full = text or ""
+        super().setText(self._full)
+        self._apply()
+
+    def full_text(self):
+        return self._full
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._apply()
+
+    def _apply(self):
+        w = self.width() - 2
+        if w <= 0 or not self._full:
+            return
+        out = self.fontMetrics().elidedText(self._full, Qt.ElideRight, w)
+        if out != super().text():
+            super().setText(out)
+
+
 class EmptyState(QWidget):
     """空态：说明「为什么空」+「下一步怎么做」（PRD 6 / INTERACTION 旧约）。"""
 
@@ -485,6 +514,7 @@ class TranscriptView(QScrollArea):
 
         self.rounds = []
         self._follow = True
+        self.auto_follow = True        # False：只读详情（收藏页），不被拉到底、不显示「回到最新」
 
         self.jump = QPushButton("↓ 回到最新", self)
         self.jump.setObjectName("JumpBtn")
@@ -510,8 +540,10 @@ class TranscriptView(QScrollArea):
         self.scroll_bottom()
         return w
 
-    def load(self, rounds_data, source_label=""):
+    def load(self, rounds_data, source_label="", start="bottom"):
+        """装载轮次。start="top" 用于只读详情：从头看，不自动跟随到底部。"""
         self.clear()
+        self.auto_follow = start != "top"
         for r in rounds_data or []:
             meta_bits = []
             if r.get("model"):
@@ -523,8 +555,12 @@ class TranscriptView(QScrollArea):
                 w.set_answer(r["answer_md"])
             else:
                 w.placeholder.setText("（无内容）")
-        self._follow = True
-        QTimer.singleShot(0, self.scroll_bottom)
+        self._follow = self.auto_follow
+        if self.auto_follow:
+            QTimer.singleShot(0, self.scroll_bottom)
+        else:
+            self.jump.hide()
+            QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(0))
 
     def scroll_bottom(self):
         self._follow = True
@@ -542,6 +578,8 @@ class TranscriptView(QScrollArea):
         return sb.maximum() - sb.value() <= 48
 
     def _on_scroll(self, _):
+        if not self.auto_follow:
+            return
         if self._at_bottom():
             if not self._follow:
                 self._follow = True
@@ -555,7 +593,7 @@ class TranscriptView(QScrollArea):
                 self._place_jump()
 
     def _on_range(self, _min, _max):
-        if self._follow:
+        if self.auto_follow and self._follow:
             sb = self.verticalScrollBar()
             sb.setValue(sb.maximum())
 

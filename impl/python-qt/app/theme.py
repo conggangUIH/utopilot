@@ -352,6 +352,10 @@ QLineEdit#HomeInput {
 QLineEdit#HomeInput:focus { border: 1px solid $primary; background: $inputbg; }
 #HomeHint { color: $sub; font-size: 12px; }
 
+/* ---------- 收藏页详情（W1-F10 / v3.22） ---------- */
+#FavTitle { font-size: 15px; font-weight: 600; color: $text; }
+#FavMeta { color: $sub; font-size: 12px; }
+
 /* ---------- 模板卡片（PRD W1-T3：图标 + 标题 + 描述） ---------- */
 #TplCard { background: $card; border: 1px solid $border; border-radius: 12px; }
 #TplCard:hover { border-color: $primary; background: $hover; }

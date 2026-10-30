@@ -21,8 +21,8 @@ from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, InputDialog, ProviderDialog, TemplateDialog
 from .widgets import (
-    CardGrid, ComboBox, EmptyState, ModelCard, ProgressLine, Spinner, StarListWidget,
-    TwoLineDelegate,
+    CardGrid, ComboBox, ElideLabel, EmptyState, ModelCard, ProgressLine, Spinner,
+    StarListWidget, TranscriptView, TwoLineDelegate,
 )
 
 PAGES = [("chat", "💬", "问答"), ("fav", "⭐", "收藏"),
@@ -43,6 +43,8 @@ class MainWindow(FramelessWindow):
         self._page = "chat"
         self._query = ""
         self._sessions = []
+        self._sess_map = {}
+        self._sess_gone = set()        # 已确认删除的会话 id（负缓存，避免每条收藏反复读盘）
         self._favs = []
         self._folders = []
         self._cur_sid = ""
@@ -376,6 +378,8 @@ class MainWindow(FramelessWindow):
 
     def load_sessions(self):
         self._sessions = store.get_sessions()
+        self._sess_map = {s["id"]: s for s in self._sessions}
+        self._sess_gone.clear()
         self._render_sessions()
 
     def _render_sessions(self, q=""):
@@ -530,42 +534,83 @@ class MainWindow(FramelessWindow):
         self.load_sessions()
         self.toast("已删除", "ok")
 
-    # ================= 收藏页 =================
+    # ================= 收藏页（W1-F，v3.22：与问答页同构的左右分栏） =================
     def _build_fav_page(self):
         page = QWidget(self.content)
-        v = QVBoxLayout(page)
-        v.setContentsMargins(18, 14, 18, 12)
-        v.setSpacing(10)
+        h = QHBoxLayout(page)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+
+        # ---------- 左栏：收藏夹过滤 + 收藏列表（与会话列表同一套样式） ----------
+        left = QWidget(page)
+        left.setFixedWidth(300)
+        left.setObjectName("SessPanel")
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(10, 10, 10, 10)
+        lv.setSpacing(8)
+
+        self.folder = ComboBox(left)
+        self.folder.currentIndexChanged.connect(lambda _: self._render_favs(self._query))
+        lv.addWidget(self.folder)
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.folder = ComboBox(page)
-        self.folder.setMinimumWidth(180)
-        self.folder.currentIndexChanged.connect(lambda _: self._render_favs(self._query))
-        row.addWidget(self.folder)
-        add = QPushButton("＋ 新建收藏夹", page, objectName="Ghost")
-        add.clicked.connect(self._new_folder)
-        row.addWidget(add)
-        self.fav_count = QLabel("", page, objectName="Tiny")
+        self.fav_count = QLabel("", left, objectName="Tiny")
         row.addWidget(self.fav_count)
         row.addStretch(1)
-        cp = QPushButton("复制选中", page, objectName="Ghost")
-        cp.clicked.connect(self._copy_fav)
-        row.addWidget(cp)
-        rm = QPushButton("删除选中", page, objectName="Danger")
-        rm.clicked.connect(self._delete_fav)
-        row.addWidget(rm)
-        v.addLayout(row)
+        add = QPushButton("＋ 收藏夹", left, objectName="GhostMini")
+        add.clicked.connect(self._new_folder)
+        row.addWidget(add)
+        lv.addLayout(row)
 
-        self.fav_list = QListWidget(page)
-        self.fav_list.setItemDelegate(TwoLineDelegate(self.fav_list, 11.5))
+        self.fav_list = QListWidget(left, objectName="SessList")
+        self.fav_list.setItemDelegate(TwoLineDelegate(self.fav_list, show_icon=False))
         self.fav_list.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.fav_list.itemDoubleClicked.connect(lambda it: self._copy_fav())
-        v.addWidget(self.fav_list, 1)
+        self.fav_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.fav_list.customContextMenuRequested.connect(self._fav_menu)
+        self.fav_list.currentItemChanged.connect(lambda *_: self._show_fav_detail(self._cur_fav(True)))
+        self.fav_list.itemDoubleClicked.connect(lambda _it: self._open_fav_session())
+        lv.addWidget(self.fav_list, 1)
 
         self.fav_empty = EmptyState("⭐", "暂无收藏",
-                                    "点问答列表行尾的 ★ 或会话面板「★ 收藏」即可保存", page)
-        v.addWidget(self.fav_empty)
+                                    "点问答列表行尾的 ★ 或会话面板「★ 收藏」即可保存", left)
+        lv.addWidget(self.fav_empty)
+        h.addWidget(left)
+
+        # ---------- 右栏：详情（W1-F10 / W1-F11） ----------
+        right = QWidget(page)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(18, 12, 18, 12)
+        rv.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        self.fav_title = ElideLabel("", right, objectName="FavTitle")
+        self.fav_meta = ElideLabel("", right, objectName="FavMeta")
+        col.addWidget(self.fav_title)
+        col.addWidget(self.fav_meta)
+        head.addLayout(col, 1)
+
+        self.fav_open = QPushButton("在问答中打开", right, objectName="Primary")
+        self.fav_open.clicked.connect(self._open_fav_session)
+        head.addWidget(self.fav_open)
+        self.fav_copy = QPushButton("复制", right, objectName="Ghost")
+        self.fav_copy.clicked.connect(self._copy_fav)
+        head.addWidget(self.fav_copy)
+        self.fav_del = QPushButton("删除", right, objectName="Danger")
+        self.fav_del.clicked.connect(self._delete_fav)
+        head.addWidget(self.fav_del)
+        rv.addLayout(head)
+
+        self.fav_body = TranscriptView(right)
+        rv.addWidget(self.fav_body, 1)
+
+        self.fav_hint = EmptyState("⭐", "选择左侧一条收藏查看详情",
+                                   "整段会话收藏显示完整问答，单轮收藏显示该轮内容", right)
+        rv.addWidget(self.fav_hint)
+        h.addWidget(right, 1)
         return page
 
     def load_favorites(self):
@@ -585,6 +630,9 @@ class MainWindow(FramelessWindow):
 
     def _render_favs(self, q=""):
         fid = self.folder.currentData()
+        prev = self.fav_list.currentItem()
+        keep = prev.data(Qt.UserRole) if prev is not None else None
+        self.fav_list.blockSignals(True)
         self.fav_list.clear()
         t = theme.tokens()
         sess_titles = {s["id"]: (s.get("title") or "") for s in self._sessions}
@@ -598,19 +646,20 @@ class MainWindow(FramelessWindow):
                 folder_names.get(f.get("folder_id"), ""))
             if not hit:
                 continue
-            note = (f.get("note") or "").replace("\n", " ").strip()
-            title = note[:56] or "（空白收藏）"
+            title, extra = self._fav_entry(f)
+            title = title[:56] or "（空白收藏）"
             if q and snip:
                 sub = search.highlight(snip, q, t["primary"])
             else:
                 sub = folder_names.get(f.get("folder_id"), "默认收藏夹")
-                if f.get("session_id") in sess_titles:
-                    sub += " · " + (sess_titles[f["session_id"]] or "未命名对话")[:24]
+                if extra:
+                    sub += " · " + extra
             it = QListWidgetItem(title)
             it.setData(Qt.UserRole, f["id"])
             it.setData(Qt.UserRole + 1, sub)
             self.fav_list.addItem(it)
             shown += 1
+        self.fav_list.blockSignals(False)
         self.fav_count.setText(
             f"匹配 {shown} 项 / 共 {len(self._favs)} 项" if q else f"共 {len(self._favs)} 项")
         self._refresh_folder_labels(q, sess_titles, folder_names)
@@ -620,31 +669,168 @@ class MainWindow(FramelessWindow):
             f"没有匹配「{q}」的收藏" if q else "暂无收藏",
             "换个关键词" if q else "点问答列表行尾的 ★ 或会话面板「★ 收藏」即可保存")
         self.fav_list.setVisible(shown > 0)
+        if self._page != "fav":
+            # 不在收藏页时只重建列表，不预先渲染右栏：
+            # 否则在问答页点星标会顺带把整段会话渲染一遍（白耗时间）
+            return
+        # 选中态：保留原选中项，否则落到第一条；右栏随之刷新（W1-F12）
+        row = -1
+        for i in range(self.fav_list.count()):
+            if self.fav_list.item(i).data(Qt.UserRole) == keep:
+                row = i
+                break
+        if row < 0 and self.fav_list.count():
+            row = 0
+        if row >= 0:
+            self.fav_list.setCurrentRow(row)
+        self._show_fav_detail(self._cur_fav(silent=True))
 
-    def _refresh_folder_labels(self, q, sess_titles, folder_names):
-        """检索时下拉项显示「命中数」（W1-F5）。"""
-        self.folder.blockSignals(True)
-        self.folder.setItemText(0, f"全部收藏（{sum(1 for f in self._favs if search.favorite_hit(f, q, sess_titles.get(f.get('session_id'), ''), folder_names.get(f.get('folder_id'), ''))[0])}）"
-                             if q else f"全部收藏（{len(self._favs)}）")
-        for i in range(1, self.folder.count()):
-            fid = self.folder.itemData(i)
-            name = folder_names.get(fid, "收藏夹")
-            rows = [f for f in self._favs if f.get("folder_id") == fid]
-            if q:
-                n = sum(1 for f in rows
-                        if search.favorite_hit(f, q, sess_titles.get(f.get("session_id"), ""), name)[0])
-            else:
-                n = len(rows)
-            self.folder.setItemText(i, f"{name}（{n}）")
-        self.folder.blockSignals(False)
-
-    def _cur_fav(self):
-        it = self.fav_list.currentItem()
-        if it is None:
-            self.toast("请先选择一条收藏", "warn")
+    # ---------- 右栏详情（W1-F10 / W1-F11） ----------
+    def _fav_session(self, f):
+        """收藏关联的原会话；已删除返回 None。"""
+        sid = (f or {}).get("session_id")
+        if not sid:
             return None
-        fid = it.data(Qt.UserRole)
-        return next((x for x in self._favs if x["id"] == fid), None)
+        s = self._sess_map.get(sid)
+        if s is not None:
+            return s
+        if sid in self._sess_gone:      # 负缓存：已确认删除，不再反复读盘
+            return None
+        s = store.get_session(sid)
+        if s is not None:
+            self._sess_map[sid] = s
+        else:
+            self._sess_gone.add(sid)
+        return s
+
+    def _fav_entry(self, f):
+        """列表项两行（W1-F9）：标题 + 副行附加信息。
+
+        整段收藏用会话标题，单轮收藏用那一轮的问题——直接截答案正文会让每条
+        都以同一段答案开头，列表里分不清是哪次收藏。
+        """
+        s = self._fav_session(f)
+        note = (f.get("note") or "").strip()
+        first = next((x.strip() for x in note.split("\n") if x.strip()), "")
+        if f.get("scope") == "session":
+            title = (s.get("title") if s else (f.get("title") or "")) or first
+            extra = (f"整段会话 · {len(s.get('rounds') or [])} 轮"
+                     if s else "原会话已删除")
+        else:
+            title = ""
+            if s:
+                r = next((x for x in (s.get("rounds") or [])
+                          if (x.get("answer_md") or "").strip() == note), None)
+                title = (r or {}).get("question") or ""
+            title = title or f.get("title") or first
+            extra = ((s.get("title") or "未命名对话")[:24] if s else "原会话已删除")
+        return (title or "（空白收藏）"), extra
+
+    @staticmethod
+    def _parse_note_rounds(note):
+        """把整段收藏文本（标题 + `Q：` 段落）反解回轮次，原会话删除后仍按轮次展示。"""
+        rounds, cur = [], None
+        for block in (note or "").split("\n\n"):
+            block = block.strip()
+            if block.startswith("Q："):
+                cur = {"question": block[2:].strip(), "answer_md": ""}
+                rounds.append(cur)
+            elif cur is not None and block:
+                cur["answer_md"] = (cur["answer_md"] + "\n\n" + block) if cur["answer_md"] else block
+        return rounds
+
+    def _show_fav_detail(self, f=None):
+        """右栏：能找回原会话就渲染真实轮次，否则按收藏正文渲染。"""
+        has = f is not None
+        self.fav_body.setVisible(has)
+        self.fav_hint.setVisible(not has)
+        self.fav_copy.setEnabled(has)
+        self.fav_del.setEnabled(has)
+        if not has:
+            self.fav_body.clear()
+            self.fav_title.setText("")
+            self.fav_meta.setText("")
+            self.fav_open.setEnabled(False)
+            self.fav_open.setToolTip("先选择左侧一条收藏")
+            return
+        s = self._fav_session(f)
+        note = (f.get("note") or "").strip()
+        folder_names = {x["id"]: x["name"] for x in self._folders}
+        kind = "整段会话" if f.get("scope") == "session" else "单轮答案"
+        if s is not None:
+            if f.get("scope") == "session":
+                rounds = s.get("rounds") or []
+            else:
+                r = next((x for x in (s.get("rounds") or [])
+                          if (x.get("answer_md") or "").strip() == note), None)
+                rounds = [r] if r else []
+            if rounds:
+                title = s.get("title") or "未命名对话"
+            else:
+                title, rounds = self._fav_note_view(note, f)
+        else:
+            title, rounds = self._fav_note_view(note, f)
+        ts = time.strftime("%Y-%m-%d %H:%M",
+                           time.localtime((f.get("created_at") or 0) / 1000))
+        bits = [folder_names.get(f.get("folder_id"), "默认收藏夹"), kind, f"收藏于 {ts}"]
+        if s is None:
+            bits.append("原会话已删除")
+        self.fav_title.setText(title)
+        self.fav_meta.setText(" · ".join(bits))
+        self.fav_open.setEnabled(s is not None)
+        self.fav_open.setToolTip("" if s is not None else "原会话已删除，只能查看收藏正文")
+        self.fav_body.load(rounds, start="top")
+
+    def _fav_note_view(self, note, f):
+        """无可用原会话（或数据对不上）时的兜底视图：正文按轮次/单块呈现。"""
+        title = (f.get("title") or "").strip()
+        if not title:
+            title = next((x.strip() for x in note.split("\n") if x.strip()), "") or "（空白收藏）"
+        rounds = self._parse_note_rounds(note)
+        if not rounds:
+            rounds = [{"question": title, "answer_md": note or "（空白收藏）"}]
+        return title, rounds
+
+    # ---------- 收藏项操作 ----------
+    def _cur_fav(self, silent=False):
+        it = self.fav_list.currentItem()
+        f = None
+        if it is not None:
+            fid = it.data(Qt.UserRole)
+            f = next((x for x in self._favs if x["id"] == fid), None)
+        if f is None and not silent:
+            self.toast("请先选择一条收藏", "warn")
+        return f
+
+    def _fav_menu(self, pos):
+        it = self.fav_list.itemAt(pos)
+        if it is None:
+            return
+        self.fav_list.setCurrentItem(it)
+        f = self._cur_fav(silent=True)
+        if f is None:
+            return
+        m = QMenu(self)
+        a = m.addAction("在问答中打开")
+        a.setEnabled(self._fav_session(f) is not None)
+        a.triggered.connect(self._open_fav_session)
+        m.addAction("复制内容").triggered.connect(self._copy_fav)
+        m.addSeparator()
+        m.addAction("删除收藏").triggered.connect(self._delete_fav)
+        m.exec_(self.fav_list.mapToGlobal(pos))
+
+    def _open_fav_session(self):
+        """跳回问答页并载入原会话（W1-F2 / W1-F11）。"""
+        f = self._cur_fav()
+        if not f:
+            return
+        sid = f.get("session_id")
+        if not sid or self._fav_session(f) is None:
+            self.toast("原会话已删除，只能查看收藏正文", "warn")
+            return
+        self.goto("chat", session_id=sid)
+        self.chat.focus_input()
+        self.toast("已在问答中打开该会话", "ok")
 
     def _copy_fav(self):
         f = self._cur_fav()
@@ -662,7 +848,25 @@ class MainWindow(FramelessWindow):
             return
         store.delete_favorite(f["id"])
         self.load_favorites()
+        self.load_sessions()          # 星标状态要跟着变（W1-C12）
         self.toast("已删除", "ok")
+
+    def _refresh_folder_labels(self, q, sess_titles, folder_names):
+        """检索时下拉项显示「命中数」（W1-F5）。"""
+        self.folder.blockSignals(True)
+        self.folder.setItemText(0, f"全部收藏（{sum(1 for f in self._favs if search.favorite_hit(f, q, sess_titles.get(f.get('session_id'), ''), folder_names.get(f.get('folder_id'), ''))[0])}）"
+                             if q else f"全部收藏（{len(self._favs)}）")
+        for i in range(1, self.folder.count()):
+            fid = self.folder.itemData(i)
+            name = folder_names.get(fid, "收藏夹")
+            rows = [f for f in self._favs if f.get("folder_id") == fid]
+            if q:
+                n = sum(1 for f in rows
+                        if search.favorite_hit(f, q, sess_titles.get(f.get("session_id"), ""), name)[0])
+            else:
+                n = len(rows)
+            self.folder.setItemText(i, f"{name}（{n}）")
+        self.folder.blockSignals(False)
 
     def _new_folder(self):
         d = InputDialog("新建收藏夹", "收藏夹名称", "", self)
