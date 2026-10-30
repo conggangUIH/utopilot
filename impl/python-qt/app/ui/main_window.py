@@ -276,6 +276,22 @@ class MainWindow(FramelessWindow):
         title.setAlignment(Qt.AlignCenter)
         v.addWidget(title)
 
+        # 模板下拉（W1-C0 / v3.25）：与会话面板的模板下拉同源双向同步
+        tpl_row = QHBoxLayout()
+        tpl_row.setSpacing(10)
+        tpl_row.addStretch(1)
+        self.home_tpl = ComboBox(home)
+        self.home_tpl.setFixedHeight(38)
+        self.home_tpl.setMinimumWidth(420)
+        self.home_tpl.setCursor(Qt.PointingHandCursor)
+        self.home_tpl.currentIndexChanged.connect(self._on_home_tpl)
+        tpl_row.addWidget(self.home_tpl, 3)
+        spacer = QWidget(home)
+        spacer.setFixedWidth(96)
+        tpl_row.addWidget(spacer)
+        tpl_row.addStretch(1)
+        v.addLayout(tpl_row)
+
         row = QHBoxLayout()
         row.setSpacing(10)
         row.addStretch(1)
@@ -352,11 +368,37 @@ class MainWindow(FramelessWindow):
 
     # ---------- 首页态 / 会话态切换（W1-C0） ----------
     def _show_chat_home(self):
+        self._reload_home_tpl()      # 以会话面板当前选择为准回填（双向同步之一）
         self.chat_stack.setCurrentWidget(self.home_page)
         QTimer.singleShot(0, self.home_input.setFocus)
 
     def _show_chat_conv(self):
         self.chat_stack.setCurrentWidget(self.conv_page)
+
+    def _reload_home_tpl(self):
+        """首页模板下拉与右侧会话面板同源（W1-C0 / v3.25）。"""
+        if not hasattr(self, "home_tpl") or not hasattr(self, "chat"):
+            return
+        cur = self.chat.tpl.currentData()
+        self.home_tpl.blockSignals(True)
+        self.home_tpl.clear()
+        for t in store.get_templates():
+            self.home_tpl.addItem(f"{t.get('icon', '💬')} {t.get('name', '')}", t.get("id"))
+        i = self.home_tpl.findData(cur)
+        if i < 0:
+            d = store.get_default_template()
+            i = self.home_tpl.findData(d["id"]) if d else 0
+        self.home_tpl.setCurrentIndex(max(0, i))
+        self.home_tpl.blockSignals(False)
+
+    def _on_home_tpl(self, i):
+        """首页改模板 → 立即同步到会话面板（双向同步之二）。"""
+        tid = self.home_tpl.itemData(i)
+        j = self.chat.tpl.findData(tid)
+        if j >= 0 and j != self.chat.tpl.currentIndex():
+            self.chat.tpl.blockSignals(True)   # chat.tpl 未挂业务信号，屏蔽防回环
+            self.chat.tpl.setCurrentIndex(j)
+            self.chat.tpl.blockSignals(False)
 
     def _ask_from_home(self):
         """首页态提交：切到会话态，按新会话提问；被拦截（无模型/无密钥）则留在首页。"""
@@ -1231,6 +1273,7 @@ class MainWindow(FramelessWindow):
             self.tpl_view.select(cur)
         self.tpl_count.setText(f"{self.tpl_view.count()} 个")
         self.chat.reload_templates()
+        self._reload_home_tpl()
         self._filter_tpl(self._query if self._page == "tpl" else "")
 
     def _filter_tpl(self, q):
