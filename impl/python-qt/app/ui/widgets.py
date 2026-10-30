@@ -803,6 +803,102 @@ class TemplateCard(QFrame):
         self.menu_requested.emit(self.tid, e.globalPos())
 
 
+class ModelCard(QFrame):
+    """模型卡片：名称 +（默认标记）+ 状态徽章 + 元信息（延迟 · 上下文 · 能力）。
+
+    与 TemplateCard 保持同一套接口，便于复用 CardGrid 的布局与选中逻辑。
+    """
+
+    clicked = pyqtSignal(str)
+    activated = pyqtSignal(str)
+    menu_requested = pyqtSignal(str, object)
+
+    def __init__(self, item, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ModelCard")
+        self.tid = item.get("id", "")
+        self._name_raw = item.get("name", "") or "未命名模型"
+        self._meta_raw = item.get("meta", "")
+        # _desc 只作为 CardGrid.filter 的搜索文本（含状态/能力词），不用于显示
+        self._desc = item.get("search") or self._meta_raw
+        self.is_default = bool(item.get("is_default"))
+        self.setProperty("selected", "false")
+        self.setProperty("state", item.get("state", "idle"))
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumWidth(260)
+        self.setToolTip(self._name_raw)
+
+        h = QHBoxLayout(self)
+        h.setContentsMargins(12, 10, 12, 10)
+        h.setSpacing(10)
+
+        v = QVBoxLayout()
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(3)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+        self.name = QLabel(self._name_raw, self, objectName="ModelName")
+        self.name.setMinimumWidth(10)
+        top.addWidget(self.name, 1)
+        if item.get("is_default"):
+            top.addWidget(QLabel("★ 默认", self, objectName="ModelBadgeDefault"), 0, Qt.AlignVCenter)
+        v.addLayout(top)
+
+        meta = QHBoxLayout()
+        meta.setContentsMargins(0, 0, 0, 0)
+        meta.setSpacing(6)
+        self.meta = QLabel(item.get("meta", ""), self, objectName="ModelMeta")
+        self.meta.setMinimumWidth(10)
+        meta.addWidget(self.meta, 1)
+        badge = QLabel(item.get("state_text", ""), self, objectName="ModelBadge")
+        badge.setProperty("state", item.get("state", "idle"))
+        meta.addWidget(badge, 0, Qt.AlignVCenter)
+        v.addLayout(meta)
+        h.addLayout(v, 1)
+
+        self.setFixedHeight(62)
+
+    # ---------- 排版 ----------
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self._fit)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def _fit(self):
+        fm = self.name.fontMetrics()
+        self.name.setText(fm.elidedText(self._name_raw, Qt.ElideRight, max(40, self.name.width())))
+        mm = self.meta.fontMetrics()
+        self.meta.setText(mm.elidedText(self._meta_raw, Qt.ElideRight, max(40, self.meta.width())))
+
+    # ---------- 交互 ----------
+    def set_selected(self, on):
+        if self.property("selected") == ("true" if on else "false"):
+            return
+        self.setProperty("selected", "true" if on else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit(self.tid)
+        super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.activated.emit(self.tid)
+        super().mouseDoubleClickEvent(e)
+
+    def contextMenuEvent(self, e):
+        self.menu_requested.emit(self.tid, e.globalPos())
+
+
 class CardGrid(QScrollArea):
     """卡片网格：按可用宽度自适应 1~3 列，点击选中、双击编辑、右键菜单。"""
 
@@ -813,8 +909,11 @@ class CardGrid(QScrollArea):
     GAP = 12
     MIN_COL = 300
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, card_cls=None, min_col=None, empty_text="没有匹配的项"):
         super().__init__(parent)
+        self._card_cls = card_cls or TemplateCard
+        if min_col:
+            self.MIN_COL = min_col
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setFrameShape(QFrame.NoFrame)
@@ -828,7 +927,7 @@ class CardGrid(QScrollArea):
         self._cards = []
         self._cur = ""
         self._cols = 0
-        self._empty = QLabel("没有匹配的模板", self._host, objectName="Tiny")
+        self._empty = QLabel(empty_text, self._host, objectName="Tiny")
         self._empty.setAlignment(Qt.AlignCenter)
         self._empty.hide()
 
@@ -840,7 +939,7 @@ class CardGrid(QScrollArea):
         self._cards = []
         self._cur = ""
         for it in items:
-            card = TemplateCard(it, self._host)
+            card = self._card_cls(it, self._host)
             card.clicked.connect(self._on_click)
             card.activated.connect(self.activated.emit)
             card.menu_requested.connect(self.menu_requested.emit)
@@ -867,7 +966,7 @@ class CardGrid(QScrollArea):
             hit = all(k in hay for k in tokens) if tokens else True
             c.setVisible(hit)
             shown += 1 if hit else 0
-        self._empty.setVisible(shown == 0 and self.count() > 0)
+        self._empty.setVisible(shown == 0)
         self.relayout()
         return shown
 

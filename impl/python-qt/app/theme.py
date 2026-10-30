@@ -351,6 +351,22 @@ QSplitter::handle:hover { background: $primary; }
 #TplBadge { color: $sub; font-size: 11px; background: $tablehead; border-radius: 4px; padding: 1px 6px; }
 #TplCard[selected="true"] #TplBadge { background: $card; color: $primary; }
 
+/* ---------- 模型卡片（W6-M3） ---------- */
+#ModelCard { background: $card; border: 1px solid $border; border-radius: 10px; }
+#ModelCard:hover { border-color: $primary; background: $hover; }
+#ModelCard[selected="true"] { border: 1px solid $primary; background: $activebg; }
+#ModelName { font-size: 13px; font-weight: 600; color: $text; }
+#ModelCard[selected="true"] #ModelName { color: $primary; }
+#ModelMeta { color: $sub; font-size: 12px; }
+#ModelBadge { font-size: 11px; border-radius: 4px; padding: 1px 6px; background: $tablehead; color: $sub; }
+#ModelBadge[state="ok"] { background: $okbg; color: $ok; }
+#ModelBadge[state="bad"] { background: $dangerbg; color: $danger; }
+#ModelBadgeDefault {
+    font-size: 11px; font-weight: 600; color: $primary;
+    background: $activebg; border-radius: 4px; padding: 1px 6px;
+}
+#ModelCard[selected="true"] #ModelBadgeDefault { background: $card; }
+
 /* ---------- 对话 ---------- */
 #QuickBar { background: $card; border: 1px solid $border; border-radius: 15px; }
 #QuickInput {

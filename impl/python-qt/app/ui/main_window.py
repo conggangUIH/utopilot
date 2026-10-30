@@ -11,16 +11,18 @@ from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMenu, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMenu, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
+    QVBoxLayout, QWidget,
 )
 
 from .. import config, errors, probe, router, search, store, theme
 from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, InputDialog, ProviderDialog, TemplateDialog
-from .widgets import CardGrid, ComboBox, EmptyState, ProgressLine, Spinner, TwoLineDelegate
+from .widgets import (
+    CardGrid, ComboBox, EmptyState, ModelCard, ProgressLine, Spinner, TwoLineDelegate,
+)
 
 PAGES = [("chat", "💬", "问答"), ("fav", "⭐", "收藏"),
          ("models", "🤖", "模型"), ("tpl", "✏️", "模板"), ("set", "⚙", "设置")]
@@ -592,25 +594,19 @@ class MainWindow(FramelessWindow):
         rrow.addWidget(self.route_hint, 1)
         v.addLayout(rrow)
 
-        self.model_table = QTableWidget(0, 6, page)
-        self.model_table.setHorizontalHeaderLabels(["模型", "延迟", "上下文", "能力", "状态", "默认"])
-        self.model_table.verticalHeader().setVisible(False)
-        # 行高由 QSS 内边距之外再给一个下限，避免单元格文字贴边（TH-11）
-        self.model_table.verticalHeader().setDefaultSectionSize(36)
-        self.model_table.verticalHeader().setMinimumSectionSize(34)
-        self.model_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.model_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.model_table.setSelectionMode(QAbstractItemView.SingleSelection)
-        hh = self.model_table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.Stretch)
-        for i in (1, 2, 3, 4, 5):
-            hh.setSectionResizeMode(i, QHeaderView.ResizeToContents)
-        v.addWidget(self.model_table, 1)
+        # 模型列表用卡片（W6-M3）：名称 + 默认标记 + 状态徽章 + 延迟/上下文/能力
+        self.model_cards = CardGrid(
+            page, card_cls=ModelCard, min_col=280,
+            empty_text="该 Provider 下还没有模型，点右上角「探测模型」获取")
+        self.model_cards.activated.connect(self._set_default_model)
+        self.model_cards.menu_requested.connect(self._model_menu)
+        v.addWidget(self.model_cards, 1)
 
         brow = QHBoxLayout()
+        brow.addWidget(QLabel("双击卡片设为默认 · 右键可复制模型名", page, objectName="Tiny"))
         brow.addStretch(1)
-        d = QPushButton("设为默认（选中行）", page, objectName="Ghost")
-        d.clicked.connect(self._set_default_model)
+        d = QPushButton("设为默认（选中）", page, objectName="Ghost")
+        d.clicked.connect(lambda: self._set_default_model())
         brow.addWidget(d)
         v.addLayout(brow)
         return page
@@ -650,45 +646,62 @@ class MainWindow(FramelessWindow):
         else:
             self.key_banner.hide()
 
+    @staticmethod
+    def _model_item(m):
+        """把模型记录整理成卡片所需的展示字段（延迟 / 上下文 / 能力 / 状态）。"""
+        ttft = m.get("ttft_ms")
+        if ttft:
+            latency = f"{ttft} ms"
+        elif m.get("ok") is False:
+            latency = "超时" if (m.get("error") or "").startswith("超时") else "失败"
+        else:
+            latency = "—"
+
+        cw = m.get("context_window") or 0
+        ctx = (f"{int(cw) // 1024}K" if cw >= 1024 else str(cw)) if cw else "—"
+        cap = "视觉" if m.get("vision") else "基础"
+
+        if m.get("ok"):
+            state, state_text = "ok", "可用"
+        elif m.get("ok") is None:
+            state, state_text = "idle", "未探测"
+        else:
+            state, state_text = "bad", "不可用"
+
+        return {
+            "id": m["id"],
+            "name": m.get("model_name", ""),
+            "meta": f"{latency} · {ctx} · {cap}",
+            # 搜索命中范围与原表格一致：模型名 + 能力 + 状态
+            "search": f"{cap} {state_text} {latency}",
+            "state": state,
+            "state_text": state_text,
+            "is_default": bool(m.get("is_default")),
+        }
+
     def _render_models(self):
         p = self._cur_provider()
         self._refresh_key_banner(p)
         rows = [m for m in store.get_models() if p and m.get("provider_id") == p["id"]]
         rows.sort(key=lambda m: (not m.get("ok"), m.get("ttft_ms") or 10 ** 9, m["model_name"]))
-        self.model_table.setRowCount(0)
-        for m in rows:
-            r = self.model_table.rowCount()
-            self.model_table.insertRow(r)
-            cells = [
-                m["model_name"],
-                f"{m['ttft_ms']} ms" if m.get("ttft_ms") else ("超时" if m.get("ok") is False and (m.get("error") or "").startswith("超时") else ("失败" if m.get("ok") is False else "—")),
-                str(m.get("context_window") or "—"),
-                "视觉" if m.get("vision") else "基础",
-                "可用" if m.get("ok") else ("未探测" if m.get("ok") is None else "不可用"),
-                "★" if m.get("is_default") else "",
-            ]
-            for c, val in enumerate(cells):
-                it = QTableWidgetItem(str(val))
-                if c == 0:
-                    it.setData(Qt.UserRole, m["id"])
-                if c in (1, 2, 4, 5):
-                    it.setTextAlignment(Qt.AlignCenter)
-                self.model_table.setItem(r, c, it)
+        keep = self.model_cards.current_id()
+        items = [self._model_item(m) for m in rows]
+        self.model_cards.set_items(items)
+        ids = [i["id"] for i in items]
+        if keep not in ids:      # 首次渲染或原选中项已消失：优先落在默认模型上
+            keep = next((i["id"] for i in items if i["is_default"]), ids[0] if ids else "")
+        if keep:
+            self.model_cards.select(keep)
         self._filter_models(self._query if self._page == "models" else "")
 
     def _filter_models(self, q):
         toks = search.tokens(q)
-        shown = 0
-        for r in range(self.model_table.rowCount()):
-            text = " ".join(self.model_table.item(r, c).text()
-                            for c in (0, 3, 4) if self.model_table.item(r, c))
-            ok = all(t in text.lower() for t in toks) if toks else True
-            self.model_table.setRowHidden(r, not ok)
-            shown += 1 if ok else 0
+        shown = self.model_cards.filter(toks)
         p = self._cur_provider()
         n_ok = sum(1 for m in store.get_models()
                    if p and m.get("provider_id") == p["id"] and m.get("ok"))
-        self.route_hint.setText(f"可用 {n_ok} 个 · 显示 {shown} 个" if toks else f"可用 {n_ok} 个模型")
+        self.route_hint.setText(f"可用 {n_ok} 个 · 显示 {shown} 个" if toks
+                                else f"可用 {n_ok} 个模型 · 共 {self.model_cards.count()} 个")
 
     def _save_mode(self):
         store.save_settings({"routing.mode": self.mode_combo.currentData()})
@@ -793,15 +806,33 @@ class MainWindow(FramelessWindow):
         if self.probe_worker is not None:
             self.probe_worker.cancel()
 
-    def _set_default_model(self):
-        r = self.model_table.currentRow()
-        if r < 0:
-            self.toast("请先选择一行模型", "warn")
+    def _set_default_model(self, mid=None):
+        mid = mid or self.model_cards.current_id()
+        if not mid:
+            self.toast("请先选择一张模型卡片", "warn")
             return
-        it = self.model_table.item(r, 0)
-        store.set_default_model(it.data(Qt.UserRole))
+        name = next((c._name_raw for c in self.model_cards._cards if c.tid == mid), "")
+        store.set_default_model(mid)
         self._render_models()
-        self.toast(f"默认模型已设为 {it.text()}", "ok")
+        self.toast(f"默认模型已设为 {name}", "ok")
+
+    def _model_menu(self, mid, pos):
+        """模型卡片右键：设为默认 / 复制模型名（W6-M3）。"""
+        from PyQt5.QtWidgets import QApplication
+
+        card = next((c for c in self.model_cards._cards if c.tid == mid), None)
+        if card is None:
+            return
+        menu = QMenu(self)
+        act_default = menu.addAction("设为默认")
+        act_default.setEnabled(not card.is_default)
+        act_copy = menu.addAction("复制模型名")
+        chosen = menu.exec_(pos)
+        if chosen is act_default:
+            self._set_default_model(mid)
+        elif chosen is act_copy:
+            QApplication.clipboard().setText(card._name_raw)
+            self.toast("已复制模型名", "ok")
 
     # ================= 模板页 =================
     def _build_tpl_page(self):
