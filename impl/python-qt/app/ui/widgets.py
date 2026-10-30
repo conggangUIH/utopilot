@@ -918,8 +918,16 @@ class TemplateCard(QFrame):
             if need != self.desc.height():
                 self.desc.setFixedHeight(need)
                 self.setFixedHeight(12 + 40 + 2 + need + 12 - 6)
+        # QTextLayout 的行宽估算与 QLabel 实际排版有几像素级偏差，按估算宽度
+        # 省略可能出现第三行（TH-17）；这里用「省略 → 实测 → 收窄重试」闭环，
+        # 直到实际渲染高度不超过分配高度
         w = max(60, self.desc.width())
-        self.desc.setText(_elide_lines(self._desc, self.desc.font(), w, 2))
+        for _ in range(6):
+            self.desc.setText(_elide_lines(self._desc, self.desc.font(), w, 2))
+            real = self.desc.heightForWidth(self.desc.width())
+            if real <= self.desc.height() or w <= 80:
+                break
+            w = max(80, w - 8)
         fm = self.name.fontMetrics()
         self.name.setText(fm.elidedText(self._name_raw, Qt.ElideRight, max(40, self.name.width())))
 

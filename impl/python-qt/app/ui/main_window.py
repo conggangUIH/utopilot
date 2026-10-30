@@ -1255,18 +1255,34 @@ class MainWindow(FramelessWindow):
         v.addWidget(self.tpl_view, 1)
         return page
 
+    def _tpl_card_item(self, t):
+        """模板卡数据：描述取「角色句 + 核心能力标题清单」，避免项目符号残留。"""
+        sp = (t.get("system_prompt") or "").strip()
+        paras = sp.split("\n\n")
+        role = paras[0].replace("\n", " ").strip()
+        caps = []
+        if len(paras) > 1:
+            for ln in paras[1].split("回答原则", 1)[0].splitlines():
+                ln = ln.strip()
+                if ln.startswith("- "):
+                    caps.append(ln[2:].split("：", 1)[0].strip())
+        if caps:
+            desc = role + "　核心能力：" + "、".join(caps)
+        else:
+            desc = sp.replace("\n", " ") or (t.get("user_template") or "")
+        return {
+            "id": t["id"],
+            "icon": t.get("icon", "✏️"),
+            "name": t.get("name", "未命名模板"),
+            "desc": desc,
+            "builtin": bool(t.get("isBuiltin")),
+            "default": bool(t.get("is_default")),
+        }
+
     def load_templates(self):
         items = []
         for t in store.get_templates():
-            prompt = (t.get("system_prompt") or "").replace("\n", " ").strip()
-            items.append({
-                "id": t["id"],
-                "icon": t.get("icon", "✏️"),
-                "name": t.get("name", "未命名模板"),
-                "desc": prompt or (t.get("user_template") or ""),
-                "builtin": bool(t.get("isBuiltin")),
-                "default": bool(t.get("is_default")),
-            })
+            items.append(self._tpl_card_item(t))
         cur = self.tpl_view.current_id() if hasattr(self, "tpl_view") else ""
         self.tpl_view.set_items(items)
         if cur:

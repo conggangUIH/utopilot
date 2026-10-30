@@ -197,6 +197,25 @@ def get_templates():
     if missing:
         t = list(t) + missing
         _write("templates", t)
+    # 出厂提示词升级迁移（W1-T6 / v3.27）：已存内置模板的 system_prompt 与
+    # 任一历史出厂文案一致 → 未被用户改过，自动升级到新版；不一致视为用户
+    # 定制，原样保留（TP-4「不覆盖用户模板」的补充约定）
+    from .templates import LEGACY_PROMPTS
+    changed = False
+    for i, x in enumerate(t):
+        bid = x.get("id")
+        if not x.get("isBuiltin") or bid not in LEGACY_PROMPTS:
+            continue
+        if x.get("system_prompt") in LEGACY_PROMPTS[bid]:
+            nb = next((y for y in b if y["id"] == bid), None)
+            if nb is None:
+                continue
+            for k in ("system_prompt", "user_template", "output_schema_hint"):
+                if x.get(k) != nb.get(k):
+                    x[k] = nb[k]
+                    changed = True
+    if changed:
+        _write("templates", t)
     return t
 
 
