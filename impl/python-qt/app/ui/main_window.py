@@ -18,9 +18,9 @@ from PyQt5.QtWidgets import (
 
 from .. import config, errors, probe, router, search, store, theme
 from .chat_panel import ChatPanel
-from .chrome import FramelessWindow
+from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, InputDialog, ProviderDialog, TemplateDialog
-from .widgets import EmptyState, ProgressLine, Spinner, TwoLineDelegate
+from .widgets import CardGrid, EmptyState, ProgressLine, Spinner, TwoLineDelegate
 
 PAGES = [("chat", "💬", "问答"), ("fav", "⭐", "收藏"),
          ("models", "🤖", "模型"), ("tpl", "✏️", "模板"), ("set", "⚙", "设置")]
@@ -33,8 +33,8 @@ TITLE = {"chat": "问答", "fav": "收藏", "models": "模型管理", "tpl": "�
 
 class MainWindow(FramelessWindow):
     def __init__(self, controller):
-        super().__init__(controller, title="uTopilot", subtitle="主窗口",
-                         controls=("min", "max", "close"),
+        super().__init__(controller, title="uTopilot", subtitle="",
+                         controls=None,                     # 品牌已在左侧导航，标题栏会重复
                          min_size=config.MAIN_MIN, resizable=True)
         self.setObjectName("Root")
         self._page = "chat"
@@ -121,8 +121,9 @@ class MainWindow(FramelessWindow):
         bar = QWidget(self.content)
         bar.setObjectName("TopBar")
         bar.setFixedHeight(56)
+        self.topbar = bar
         h = QHBoxLayout(bar)
-        h.setContentsMargins(18, 0, 16, 0)
+        h.setContentsMargins(18, 0, 12, 0)
         h.setSpacing(10)
         self.page_title = QLabel("问答", bar, objectName="PageTitle")
         h.addWidget(self.page_title)
@@ -133,15 +134,17 @@ class MainWindow(FramelessWindow):
         self.search.setClearButtonEnabled(True)
         self.search.setPlaceholderText(PLACEHOLDER["chat"])
         h.addWidget(self.search)
+        # 主窗不画标题栏（品牌只在左侧导航出现一次），窗口按钮与拖动区落在顶栏
+        self.win_controls = WindowControls(self, parent=bar)
+        h.addWidget(self.win_controls)
+        WindowDrag(bar, self)
         return bar
 
     def _build_status(self):
         self.status = QLabel("", self.content)
-        self.status.setObjectName("Tiny")
+        self.status.setObjectName("StatusBar")
         self.status.setFixedHeight(26)
         self.status.setContentsMargins(18, 0, 16, 0)
-        self.status.setStyleSheet(
-            f"background:{theme.tokens()['card']};border-top:1px solid {theme.tokens()['border']};")
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
         self._status_timer.timeout.connect(lambda: self.status.setText(""))
@@ -201,11 +204,10 @@ class MainWindow(FramelessWindow):
             self._filter_tpl(q)
 
     def toast(self, text, kind="info"):
-        color = {"info": theme.tokens()["sub"], "ok": theme.tokens()["ok"],
-                 "warn": theme.tokens()["warn"], "error": theme.tokens()["danger"]}[kind]
-        self.status.setStyleSheet(
-            f"background:{theme.tokens()['card']};border-top:1px solid {theme.tokens()['border']};"
-            f"color:{color};")
+        # 走 QSS 的属性选择器，避免在这里硬编码主题色（暗色切换后不再残色）
+        self.status.setProperty("kind", kind)
+        self.status.style().unpolish(self.status)
+        self.status.style().polish(self.status)
         self.status.setText("  " + text)
         self._status_timer.start(2600)
 
@@ -817,46 +819,62 @@ class MainWindow(FramelessWindow):
             b.clicked.connect(slot)
             row.addWidget(b)
         v.addLayout(row)
-        self.tpl_list = QListWidget(page)
-        self.tpl_list.setItemDelegate(TwoLineDelegate(self.tpl_list))
-        self.tpl_list.itemDoubleClicked.connect(lambda _: self._edit_tpl())
-        v.addWidget(self.tpl_list, 1)
+
+        self.tpl_view = CardGrid(page)
+        self.tpl_view.activated.connect(self._edit_tpl_id)
+        self.tpl_view.menu_requested.connect(self._tpl_menu)
+        v.addWidget(self.tpl_view, 1)
         return page
 
     def load_templates(self):
-        self.tpl_list.clear()
+        items = []
         for t in store.get_templates():
-            it = QListWidgetItem(f"{t.get('icon', '✏️')} {t.get('name', '')}"
-                                 + ("（内置）" if t.get("isBuiltin") else ""))
-            it.setData(Qt.UserRole, t["id"])
-            prompt = (t.get("system_prompt") or "").replace("\n", " ")[:48]
-            it.setData(Qt.UserRole + 1, prompt)
-            self.tpl_list.addItem(it)
-        self.tpl_count.setText(f"{self.tpl_list.count()} 个")
+            prompt = (t.get("system_prompt") or "").replace("\n", " ").strip()
+            items.append({
+                "id": t["id"],
+                "icon": t.get("icon", "✏️"),
+                "name": t.get("name", "未命名模板"),
+                "desc": prompt or (t.get("user_template") or ""),
+                "builtin": bool(t.get("isBuiltin")),
+            })
+        cur = self.tpl_view.current_id() if hasattr(self, "tpl_view") else ""
+        self.tpl_view.set_items(items)
+        if cur:
+            self.tpl_view.select(cur)
+        self.tpl_count.setText(f"{self.tpl_view.count()} 个")
         self.chat.reload_templates()
         self._filter_tpl(self._query if self._page == "tpl" else "")
 
     def _filter_tpl(self, q):
         toks = search.tokens(q)
-        shown = 0
-        for i in range(self.tpl_list.count()):
-            it = self.tpl_list.item(i)
-            tid = it.data(Qt.UserRole)
-            t = next((x for x in store.get_templates() if x["id"] == tid), {})
-            text = (t.get("name", "") + " " + (t.get("system_prompt") or "")).lower()
-            ok = all(k in text for k in toks) if toks else True
-            it.setHidden(not ok)
-            shown += 1 if ok else 0
-        self.tpl_count.setText(f"匹配 {shown} 项 / 共 {self.tpl_list.count()} 项" if toks
-                               else f"{self.tpl_list.count()} 个")
+        shown = self.tpl_view.filter(toks)
+        total = self.tpl_view.count()
+        self.tpl_count.setText(f"匹配 {shown} 项 / 共 {total} 项" if toks else f"{total} 个")
+
+    def _tpl_by_id(self, tid):
+        return next((x for x in store.get_templates() if x["id"] == tid), None)
 
     def _cur_tpl(self):
-        it = self.tpl_list.currentItem()
-        if it is None:
+        tid = self.tpl_view.current_id()
+        t = self._tpl_by_id(tid) if tid else None
+        if not t:
             self.toast("请先选择一个模板", "warn")
             return None
-        tid = it.data(Qt.UserRole)
-        return next((x for x in store.get_templates() if x["id"] == tid), None)
+        return t
+
+    def _tpl_menu(self, tid, pos):
+        t = self._tpl_by_id(tid)
+        if not t:
+            return
+        self.tpl_view.select(tid)
+        m = QMenu(self)
+        m.addAction("编辑…").triggered.connect(lambda: self._edit_tpl_id(tid))
+        m.addAction("复制为新模板").triggered.connect(lambda: self._copy_tpl(tid))
+        m.addSeparator()
+        act = m.addAction("删除")
+        act.setEnabled(not t.get("isBuiltin"))
+        act.triggered.connect(lambda: self._del_tpl_id(tid))
+        m.exec_(pos)
 
     def _add_tpl(self):
         d = TemplateDialog()
@@ -870,6 +888,12 @@ class MainWindow(FramelessWindow):
         t = self._cur_tpl()
         if not t:
             return
+        self._edit_tpl_id(t["id"])
+
+    def _edit_tpl_id(self, tid):
+        t = self._tpl_by_id(tid)
+        if not t:
+            return
         d = TemplateDialog(t)
         if d.exec_() != d.Accepted:
             return
@@ -877,8 +901,24 @@ class MainWindow(FramelessWindow):
         self.load_templates()
         self.toast("已保存模板", "ok")
 
+    def _copy_tpl(self, tid):
+        t = self._tpl_by_id(tid)
+        if not t:
+            return
+        item = {k: v for k, v in t.items() if k not in ("id", "isBuiltin")}
+        item["name"] = f"{t.get('name', '模板')} 副本"
+        store.upsert_template(item)
+        self.load_templates()
+        self.toast("已复制为新模板（可编辑副本）", "ok")
+
     def _del_tpl(self):
         t = self._cur_tpl()
+        if not t:
+            return
+        self._del_tpl_id(t["id"])
+
+    def _del_tpl_id(self, tid):
+        t = self._tpl_by_id(tid)
         if not t:
             return
         if t.get("isBuiltin"):
@@ -886,7 +926,7 @@ class MainWindow(FramelessWindow):
             return
         if ConfirmDialog("删除模板", f"确定删除「{t.get('name')}」吗？", "删除", self).exec_() != 1:
             return
-        store.delete_template(t["id"])
+        store.delete_template(tid)
         self.load_templates()
         self.toast("已删除", "ok")
 
@@ -936,8 +976,6 @@ class MainWindow(FramelessWindow):
         sa.setWidgetResizable(True)
         sa.setFrameShape(QFrame.NoFrame)
         sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        sa.setStyleSheet("QScrollArea{background:transparent;border:none;}"
-                         "QScrollArea>QWidget>QWidget{background:transparent;}")
         sa.setWidget(inner)
         return sa
 
@@ -991,7 +1029,11 @@ class MainWindow(FramelessWindow):
         c3.addSpacing(2)
         prow = QHBoxLayout()
         prow.setContentsMargins(0, 0, 0, 0)
-        prow.setSpacing(10)
+        prow.setSpacing(12)
+        plb = QLabel("数据目录", card3, objectName="FieldLabel")
+        plb.setFixedWidth(self.FIELD_LABEL_W)
+        plb.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        prow.addWidget(plb)
         self.data_path = QLabel(str(config.DATA_DIR), card3, objectName="Tiny")
         self.data_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         # 长路径不得撑宽整页（否则设置页横向溢出、右侧按钮被裁）
@@ -999,11 +1041,13 @@ class MainWindow(FramelessWindow):
         self.data_path.setMinimumWidth(80)
         self.data_path.setToolTip(str(config.DATA_DIR))
         prow.addWidget(self.data_path, 1)
-        openb = QPushButton("打开目录", card3, objectName="GhostMini")
+        openb = QPushButton("打开目录", card3, objectName="Ghost")
+        openb.setFixedHeight(self.FIELD_H)
         openb.clicked.connect(self.c.open_data_dir)
         prow.addWidget(openb)
         c3.addLayout(prow)
         note = QLabel("全部数据仅存本地，API Key 以机器绑定密钥加密，不会上传。", card3, objectName="Tiny")
+        note.setContentsMargins(self.FIELD_LABEL_W + 12, 0, 0, 0)
         c3.addWidget(note)
         v.addWidget(card3)
 
@@ -1087,13 +1131,11 @@ class MainWindow(FramelessWindow):
         head = QHBoxLayout()
         head.addWidget(QLabel("错误响应策略", card, objectName="SectionTitle"))
         head.addStretch(1)
-        hint = QLabel("级别/主操作只能从下拉选择，正文支持 {status}/{reason}/{n} 变量",
+        c.addLayout(head)
+        hint = QLabel("级别与主操作只能从下拉选择；正文支持 {status} / {reason} / {n} 变量。",
                       card, objectName="Tiny")
         hint.setWordWrap(True)
-        hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        head.addWidget(hint, 1)
-        c.addLayout(head)
+        c.addWidget(hint)
 
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -1135,7 +1177,8 @@ class MainWindow(FramelessWindow):
                          ("主操作", self.err_kind), ("自动重试", self.err_retry),
                          ("按钮文案", self.err_action), ("前缀", self.err_prefix),
                          ("标题", self.err_qualifier), ("正文", self.err_body)):
-            rv.addWidget(self._form_row(right, label, w, label_w=68))
+            # 与其它卡片同一套标签列宽，控件左缘才能和下方按钮列对齐（340px）
+            rv.addWidget(self._form_row(right, label, w))
         rv.addStretch(1)
         body.addWidget(right, 1)
         c.addLayout(body)
@@ -1148,6 +1191,8 @@ class MainWindow(FramelessWindow):
         saveb.clicked.connect(self._save_err_policy)
         resetb = QPushButton("恢复出厂默认", card, objectName="Danger")
         resetb.clicked.connect(self._reset_err_policy)
+        for b in (addb, resetb, saveb):
+            b.setFixedHeight(self.FIELD_H)      # 三个按钮同一高度，基线才对得齐
         btns.addWidget(addb)
         btns.addStretch(1)
         btns.addWidget(resetb)

@@ -2,7 +2,7 @@
 from PyQt5.QtCore import QRectF, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen
 from PyQt5.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QProgressBar,
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QProgressBar,
     QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QTextBrowser,
     QVBoxLayout, QWidget,
 )
@@ -448,10 +448,8 @@ class TranscriptView(QScrollArea):
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.setStyleSheet("QScrollArea{background:transparent;border:none;}")
 
         self._body = QWidget()
-        self._body.setStyleSheet("background:transparent;")
         self.v = QVBoxLayout(self._body)
         self.v.setContentsMargins(4, 4, 8, 6)
         self.v.setSpacing(20)
@@ -639,3 +637,234 @@ class TwoLineDelegate(QStyledItemDelegate):
             p.translate(r.x() + self.PAD_X, r.y() + self.PAD_TOP + self.TITLE_H + self.GAP)
             doc.drawContents(p)
         p.restore()
+
+
+# ================= 模板卡片（PRD W1-T3） =================
+def safe_icon(icon, name):
+    """图标字体缺字形时退回首字，避免卡片上出现方框（🩻 等新 emoji 常缺）。"""
+    from PyQt5.QtGui import QFont, QFontMetrics
+
+    ch = (icon or "").strip()[:1]
+    if ch:
+        fm = QFontMetrics(QFont("Segoe UI Emoji"))
+        if fm.inFontUcs4(ord(ch)):
+            return icon.strip()
+    return (name or "模").strip()[:1]
+
+
+def _elide_lines(text, font, width, max_lines):
+    """按真实换行把文本裁到 max_lines 行，超出加省略号（中文按字断行）。"""
+    from PyQt5.QtGui import QTextLayout, QTextOption
+
+    text = (text or "").replace("\n", " ").strip()
+    if not text or width <= 10:
+        return text
+
+    def ends(limit):
+        lay = QTextLayout(text, font)
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        lay.setTextOption(opt)
+        lay.beginLayout()
+        out = []
+        while True:
+            ln = lay.createLine()
+            if not ln.isValid():
+                break
+            ln.setLineWidth(width)
+            out.append(ln.textStart() + ln.textLength())
+            if len(out) > limit:
+                break
+        lay.endLayout()
+        return out
+
+    lines = ends(max_lines)
+    if len(lines) <= max_lines:
+        return text
+    cut = lines[max_lines - 1]
+    return text[:max(1, cut - 1)].rstrip(" ，,、;；") + "…"
+
+
+class TemplateCard(QFrame):
+    """模板卡片：图标块 + 标题（+ 内置标记）+ 两行描述。"""
+
+    clicked = pyqtSignal(str)
+    activated = pyqtSignal(str)
+    menu_requested = pyqtSignal(str, object)
+
+    DESC_H = 34
+
+    def __init__(self, item, parent=None):
+        super().__init__(parent)
+        self.setObjectName("TplCard")
+        self.tid = item.get("id", "")
+        self._desc = item.get("desc", "")
+        self.setProperty("selected", "false")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumWidth(240)
+
+        h = QHBoxLayout(self)
+        h.setContentsMargins(14, 12, 14, 12)
+        h.setSpacing(12)
+
+        ic = QLabel(safe_icon(item.get("icon"), item.get("name")), self, objectName="TplIcon")
+        ic.setFixedSize(40, 40)
+        ic.setAlignment(Qt.AlignCenter)
+        h.addWidget(ic, 0, Qt.AlignTop)
+
+        v = QVBoxLayout()
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(2)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(6)
+        self._name_raw = item.get("name", "") or "未命名模板"
+        self.name = QLabel(self._name_raw, self, objectName="TplName")
+        self.name.setMinimumWidth(10)
+        top.addWidget(self.name, 1)
+        if item.get("builtin"):
+            badge = QLabel("内置", self, objectName="TplBadge")
+            top.addWidget(badge, 0, Qt.AlignVCenter)
+        v.addLayout(top)
+
+        self.desc = QLabel("", self, objectName="TplDesc")
+        self.desc.setWordWrap(True)
+        self.desc.setFixedHeight(self.DESC_H)
+        self.desc.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        v.addWidget(self.desc)
+        v.addStretch(1)
+        h.addLayout(v, 1)
+
+        self.setFixedHeight(12 + 40 + 2 + self.DESC_H + 12 - 6)
+
+    # ---------- 排版 ----------
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self._fit)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def _fit(self):
+        w = max(60, self.desc.width())
+        self.desc.setText(_elide_lines(self._desc, self.desc.font(), w, 2))
+        fm = self.name.fontMetrics()
+        self.name.setText(fm.elidedText(self._name_raw, Qt.ElideRight, max(40, self.name.width())))
+
+    def set_selected(self, on):
+        if self.property("selected") == ("true" if on else "false"):
+            return
+        self.setProperty("selected", "true" if on else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    # ---------- 交互 ----------
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit(self.tid)
+        super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.activated.emit(self.tid)
+        super().mouseDoubleClickEvent(e)
+
+    def contextMenuEvent(self, e):
+        self.menu_requested.emit(self.tid, e.globalPos())
+
+
+class CardGrid(QScrollArea):
+    """卡片网格：按可用宽度自适应 1~3 列，点击选中、双击编辑、右键菜单。"""
+
+    clicked = pyqtSignal(str)
+    activated = pyqtSignal(str)
+    menu_requested = pyqtSignal(str, object)
+
+    GAP = 12
+    MIN_COL = 300
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFrameShape(QFrame.NoFrame)
+        self._host = QWidget()
+        self._grid = QGridLayout(self._host)
+        self._grid.setContentsMargins(0, 0, 6, 0)
+        self._grid.setHorizontalSpacing(self.GAP)
+        self._grid.setVerticalSpacing(self.GAP)
+        self._grid.setAlignment(Qt.AlignTop)
+        self.setWidget(self._host)
+        self._cards = []
+        self._cur = ""
+        self._cols = 0
+        self._empty = QLabel("没有匹配的模板", self._host, objectName="Tiny")
+        self._empty.setAlignment(Qt.AlignCenter)
+        self._empty.hide()
+
+    # ---------- 数据 ----------
+    def set_items(self, items):
+        for c in self._cards:
+            c.setParent(None)
+            c.deleteLater()
+        self._cards = []
+        self._cur = ""
+        for it in items:
+            card = TemplateCard(it, self._host)
+            card.clicked.connect(self._on_click)
+            card.activated.connect(self.activated.emit)
+            card.menu_requested.connect(self.menu_requested.emit)
+            card.show()
+            self._cards.append(card)
+        self._cols = 0
+        self.relayout()
+
+    def count(self):
+        return len(self._cards)
+
+    def current_id(self):
+        return self._cur
+
+    def select(self, tid):
+        self._cur = tid or ""
+        for c in self._cards:
+            c.set_selected(c.tid == self._cur)
+
+    def filter(self, tokens):
+        shown = 0
+        for c in self._cards:
+            hay = (c.tid + " " + c._name_raw + " " + c._desc).lower()
+            hit = all(k in hay for k in tokens) if tokens else True
+            c.setVisible(hit)
+            shown += 1 if hit else 0
+        self._empty.setVisible(shown == 0 and self.count() > 0)
+        self.relayout()
+        return shown
+
+    def _on_click(self, tid):
+        self.select(tid)
+        self.clicked.emit(tid)
+
+    # ---------- 布局 ----------
+    def relayout(self):
+        vis = [c for c in self._cards if not c.isHidden()]
+        cols = max(1, min(3, self.viewport().width() // self.MIN_COL))
+        self._cols = cols
+        self._grid.removeWidget(self._empty)
+        for c in self._cards:
+            self._grid.removeWidget(c)
+        for i, c in enumerate(vis):
+            self._grid.addWidget(c, i // cols, i % cols)
+        for col in range(3):
+            self._grid.setColumnStretch(col, 1 if col < cols else 0)
+        if self._empty.isVisible():
+            self._grid.addWidget(self._empty, len(vis) // cols + (1 if vis else 0), 0, 1, cols)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        cols = max(1, min(3, self.viewport().width() // self.MIN_COL))
+        if cols != self._cols:
+            self.relayout()

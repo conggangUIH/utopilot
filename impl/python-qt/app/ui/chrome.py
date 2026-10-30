@@ -135,6 +135,97 @@ class TitleBar(QWidget):
         super().mouseDoubleClickEvent(e)
 
 
+class WindowDrag(QObject):
+    """把任意控件变成窗口拖动区（无标题栏的窗口用它拖动 / 双击最大化）。"""
+
+    def __init__(self, widget, win):
+        super().__init__(widget)
+        self.w = win
+        self._press = None
+        self._win_pos = QPoint()
+        widget.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        et = ev.type()
+        if et == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+            self._press = ev.globalPos()
+            self._win_pos = self.w.pos()
+        elif et == QEvent.MouseMove:
+            if self._press is None or not (ev.buttons() & Qt.LeftButton):
+                return False
+            delta = ev.globalPos() - self._press
+            if abs(delta.x()) < 3 and abs(delta.y()) < 3:
+                return False
+            if self.w.isMaximized():
+                ratio = ev.globalPos().x() / max(1, self.w.width())
+                self.w.showNormal()
+                new_x = int(ev.globalPos().x() - self.w.width() * ratio)
+                self.w.move(new_x, max(0, ev.globalPos().y() - 20))
+                self._press = ev.globalPos()
+                self._win_pos = self.w.pos()
+                return True
+            self.w.move(self._win_pos + delta)
+            return True
+        elif et == QEvent.MouseButtonRelease:
+            self._press = None
+        elif et == QEvent.MouseButtonDblClick and ev.button() == Qt.LeftButton:
+            if self.w.isMaximized():
+                self.w.showNormal()
+            else:
+                self.w.showMaximized()
+            return True
+        return False
+
+
+class WindowControls(QWidget):
+    """无标题栏窗口的窗口按钮组（最小化 / 最大化 / 关闭）。"""
+
+    def __init__(self, win, controls=("min", "max", "close"), size=(36, 26), parent=None):
+        super().__init__(parent)
+        self._win = win
+        self._max_btn = None
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(4)
+        for key in controls:
+            text = {"min": "—", "max": "□", "close": "✕"}[key]
+            tip = {"min": "最小化", "max": "最大化", "close": "关闭"}[key]
+            b = QPushButton(text, objectName="WinBtnClose" if key == "close" else "WinBtn")
+            b.setFixedSize(*size)
+            b.setCursor(Qt.ArrowCursor)
+            b.setToolTip(tip)
+            b.setProperty("winrole", key)
+            if key == "min":
+                b.clicked.connect(win.showMinimized)
+            elif key == "max":
+                self._max_btn = b
+                b.clicked.connect(self.toggle_max)
+            else:
+                b.clicked.connect(win.close)
+            h.addWidget(b)
+        win.installEventFilter(self)
+
+    def toggle_max(self):
+        w = self._win
+        if w.isMaximized():
+            w.showNormal()
+        else:
+            w.showMaximized()
+        self.sync_max_icon()
+
+    def sync_max_icon(self):
+        if self._max_btn is None:
+            return
+        maxed = self._win.isMaximized()
+        self._max_btn.setText("❐" if maxed else "□")
+        self._max_btn.setToolTip("还原" if maxed else "最大化")
+
+    def eventFilter(self, obj, ev):
+        if obj is self._win and ev.type() == QEvent.WindowStateChange:
+            self.sync_max_icon()
+        return False
+
+
 class EdgeResizer(QObject):
     """顶层窗口边缘缩放（6px 热区）。仅在内容外留出 MARGIN 透明带时生效。"""
 

@@ -54,6 +54,13 @@ QToolTip { background: $card; color: $text; border: 1px solid $border; padding: 
 /* ---------- 无边框窗口骨架 ---------- */
 #WinBody, #SessionRoot, #QuickRoot, #Root { background: $bg; }
 #TitleBar { background: $card; border-top-left-radius: 11px; border-top-right-radius: 11px; }
+/* 主窗不画标题栏（品牌已在导航），顶栏与导航各自负责顶部圆角 */
+#TopBar { border-top-right-radius: 11px; }
+#StatusBar { background: $card; border-top: 1px solid $border; color: $sub; font-size: 11.5px;
+    border-bottom-right-radius: 11px; }
+#StatusBar[kind="ok"] { color: $ok; }
+#StatusBar[kind="warn"] { color: $warn; }
+#StatusBar[kind="error"] { color: $danger; }
 #TitleBadge {
     background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 $primary,stop:1 $accent);
     color: #ffffff; font-weight: 700; border-radius: 6px; font-size: 13px;
@@ -62,7 +69,7 @@ QToolTip { background: $card; color: $text; border: 1px solid $border; padding: 
 #TitleSub { color: $sub; font-size: 12px; }
 QPushButton#WinBtn, QPushButton#WinBtnClose {
     background: transparent; border: none; color: $sub; font-size: 13px;
-    border-radius: 0px;
+    border-radius: 6px;
 }
 QPushButton#WinBtn:hover { background: $hover; color: $text; }
 QPushButton#WinBtnClose:hover { background: $danger; color: #ffffff; }
@@ -73,7 +80,8 @@ QPushButton#GhostMini:hover { background: $hover; color: $primary; }
 QPushButton#GhostMini:checked { background: $activebg; color: $primary; }
 
 /* ---------- 导航 ---------- */
-#Nav { background: $card; border-right: 1px solid $border; border-bottom-left-radius: 11px; }
+#Nav { background: $card; border-right: 1px solid $border;
+    border-top-left-radius: 11px; border-bottom-left-radius: 11px; }
 #LogoName { font-size: 16px; font-weight: 600; color: $text; }
 #NavItem {
     text-align: left; padding: 10px 14px; border: none; border-radius: 9px;
@@ -101,12 +109,19 @@ QLineEdit, QComboBox, QPlainTextEdit, QTextEdit {
 }
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus { border: 1px solid $primary; }
 QLineEdit:disabled, QComboBox:disabled { color: $sub; background: $hover; }
+QLineEdit:read-only { background: $hover; }
+QPlainTextEdit:disabled, QTextEdit:disabled { color: $sub; background: $hover; }
 QComboBox::drop-down { border: none; width: 24px; }
 QComboBox::down-arrow { image: url("$chev_down"); width: 10px; height: 10px; }
+QComboBox::down-arrow:disabled { image: none; }
 QComboBox QAbstractItemView {
     background: $card; border: 1px solid $border; padding: 4px;
     selection-background-color: $activebg; selection-color: $primary; outline: none;
 }
+/* 弹出项不写内边距时逐项贴边，与卡片列表风格不一致 */
+QComboBox QAbstractItemView::item { padding: 6px 8px; border-radius: 6px; min-height: 22px; }
+QComboBox QAbstractItemView::item:hover { background: $hover; }
+QComboBox QAbstractItemView::item:selected { background: $activebg; color: $primary; }
 QTextBrowser, QTextEdit#AnswerView {
     background: transparent; border: none; padding: 0px;
 }
@@ -114,8 +129,18 @@ QTextBrowser#DocView {
     background: $card; border: 1px solid $border; border-radius: 10px; padding: 10px;
 }
 
+/* 基类规则：没有 objectName 的按钮也必须跟随主题（否则退回 Fusion 立体按钮） */
+QPushButton {
+    background: $card; color: $text; border: 1px solid $border; border-radius: 8px;
+    padding: 6px 14px; min-height: 20px;
+}
+QPushButton:hover { background: $hover; border-color: $primary; color: $primary; }
+QPushButton:pressed { background: $activebg; }
+QPushButton:disabled { background: $hover; border-color: $border; color: $sub; }
+QPushButton:focus { outline: none; }
+
 QPushButton#Primary {
-    background: $primary; color: #ffffff; border: none; border-radius: 8px; padding: 7px 16px;
+    background: $primary; color: #ffffff; border: none; border-radius: 8px; padding: 6px 16px;
     font-weight: 600;
 }
 QPushButton#Primary:hover { background: $primaryh; }
@@ -166,7 +191,24 @@ QHeaderView::section {
     border-bottom: 1px solid $border; padding: 7px 6px; font-weight: 600;
 }
 QTableWidget::item { padding: 4px 6px; }
+QTableWidget::item:hover { background: $hover; }
 QTableWidget::item:selected { background: $activebg; color: $primary; }
+/* 失焦时保持同一选中色，避免整行变系统灰蓝 */
+QTableWidget::item:selected:!active { background: $activebg; color: $text; }
+QHeaderView::section:hover { background: $activebg; color: $primary; }
+QHeaderView::section:pressed { background: $activebg; }
+QHeaderView::section:vertical {
+    border-right: 1px solid $border; border-bottom: 1px solid $border; padding: 4px 6px;
+}
+/* 左上角交叉块不写样式会是一块系统灰方块 */
+QTableCornerButton::section {
+    background: $tablehead; border: none;
+    border-bottom: 1px solid $border; border-right: 1px solid $border;
+}
+QTableWidget QTableCornerButton::section {
+    background: $tablehead; border: none;
+    border-bottom: 1px solid $border; border-right: 1px solid $border;
+}
 
 QCheckBox { spacing: 8px; }
 /* 勾选框自绘：圆角方框 + 选中态主色填充并叠白色对勾 */
@@ -217,8 +259,18 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
 /* ---------- 进度 ---------- */
 QProgressBar {
     background: $hover; border: none; border-radius: 3px; height: 6px; text-align: center;
+    color: $sub; font-size: 11px;
 }
 QProgressBar::chunk { background: $primary; border-radius: 3px; }
+QProgressBar::chunk:disabled { background: $border; }
+
+/* ---------- 容器：滚动区 / 堆叠页 / 对话框 ---------- */
+/* 不写这两条时，QScrollArea 自带白底与系统边框，嵌在卡片里会露白 */
+QScrollArea { background: transparent; border: none; }
+QScrollArea > QWidget > QWidget { background: transparent; }
+QStackedWidget { background: transparent; }
+QAbstractScrollArea::corner { background: transparent; }
+QDialog { background: $bg; }
 
 /* ---------- 状态栏 / 滚动条 / 菜单 ---------- */
 QStatusBar {
@@ -230,17 +282,72 @@ QStatusBar::item { border: none; }
 QScrollBar:vertical { width: 8px; background: transparent; margin: 2px; }
 QScrollBar::handle:vertical { background: $scroll; border-radius: 4px; min-height: 24px; }
 QScrollBar::handle:vertical:hover { background: $sub; }
+QScrollBar::handle:vertical:pressed { background: $primary; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
 QScrollBar:horizontal { height: 8px; background: transparent; margin: 2px; }
 QScrollBar::handle:horizontal { background: $scroll; border-radius: 4px; min-width: 24px; }
+QScrollBar::handle:horizontal:hover { background: $sub; }
+QScrollBar::handle:horizontal:pressed { background: $primary; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
 
 QMenu { background: $card; border: 1px solid $border; border-radius: 8px; padding: 5px; }
 QMenu::item { padding: 7px 18px; border-radius: 6px; color: $text; }
 QMenu::item:selected { background: $activebg; color: $primary; }
+QMenu::item:disabled { color: $sub; }
+QMenu::item:selected:disabled { background: transparent; color: $sub; }
 QMenu::separator { height: 1px; background: $border; margin: 4px 8px; }
+/* 可勾选菜单项：不写 indicator 会是系统原生勾选块 */
+QMenu::indicator { width: 14px; height: 14px; }
+QMenu::indicator:checked { image: url("$check"); background: $primary; border-radius: 3px; }
+
+/* ---------- 预留：当前代码未用，但保持主题全覆盖，防止后续新增控件退回原生 ---------- */
+QToolButton {
+    background: transparent; border: 1px solid $border; border-radius: 8px; padding: 4px 8px;
+    color: $text;
+}
+QToolButton:hover { background: $hover; border-color: $primary; color: $primary; }
+QToolButton:pressed { background: $activebg; }
+QToolButton:checked { background: $activebg; color: $primary; }
+QRadioButton { spacing: 8px; }
+QRadioButton::indicator {
+    width: 16px; height: 16px; border: 1px solid $border; border-radius: 8px; background: $inputbg;
+}
+QRadioButton::indicator:hover { border-color: $primary; }
+QRadioButton::indicator:checked { border: 5px solid $primary; background: $inputbg; }
+QGroupBox {
+    border: 1px solid $border; border-radius: 10px; margin-top: 10px; padding-top: 6px;
+}
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: $sub; }
+QTabBar::tab {
+    background: transparent; color: $sub; border: none; padding: 7px 14px;
+    border-bottom: 2px solid transparent;
+}
+QTabBar::tab:hover { color: $text; }
+QTabBar::tab:selected { color: $primary; border-bottom: 2px solid $primary; font-weight: 600; }
+QTabWidget::pane { border: 1px solid $border; border-radius: 10px; background: $card; }
+QSlider::groove:horizontal { height: 4px; background: $hover; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: $primary; border-radius: 2px; }
+QSlider::handle:horizontal {
+    width: 14px; height: 14px; margin: -6px 0; border-radius: 7px;
+    background: $card; border: 2px solid $primary;
+}
+QSplitter::handle { background: $border; }
+QSplitter::handle:horizontal { width: 3px; }
+QSplitter::handle:vertical { height: 3px; }
+QSplitter::handle:hover { background: $primary; }
+
+/* ---------- 模板卡片（PRD W1-T3：图标 + 标题 + 描述） ---------- */
+#TplCard { background: $card; border: 1px solid $border; border-radius: 12px; }
+#TplCard:hover { border-color: $primary; background: $hover; }
+#TplCard[selected="true"] { border: 1px solid $primary; background: $activebg; }
+#TplIcon { background: $activebg; border-radius: 9px; font-size: 18px; color: $text; }
+#TplCard[selected="true"] #TplIcon { background: $card; }
+#TplName { font-size: 13.5px; font-weight: 600; color: $text; }
+#TplDesc { color: $sub; font-size: 12.5px; }
+#TplBadge { color: $sub; font-size: 11px; background: $tablehead; border-radius: 4px; padding: 1px 6px; }
+#TplCard[selected="true"] #TplBadge { background: $card; color: $primary; }
 
 /* ---------- 对话 ---------- */
 #QuickBar { background: $card; border: 1px solid $border; border-radius: 15px; }
@@ -292,6 +399,10 @@ def apply(app, theme="light"):
     pal.setColor(QPalette.ButtonText, QColor(t["text"]))
     pal.setColor(QPalette.Highlight, QColor(t["primary"]))
     pal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    # 占位符文字跟随主题（不设则沿用系统灰，暗色下几乎不可见）
+    ph = getattr(QPalette, "PlaceholderText", None)
+    if ph is not None:
+        pal.setColor(ph, QColor(t["sub"]))
     app.setPalette(pal)
 
 

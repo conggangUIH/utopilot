@@ -13,6 +13,25 @@ from .. import config, theme
 from .chrome import FramelessDialog
 
 
+FIELD_LABEL_W = 76
+FIELD_H = 32
+
+
+def _label(text, parent):
+    """对话框表单标签：与设置页同一套次级色样式。"""
+    lb = QLabel(text, parent, objectName="FieldLabel")
+    lb.setFixedWidth(FIELD_LABEL_W)
+    lb.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    return lb
+
+
+def _field(w, parent):
+    """表单控件统一高度。"""
+    w.setParent(parent)
+    w.setFixedHeight(FIELD_H)
+    return w
+
+
 class _Base(FramelessDialog):
     def __init__(self, title, size):
         super().__init__(None, title, min_size=size)
@@ -45,6 +64,16 @@ class _Base(FramelessDialog):
             return
         self.accept()
 
+    def _row(self, text, widget, fixed=True):
+        """一行表单：固定宽标签 + 控件（与设置页排版一致）。"""
+        row = QWidget(self.content)
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(12)
+        h.addWidget(_label(text, row))
+        h.addWidget(_field(widget, row) if fixed else widget, 1)
+        return row
+
     def validate(self):
         return ""
 
@@ -55,8 +84,6 @@ class ProviderDialog(_Base):
         p = provider or {}
         self._editing = bool(p.get("id"))
 
-        form = QFormLayout()
-        form.setSpacing(10)
         self.name = QLineEdit(p.get("name", ""))
         self.name.setPlaceholderText("如 United Imaging AI Gateway")
         self.url = QLineEdit(p.get("base_url", "https://api.openai.com/v1"))
@@ -73,12 +100,12 @@ class ProviderDialog(_Base):
         self.proto = QComboBox()
         self.proto.addItems(["OpenAI 兼容", "Ollama"])
         self.proto.setCurrentIndex(0 if p.get("protocol", "openai") == "openai" else 1)
-        form.addRow("名称", self.name)
-        form.addRow("Base URL", self.url)
-        form.addRow("API Key", self.key)
-        form.addRow("密钥来源", QLabel(self._source_label(), self.content, objectName="Tiny"))
-        form.addRow("协议", self.proto)
-        self.body.addLayout(form)
+        src = QLabel(self._source_label(), self.content, objectName="Tiny")
+        src.setWordWrap(True)
+        for text, w in (("名称", self.name), ("Base URL", self.url), ("API Key", self.key),
+                        ("协议", self.proto)):
+            self.body.addWidget(self._row(text, w))
+        self.body.addWidget(self._row("密钥来源", src, fixed=False))
         self.body.addStretch(1)
         self.body.addWidget(self.hint)
         self.body.addLayout(self.footer)
@@ -121,15 +148,15 @@ class TemplateDialog(_Base):
         self._tpl = t
 
         top = QHBoxLayout()
-        top.setSpacing(10)
+        top.setSpacing(12)
         self.name = QLineEdit(t.get("name", ""))
         self.name.setPlaceholderText("模板名称")
         self.icon = QLineEdit(t.get("icon", "✏️"))
-        self.icon.setFixedWidth(60)
-        top.addWidget(QLabel("名称", self.content))
-        top.addWidget(self.name, 1)
-        top.addWidget(QLabel("图标", self.content))
-        top.addWidget(self.icon)
+        self.icon.setFixedWidth(64)
+        top.addWidget(_label("名称", self.content))
+        top.addWidget(_field(self.name, self.content), 1)
+        top.addWidget(_label("图标", self.content))
+        top.addWidget(_field(self.icon, self.content))
         self.body.addLayout(top)
 
         self.body.addWidget(QLabel("系统提示词", self.content, objectName="Tiny"))
