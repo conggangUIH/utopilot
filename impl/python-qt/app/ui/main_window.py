@@ -20,7 +20,7 @@ from .. import config, errors, probe, router, search, store, theme
 from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, InputDialog, ProviderDialog, TemplateDialog
-from .widgets import CardGrid, EmptyState, ProgressLine, Spinner, TwoLineDelegate
+from .widgets import CardGrid, ComboBox, EmptyState, ProgressLine, Spinner, TwoLineDelegate
 
 PAGES = [("chat", "💬", "问答"), ("fav", "⭐", "收藏"),
          ("models", "🤖", "模型"), ("tpl", "✏️", "模板"), ("set", "⚙", "设置")]
@@ -389,7 +389,7 @@ class MainWindow(FramelessWindow):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.folder = QComboBox(page)
+        self.folder = ComboBox(page)
         self.folder.setMinimumWidth(180)
         self.folder.currentIndexChanged.connect(lambda _: self._render_favs(self._query))
         row.addWidget(self.folder)
@@ -555,7 +555,8 @@ class MainWindow(FramelessWindow):
         cv.addLayout(row)
 
         self.prov_list = QListWidget(card)
-        self.prov_list.setFixedHeight(96)
+        # 单行项约 40px：留 3 行可视高度，滚动条只在超出时出现
+        self.prov_list.setFixedHeight(132)
         self.prov_list.currentItemChanged.connect(lambda *_: self._render_models())
         cv.addWidget(self.prov_list)
 
@@ -582,7 +583,7 @@ class MainWindow(FramelessWindow):
         rrow = QHBoxLayout()
         rrow.setSpacing(8)
         rrow.addWidget(QLabel("路由模式", page, objectName="Tiny"))
-        self.mode_combo = QComboBox(page)
+        self.mode_combo = ComboBox(page)
         self.mode_combo.addItem("自动（按延迟择优）", "auto")
         self.mode_combo.addItem("手动（用默认模型）", "manual")
         self.mode_combo.currentIndexChanged.connect(self._save_mode)
@@ -594,6 +595,9 @@ class MainWindow(FramelessWindow):
         self.model_table = QTableWidget(0, 6, page)
         self.model_table.setHorizontalHeaderLabels(["模型", "延迟", "上下文", "能力", "状态", "默认"])
         self.model_table.verticalHeader().setVisible(False)
+        # 行高由 QSS 内边距之外再给一个下限，避免单元格文字贴边（TH-11）
+        self.model_table.verticalHeader().setDefaultSectionSize(36)
+        self.model_table.verticalHeader().setMinimumSectionSize(34)
         self.model_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.model_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.model_table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -992,7 +996,7 @@ class MainWindow(FramelessWindow):
         c1.setSpacing(8)
         c1.addWidget(QLabel("通用", card1, objectName="SectionTitle"))
         c1.addSpacing(2)
-        self.theme_combo = QComboBox(card1)
+        self.theme_combo = ComboBox(card1)
         self.theme_combo.addItem("亮色", "light")
         self.theme_combo.addItem("暗色", "dark")
         self.theme_combo.currentIndexChanged.connect(self._change_theme)
@@ -1145,8 +1149,8 @@ class MainWindow(FramelessWindow):
         body.addWidget(self.err_list)
 
         self.err_code_lbl = QLabel("", card, objectName="Tiny")
-        self.err_level = QComboBox(card)
-        self.err_kind = QComboBox(card)
+        self.err_level = ComboBox(card)
+        self.err_kind = ComboBox(card)
         self.err_retry = QCheckBox("允许自动换模型重试", card)
         self.err_action = QLineEdit(card)
         self.err_prefix = QLineEdit(card)

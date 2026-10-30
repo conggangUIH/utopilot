@@ -1,13 +1,40 @@
 """通用 UI 组件：进度圈 / 阶段条 / 进度条 / 空态 / 结果卡片 / 会话记录视图。"""
-from PyQt5.QtCore import QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen
 from PyQt5.QtWidgets import (
-    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QProgressBar,
-    QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QTextBrowser,
+    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
 from .. import mdrender, theme
+
+
+class RowHeightDelegate(QStyledItemDelegate):
+    """给列表项一个行高下限。
+
+    QSS 里的 `::item { padding / min-height }` 不参与 QComboBox 弹出列表的
+    sizeHint 计算（实测行高仍按字高 + 2px），所以只能由委托兜底，否则
+    下拉项挤成一排小字。
+    """
+
+    def __init__(self, parent=None, min_h=34):
+        super().__init__(parent)
+        self.min_h = min_h
+
+    def sizeHint(self, option, index):
+        s = super().sizeHint(option, index)
+        return QSize(s.width(), max(s.height(), self.min_h))
+
+
+class ComboBox(QComboBox):
+    """统一下拉框：弹出项行高舒适，避免密集小字（TH-13）。"""
+
+    ROW_H = 34
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setItemDelegate(RowHeightDelegate(self, self.ROW_H))
 
 
 class Spinner(QWidget):
@@ -556,11 +583,11 @@ class TwoLineDelegate(QStyledItemDelegate):
     """
 
     PAD_X = 12        # 文本左右内缩（相对 item 矩形）
-    PAD_TOP = 6
-    PAD_BOT = 6
-    TITLE_H = 20      # 标题行高
-    GAP = 2           # 标题与副行间距
-    MIN_H = 52        # 单行副行的最小行高（保持原视觉）
+    PAD_TOP = 8
+    PAD_BOT = 8
+    TITLE_H = 22      # 标题行高
+    GAP = 3           # 标题与副行间距
+    MIN_H = 58        # 单行副行的最小行高（行间留白，避免密排拥挤）
 
     def __init__(self, parent=None, sub_size=11.5):
         super().__init__(parent)

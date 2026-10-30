@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
 
 from .. import config, theme
 from .chrome import FramelessDialog
+from .widgets import ComboBox
 
 
 FIELD_LABEL_W = 76
@@ -97,7 +98,7 @@ class ProviderDialog(_Base):
             self.key.setPlaceholderText(f"来自环境变量 {config.ENV_API_KEY}（只读，不落盘）")
         else:
             self.key.setPlaceholderText("留空 = 不修改" if self._editing else "sk-...")
-        self.proto = QComboBox()
+        self.proto = ComboBox()
         self.proto.addItems(["OpenAI 兼容", "Ollama"])
         self.proto.setCurrentIndex(0 if p.get("protocol", "openai") == "openai" else 1)
         src = QLabel(self._source_label(), self.content, objectName="Tiny")

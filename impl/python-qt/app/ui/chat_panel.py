@@ -15,7 +15,7 @@ from PyQt5.QtWidgets import (
 
 from .. import config, errors, router, store, theme
 from ..worker import ChatWorker
-from .widgets import PhaseBar, TranscriptView
+from .widgets import ComboBox, PhaseBar, TranscriptView
 
 
 class ChatPanel(QWidget):
@@ -53,7 +53,7 @@ class ChatPanel(QWidget):
         ib = QHBoxLayout(self.input_bar)
         ib.setContentsMargins(12, 8, 12, 8)
         ib.setSpacing(8)
-        self.tpl = QComboBox(self.input_bar)
+        self.tpl = ComboBox(self.input_bar)
         self.tpl.setFixedWidth(150)
         self.tpl.setCursor(Qt.PointingHandCursor)
         ib.addWidget(self.tpl)

@@ -115,11 +115,12 @@ QComboBox::drop-down { border: none; width: 24px; }
 QComboBox::down-arrow { image: url("$chev_down"); width: 10px; height: 10px; }
 QComboBox::down-arrow:disabled { image: none; }
 QComboBox QAbstractItemView {
-    background: $card; border: 1px solid $border; padding: 4px;
+    background: $card; border: 1px solid $border; padding: 5px;
     selection-background-color: $activebg; selection-color: $primary; outline: none;
 }
-/* 弹出项不写内边距时逐项贴边，与卡片列表风格不一致 */
-QComboBox QAbstractItemView::item { padding: 6px 8px; border-radius: 6px; min-height: 22px; }
+/* 弹出项不写内边距时逐项贴边，与卡片列表风格不一致；
+   行高按字号 + 上下 8px 内边距留白，避免密集小字挤成一片 */
+QComboBox QAbstractItemView::item { padding: 8px 10px; border-radius: 6px; min-height: 21px; }
 QComboBox QAbstractItemView::item:hover { background: $hover; }
 QComboBox QAbstractItemView::item:selected { background: $activebg; color: $primary; }
 QTextBrowser, QTextEdit#AnswerView {
@@ -175,9 +176,9 @@ QPushButton#Link:hover { text-decoration: underline; }
 
 /* ---------- 列表 / 表格 ---------- */
 QListWidget {
-    background: transparent; border: 1px solid $border; border-radius: 10px; outline: none; padding: 4px;
+    background: transparent; border: 1px solid $border; border-radius: 10px; outline: none; padding: 5px;
 }
-QListWidget::item { padding: 9px 10px; border-radius: 7px; color: $text; }
+QListWidget::item { padding: 10px 12px; border-radius: 7px; color: $text; }
 QListWidget::item:hover { background: $hover; }
 QListWidget::item:selected { background: $activebg; color: $primary; }
 QListWidget::item:disabled { color: $sub; }
@@ -188,9 +189,9 @@ QTableWidget {
 }
 QHeaderView::section {
     background: $tablehead; color: $sub; border: none;
-    border-bottom: 1px solid $border; padding: 7px 6px; font-weight: 600;
+    border-bottom: 1px solid $border; padding: 9px 8px; font-weight: 600;
 }
-QTableWidget::item { padding: 4px 6px; }
+QTableWidget::item { padding: 7px 8px; }
 QTableWidget::item:hover { background: $hover; }
 QTableWidget::item:selected { background: $activebg; color: $primary; }
 /* 失焦时保持同一选中色，避免整行变系统灰蓝 */
@@ -292,12 +293,13 @@ QScrollBar::handle:horizontal:pressed { background: $primary; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
 
-QMenu { background: $card; border: 1px solid $border; border-radius: 8px; padding: 5px; }
-QMenu::item { padding: 7px 18px; border-radius: 6px; color: $text; }
+QMenu { background: $card; border: 1px solid $border; border-radius: 8px; padding: 6px; }
+/* 菜单项上下 8px 内边距 + 24px 行高：文字不再顶满整行 */
+QMenu::item { padding: 8px 22px 8px 18px; min-height: 24px; border-radius: 6px; color: $text; }
 QMenu::item:selected { background: $activebg; color: $primary; }
 QMenu::item:disabled { color: $sub; }
 QMenu::item:selected:disabled { background: transparent; color: $sub; }
-QMenu::separator { height: 1px; background: $border; margin: 4px 8px; }
+QMenu::separator { height: 1px; background: $border; margin: 6px 10px; }
 /* 可勾选菜单项：不写 indicator 会是系统原生勾选块 */
 QMenu::indicator { width: 14px; height: 14px; }
 QMenu::indicator:checked { image: url("$check"); background: $primary; border-radius: 3px; }

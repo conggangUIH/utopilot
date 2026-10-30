@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import config, store, theme
+from .widgets import ComboBox
 
 H = 72
 RADIUS = 16
@@ -51,7 +52,7 @@ class QuickWindow(QWidget):
         badge.setAlignment(Qt.AlignCenter)
         h.addWidget(badge)
 
-        self.tpl = QComboBox(self.bar)
+        self.tpl = ComboBox(self.bar)
         self.tpl.setFixedWidth(150)
         self.tpl.setCursor(Qt.PointingHandCursor)
         h.addWidget(self.tpl)
