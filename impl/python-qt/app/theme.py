@@ -4,8 +4,13 @@ token 与 docs/PRD-uTopilot.md 第 13 章、shared/theme.tokens.json 保持一�
 markdown 渲染（mdrender）也从此处取当前主题色，避免暗色下出现白底黑字。
 """
 from string import Template
+from pathlib import Path
 
 from PyQt5.QtGui import QColor, QPalette
+
+# 少量矢量图标（SVG 文本，随主题取色）。
+# 用 SVG 而非 PNG：本机有加密系统，保存的 PNG 无法被读取。
+_ASSETS = Path(__file__).resolve().parent / "assets"
 
 LIGHT = dict(
     bg="#F5F7FB", card="#FFFFFF", text="#1F2430", sub="#6B7280", border="#E8EBF2",
@@ -30,6 +35,7 @@ DARK = dict(
 )
 
 _current = "light"
+_style_ready = False
 
 
 def tokens():
@@ -95,7 +101,8 @@ QLineEdit, QComboBox, QPlainTextEdit, QTextEdit {
 }
 QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus { border: 1px solid $primary; }
 QLineEdit:disabled, QComboBox:disabled { color: $sub; background: $hover; }
-QComboBox::drop-down { border: none; width: 22px; }
+QComboBox::drop-down { border: none; width: 24px; }
+QComboBox::down-arrow { image: url("$chev_down"); width: 10px; height: 10px; }
 QComboBox QAbstractItemView {
     background: $card; border: 1px solid $border; padding: 4px;
     selection-background-color: $activebg; selection-color: $primary; outline: none;
@@ -131,6 +138,8 @@ QPushButton#Link:hover { text-decoration: underline; }
 #Muted { color: $sub; }
 #Tiny { color: $sub; font-size: 11.5px; }
 #SectionTitle { font-size: 14px; font-weight: 600; color: $text; }
+/* 设置项标签：次级色、固定列宽，与控件基线对齐（排版统一由布局保证） */
+#FieldLabel { color: $sub; font-size: 13px; }
 #Tag { color: $primary; background: $activebg; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
 #TagWarn { color: $warn; background: $warnbg; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
 #TagOk { color: $ok; background: $okbg; border-radius: 5px; padding: 1px 7px; font-size: 11px; }
@@ -160,6 +169,50 @@ QTableWidget::item { padding: 4px 6px; }
 QTableWidget::item:selected { background: $activebg; color: $primary; }
 
 QCheckBox { spacing: 8px; }
+/* 勾选框自绘：圆角方框 + 选中态主色填充并叠白色对勾 */
+QCheckBox::indicator {
+    width: 16px; height: 16px;
+    border: 1px solid $border; border-radius: 4px; background: $inputbg;
+}
+QCheckBox::indicator:hover { border: 1px solid $primary; }
+QCheckBox::indicator:checked {
+    background: $primary; border: 1px solid $primary; image: url("$check");
+}
+QCheckBox::indicator:checked:disabled { background: $border; border-color: $border; }
+QCheckBox::indicator:disabled { background: $hover; border-color: $border; }
+
+/* ---------- 数值输入（QSpinBox 若不写样式会退回系统原生立体外观）---------- */
+QSpinBox, QDoubleSpinBox {
+    background: $inputbg; border: 1px solid $border; border-radius: 8px;
+    padding: 5px 8px; color: $text; min-height: 20px;
+    selection-background-color: $primary; selection-color: #ffffff;
+}
+QSpinBox:focus, QDoubleSpinBox:focus { border: 1px solid $primary; }
+QSpinBox:disabled, QDoubleSpinBox:disabled { color: $sub; background: $hover; }
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border; subcontrol-position: top right;
+    width: 20px; margin: 1px 1px 0px 0px;
+    border-left: 1px solid $border; border-bottom: 1px solid $border;
+    border-top-right-radius: 7px; background: transparent;
+}
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border; subcontrol-position: bottom right;
+    width: 20px; margin: 0px 1px 1px 0px;
+    border-left: 1px solid $border;
+    border-bottom-right-radius: 7px; background: transparent;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover { background: $hover; }
+QSpinBox::up-button:pressed, QSpinBox::down-button:pressed,
+QDoubleSpinBox::up-button:pressed, QDoubleSpinBox::down-button:pressed { background: $activebg; }
+/* 箭头必须是图片：QSS 无法用纯 CSS 画矢量箭头，而若不指定 image，
+   Qt 会退回系统原生方块箭头（与扁平主题冲突）。此处用随主题取色的 SVG。 */
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
+    image: url("$chev_up"); width: 10px; height: 10px;
+}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
+    image: url("$chev_down"); width: 10px; height: 10px;
+}
 
 /* ---------- 进度 ---------- */
 QProgressBar {
@@ -211,12 +264,21 @@ QMenu::separator { height: 1px; background: $border; margin: 4px 8px; }
 
 
 def stylesheet(theme="light"):
-    t = DARK if theme == "dark" else LIGHT
+    t = dict(DARK if theme == "dark" else LIGHT)
+    suffix = "dark" if theme == "dark" else "light"
+    t["chev_up"] = (_ASSETS / f"chevron-up-{suffix}.svg").as_posix()
+    t["chev_down"] = (_ASSETS / f"chevron-down-{suffix}.svg").as_posix()
+    t["check"] = (_ASSETS / "check-white.svg").as_posix()
     return _QSS.substitute(**t)
 
 
 def apply(app, theme="light"):
-    global _current
+    global _current, _style_ready
+    if not _style_ready:
+        # 以 Fusion 作基座：控件默认扁平，与自定义 QSS 主题一致；
+        # 系统原生样式（WindowsVista）在多个 sub-control 上残留立体效果。
+        app.setStyle("Fusion")
+        _style_ready = True
     _current = "dark" if theme == "dark" else "light"
     app.setStyleSheet(stylesheet(_current))
     # 让原生对话框（文件选择等）也跟随主题

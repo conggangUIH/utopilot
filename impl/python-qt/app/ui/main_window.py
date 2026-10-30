@@ -10,7 +10,7 @@ import time
 from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMenu, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
@@ -891,6 +891,44 @@ class MainWindow(FramelessWindow):
         self.toast("已删除", "ok")
 
     # ================= 设置页 =================
+    # 设置项排版统一参数：标签固定列宽 + 控件统一高度，保证各行左缘与基线对齐
+    FIELD_LABEL_W = 104
+    FIELD_H = 32
+
+    def _form_row(self, parent, label, widget, hint=None, label_w=None, widget_w=None):
+        """一行设置项：固定宽标签 + 控件（+ 可选说明），整体左对齐。
+
+        统一标签列宽与控件高度，避免各行「标签长短不一 / 控件高低不齐」。
+        """
+        row = QWidget(parent)
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        lb = QLabel(label, row, objectName="FieldLabel")
+        lb.setFixedWidth(label_w or self.FIELD_LABEL_W)
+        lb.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        lay.addWidget(lb)
+        if widget_w:
+            widget.setFixedWidth(widget_w)
+        widget.setFixedHeight(self.FIELD_H)
+        lay.addWidget(widget)
+        if hint:
+            hl = QLabel(hint, row, objectName="Tiny")
+            hl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+            lay.addWidget(hl)
+        lay.addStretch(1)
+        return row
+
+    def _action_row(self, parent, *buttons):
+        """操作按钮行：左缘与控件列对齐，与输入框成一列。"""
+        row = QHBoxLayout()
+        row.setContentsMargins(self.FIELD_LABEL_W + 12, 6, 0, 0)
+        row.setSpacing(8)
+        for b in buttons:
+            row.addWidget(b)
+        row.addStretch(1)
+        return row
+
     def _build_set_page_wrapped(self):
         """设置页内容较高（约 900px），用滚动容器承载，避免被布局压扁/裁切。"""
         inner = self._build_set_page()
@@ -909,55 +947,51 @@ class MainWindow(FramelessWindow):
         v.setContentsMargins(18, 14, 18, 12)
         v.setSpacing(10)
 
+        # ---------- 通用 ----------
         card1 = QFrame(page, objectName="Card")
         c1 = QVBoxLayout(card1)
-        c1.setContentsMargins(14, 12, 14, 12)
+        c1.setContentsMargins(16, 14, 16, 14)
         c1.setSpacing(8)
         c1.addWidget(QLabel("通用", card1, objectName="SectionTitle"))
-        r1 = QHBoxLayout()
-        r1.addWidget(QLabel("主题", card1))
+        c1.addSpacing(2)
         self.theme_combo = QComboBox(card1)
         self.theme_combo.addItem("亮色", "light")
         self.theme_combo.addItem("暗色", "dark")
         self.theme_combo.currentIndexChanged.connect(self._change_theme)
-        r1.addWidget(self.theme_combo)
-        r1.addSpacing(20)
-        self.autostart = QCheckBox("开机自启", card1)
+        c1.addWidget(self._form_row(card1, "主题", self.theme_combo, widget_w=150))
+        self.autostart = QCheckBox("登录系统后自动启动", card1)
         self.autostart.stateChanged.connect(self._change_autostart)
-        r1.addWidget(self.autostart)
-        r1.addStretch(1)
-        c1.addLayout(r1)
+        c1.addWidget(self._form_row(card1, "开机自启", self.autostart))
         v.addWidget(card1)
 
+        # ---------- 热键 ----------
         card2 = QFrame(page, objectName="Card")
         c2 = QVBoxLayout(card2)
-        c2.setContentsMargins(14, 12, 14, 12)
-        c2.setSpacing(6)
-        c2.addWidget(QLabel("热键（点击后按组合键）", card2, objectName="SectionTitle"))
+        c2.setContentsMargins(16, 14, 16, 14)
+        c2.setSpacing(8)
+        c2.addWidget(QLabel("热键", card2, objectName="SectionTitle"))
+        c2.addSpacing(2)
         self.hk_edits = {}
         for key, label in (("quick", "快速提问"), ("selection", "划词提问"), ("main", "主窗口")):
-            row = QHBoxLayout()
-            row.addWidget(QLabel(label, card2))
             e = HotkeyEdit(card2)
-            e.setFixedWidth(200)
+            e.setToolTip("点击后按下组合键即可记录，Esc 取消")
             self.hk_edits[key] = e
-            row.addWidget(e)
-            row.addStretch(1)
-            c2.addLayout(row)
-        hkrow = QHBoxLayout()
-        hkrow.addStretch(1)
+            c2.addWidget(self._form_row(card2, label, e, widget_w=220))
         save_hk = QPushButton("保存热键", card2, objectName="Ghost")
         save_hk.clicked.connect(self._save_hotkeys)
-        hkrow.addWidget(save_hk)
-        c2.addLayout(hkrow)
+        c2.addLayout(self._action_row(card2, save_hk))
         v.addWidget(card2)
 
+        # ---------- 数据 ----------
         card3 = QFrame(page, objectName="Card")
         c3 = QVBoxLayout(card3)
-        c3.setContentsMargins(14, 12, 14, 12)
+        c3.setContentsMargins(16, 14, 16, 14)
         c3.setSpacing(8)
         c3.addWidget(QLabel("数据", card3, objectName="SectionTitle"))
+        c3.addSpacing(2)
         prow = QHBoxLayout()
+        prow.setContentsMargins(0, 0, 0, 0)
+        prow.setSpacing(10)
         self.data_path = QLabel(str(config.DATA_DIR), card3, objectName="Tiny")
         self.data_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         # 长路径不得撑宽整页（否则设置页横向溢出、右侧按钮被裁）
@@ -973,11 +1007,13 @@ class MainWindow(FramelessWindow):
         c3.addWidget(note)
         v.addWidget(card3)
 
+        # ---------- 高级 ----------
         card4 = QFrame(page, objectName="Card")
         c4 = QVBoxLayout(card4)
-        c4.setContentsMargins(14, 12, 14, 12)
-        c4.setSpacing(6)
+        c4.setContentsMargins(16, 14, 16, 14)
+        c4.setSpacing(8)
         c4.addWidget(QLabel("高级", card4, objectName="SectionTitle"))
+        c4.addSpacing(2)
         self.spin_conc = QSpinBox(card4)
         self.spin_conc.setRange(1, 8)
         self.spin_timeout = QSpinBox(card4)
@@ -987,17 +1023,10 @@ class MainWindow(FramelessWindow):
         self.spin_retry.setRange(0, 5)
         for label, w in (("探测并发", self.spin_conc), ("单模型探测超时", self.spin_timeout),
                          ("换模型重试次数", self.spin_retry)):
-            row = QHBoxLayout()
-            row.addWidget(QLabel(label, card4))
-            row.addWidget(w)
-            row.addStretch(1)
-            c4.addLayout(row)
-        arow = QHBoxLayout()
-        arow.addStretch(1)
+            c4.addWidget(self._form_row(card4, label, w, widget_w=110))
         save_a = QPushButton("保存高级设置", card4, objectName="Ghost")
         save_a.clicked.connect(self._save_advanced)
-        arow.addWidget(save_a)
-        c4.addLayout(arow)
+        c4.addLayout(self._action_row(card4, save_a))
         v.addWidget(card4)
         v.addWidget(self._build_error_policy_card())
         v.addStretch(1)
@@ -1053,7 +1082,7 @@ class MainWindow(FramelessWindow):
     def _build_error_policy_card(self):
         card = QFrame(self.content, objectName="Card")
         c = QVBoxLayout(card)
-        c.setContentsMargins(14, 12, 14, 12)
+        c.setContentsMargins(16, 14, 16, 14)
         c.setSpacing(8)
         head = QHBoxLayout()
         head.addWidget(QLabel("错误响应策略", card, objectName="SectionTitle"))
@@ -1067,14 +1096,12 @@ class MainWindow(FramelessWindow):
         c.addLayout(head)
 
         body = QHBoxLayout()
-        body.setSpacing(10)
+        body.setSpacing(14)
         self.err_list = QListWidget(card)
         self.err_list.setFixedWidth(210)
         self.err_list.currentItemChanged.connect(self._on_err_selected)
         body.addWidget(self.err_list)
 
-        form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignRight)
         self.err_code_lbl = QLabel("", card, objectName="Tiny")
         self.err_level = QComboBox(card)
         self.err_kind = QComboBox(card)
@@ -1100,23 +1127,21 @@ class MainWindow(FramelessWindow):
             else:
                 w.currentIndexChanged.connect(lambda *_: self._commit_err_form()) if isinstance(w, QComboBox) \
                     else w.textChanged.connect(lambda *_: self._commit_err_form())
-        form.addRow("错误码", self.err_code_lbl)
-        form.addRow("级别", self.err_level)
-        form.addRow("主操作", self.err_kind)
-        form.addRow("自动重试", self.err_retry)
-        form.addRow("按钮文案", self.err_action)
-        form.addRow("前缀", self.err_prefix)
-        form.addRow("标题", self.err_qualifier)
-        form.addRow("正文", self.err_body)
         right = QWidget(card)
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
-        rv.addLayout(form)
+        rv.setSpacing(8)
+        for label, w in (("错误码", self.err_code_lbl), ("级别", self.err_level),
+                         ("主操作", self.err_kind), ("自动重试", self.err_retry),
+                         ("按钮文案", self.err_action), ("前缀", self.err_prefix),
+                         ("标题", self.err_qualifier), ("正文", self.err_body)):
+            rv.addWidget(self._form_row(right, label, w, label_w=68))
         rv.addStretch(1)
         body.addWidget(right, 1)
         c.addLayout(body)
 
         btns = QHBoxLayout()
+        btns.setContentsMargins(self.FIELD_LABEL_W + 12 + 210 + 14, 6, 0, 0)
         addb = QPushButton("＋ 新增错误码", card, objectName="GhostMini")
         addb.clicked.connect(self._add_err_code)
         saveb = QPushButton("保存", card, objectName="Primary")
