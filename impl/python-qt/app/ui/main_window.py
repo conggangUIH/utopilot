@@ -939,10 +939,12 @@ class MainWindow(FramelessWindow):
     FIELD_LABEL_W = 104
     FIELD_H = 32
 
-    def _form_row(self, parent, label, widget, hint=None, label_w=None, widget_w=None):
+    def _form_row(self, parent, label, widget, hint=None, label_w=None, widget_w=None,
+                  fill=False):
         """一行设置项：固定宽标签 + 控件（+ 可选说明），整体左对齐。
 
         统一标签列宽与控件高度，避免各行「标签长短不一 / 控件高低不齐」。
+        fill=True 时控件吃掉行内剩余宽度（长文案的输入框/下拉不被截断）。
         """
         row = QWidget(parent)
         lay = QHBoxLayout(row)
@@ -955,12 +957,16 @@ class MainWindow(FramelessWindow):
         if widget_w:
             widget.setFixedWidth(widget_w)
         widget.setFixedHeight(self.FIELD_H)
-        lay.addWidget(widget)
+        # 勾选框不该被拉宽成整行，其余控件按 fill 决定是否占满
+        if fill and not isinstance(widget, QCheckBox):
+            lay.addWidget(widget, 1)
+        else:
+            lay.addWidget(widget)
+            lay.addStretch(1)
         if hint:
             hl = QLabel(hint, row, objectName="Tiny")
             hl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             lay.addWidget(hl)
-        lay.addStretch(1)
         return row
 
     def _action_row(self, parent, *buttons):
@@ -1040,7 +1046,8 @@ class MainWindow(FramelessWindow):
         prow.addWidget(plb)
         self.data_path = QLabel(str(config.DATA_DIR), card3, objectName="Tiny")
         self.data_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        # 长路径不得撑宽整页（否则设置页横向溢出、右侧按钮被裁）
+        # 长路径不得撑宽整页（否则设置页横向溢出、右侧按钮被裁）；
+        # 只读展示：单行 + tooltip，可选中复制，不做折行（路径断行后更难读）
         self.data_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.data_path.setMinimumWidth(80)
         self.data_path.setToolTip(str(config.DATA_DIR))
@@ -1144,7 +1151,7 @@ class MainWindow(FramelessWindow):
         body = QHBoxLayout()
         body.setSpacing(14)
         self.err_list = QListWidget(card)
-        self.err_list.setFixedWidth(210)
+        self.err_list.setFixedWidth(200)
         self.err_list.currentItemChanged.connect(self._on_err_selected)
         body.addWidget(self.err_list)
 
@@ -1159,12 +1166,16 @@ class MainWindow(FramelessWindow):
         for combo, ref in ((self.err_level, config.ERROR_LEVEL_REFERENCE),
                            (self.err_kind, config.ERROR_KIND_REFERENCE)):
             for val, desc in ref.items():
-                combo.addItem(f"{val} · {desc.split('：')[0]}", val)
+                # 折叠态只显示「取值 · 短语」，完整说明放 tooltip：
+                # 有的条目说明是一整句，直接塞进下拉会永久截断
+                brief = (desc.split("：")[0].split("（")[0].strip() or desc)[:10]
+                combo.addItem(f"{val} · {brief}", val)
+                combo.setItemData(combo.count() - 1, f"{val} · {desc}", Qt.ToolTipRole)
             if combo is self.err_kind:
                 combo.insertItem(0, "无主操作（仅提示）", None)
-            # 下拉项文案较长；限制最小内容宽度，避免撑宽整张卡片
+            # 下拉项文案较长：按 16 字宽给足空间（8 字时会截成「retry · 重发上…」）
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(8)
+            combo.setMinimumContentsLength(16)
             combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         for w in (self.err_level, self.err_kind, self.err_retry, self.err_action,
                   self.err_prefix, self.err_qualifier, self.err_body):
@@ -1181,14 +1192,14 @@ class MainWindow(FramelessWindow):
                          ("主操作", self.err_kind), ("自动重试", self.err_retry),
                          ("按钮文案", self.err_action), ("前缀", self.err_prefix),
                          ("标题", self.err_qualifier), ("正文", self.err_body)):
-            # 与其它卡片同一套标签列宽，控件左缘才能和下方按钮列对齐（340px）
-            rv.addWidget(self._form_row(right, label, w))
+            # 与其它卡片同一套标签列宽；fill=True 让长文案输入框/下拉占满右列
+            rv.addWidget(self._form_row(right, label, w, fill=True))
         rv.addStretch(1)
         body.addWidget(right, 1)
         c.addLayout(body)
 
         btns = QHBoxLayout()
-        btns.setContentsMargins(self.FIELD_LABEL_W + 12 + 210 + 14, 6, 0, 0)
+        btns.setContentsMargins(self.FIELD_LABEL_W + 12 + 200 + 14, 6, 0, 0)
         addb = QPushButton("＋ 新增错误码", card, objectName="GhostMini")
         addb.clicked.connect(self._add_err_code)
         saveb = QPushButton("保存", card, objectName="Primary")
@@ -1229,7 +1240,9 @@ class MainWindow(FramelessWindow):
         self.err_list.blockSignals(True)
         self.err_list.clear()
         for code in self.err_model:
-            self.err_list.addItem(code)
+            it = QListWidgetItem(code)
+            it.setToolTip(code)      # 自定义错误码可能超出列表宽度，悬浮可见全名
+            self.err_list.addItem(it)
         self.err_list.blockSignals(False)
         if self.err_list.count():
             self.err_list.setCurrentRow(0)
