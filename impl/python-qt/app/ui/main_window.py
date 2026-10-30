@@ -12,7 +12,7 @@ from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMenu, QPushButton, QSpinBox, QStackedWidget, QTableWidget,
+    QMenu, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -65,7 +65,7 @@ class MainWindow(FramelessWindow):
         self.stack.addWidget(self._build_fav_page())
         self.stack.addWidget(self._build_model_page())
         self.stack.addWidget(self._build_tpl_page())
-        self.stack.addWidget(self._build_set_page())
+        self.stack.addWidget(self._build_set_page_wrapped())
 
         self.restore_geometry("mainWin", config.MAIN_SIZE)
         self._bind()
@@ -891,6 +891,18 @@ class MainWindow(FramelessWindow):
         self.toast("已删除", "ok")
 
     # ================= 设置页 =================
+    def _build_set_page_wrapped(self):
+        """设置页内容较高（约 900px），用滚动容器承载，避免被布局压扁/裁切。"""
+        inner = self._build_set_page()
+        sa = QScrollArea(self.stack)
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.NoFrame)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sa.setStyleSheet("QScrollArea{background:transparent;border:none;}"
+                         "QScrollArea>QWidget>QWidget{background:transparent;}")
+        sa.setWidget(inner)
+        return sa
+
     def _build_set_page(self):
         page = QWidget(self.content)
         v = QVBoxLayout(page)
@@ -948,6 +960,10 @@ class MainWindow(FramelessWindow):
         prow = QHBoxLayout()
         self.data_path = QLabel(str(config.DATA_DIR), card3, objectName="Tiny")
         self.data_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        # 长路径不得撑宽整页（否则设置页横向溢出、右侧按钮被裁）
+        self.data_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.data_path.setMinimumWidth(80)
+        self.data_path.setToolTip(str(config.DATA_DIR))
         prow.addWidget(self.data_path, 1)
         openb = QPushButton("打开目录", card3, objectName="GhostMini")
         openb.clicked.connect(self.c.open_data_dir)
@@ -1042,8 +1058,12 @@ class MainWindow(FramelessWindow):
         head = QHBoxLayout()
         head.addWidget(QLabel("错误响应策略", card, objectName="SectionTitle"))
         head.addStretch(1)
-        head.addWidget(QLabel("级别/主操作只能从下拉选择，正文支持 {status}/{reason}/{n} 变量",
-                             card, objectName="Tiny"))
+        hint = QLabel("级别/主操作只能从下拉选择，正文支持 {status}/{reason}/{n} 变量",
+                      card, objectName="Tiny")
+        hint.setWordWrap(True)
+        hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        head.addWidget(hint, 1)
         c.addLayout(head)
 
         body = QHBoxLayout()
@@ -1069,6 +1089,10 @@ class MainWindow(FramelessWindow):
                 combo.addItem(f"{val} · {desc.split('：')[0]}", val)
             if combo is self.err_kind:
                 combo.insertItem(0, "无主操作（仅提示）", None)
+            # 下拉项文案较长；限制最小内容宽度，避免撑宽整张卡片
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(8)
+            combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         for w in (self.err_level, self.err_kind, self.err_retry, self.err_action,
                   self.err_prefix, self.err_qualifier, self.err_body):
             if w is self.err_retry:
