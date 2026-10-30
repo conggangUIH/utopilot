@@ -324,10 +324,10 @@ class MainWindow(FramelessWindow):
         lv.addLayout(head)
 
         self.sess_list = StarListWidget(left, objectName="SessList")
-        # 会话列表不画行内图标块（W1-C2 / TH-15 例外）：窄栏内减层优先；
+        # 会话列表三段式（W1-C2 / TH-15，v3.23 恢复图标块）；
         # 行尾星标用于整段会话收藏 / 取消收藏（W1-C12）
         self.sess_list.setItemDelegate(
-            TwoLineDelegate(self.sess_list, show_icon=False, show_star=True))
+            TwoLineDelegate(self.sess_list, show_icon=True, show_star=True))
         self.sess_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.sess_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sess_list.customContextMenuRequested.connect(self._sess_menu)
@@ -564,7 +564,7 @@ class MainWindow(FramelessWindow):
         lv.addLayout(row)
 
         self.fav_list = QListWidget(left, objectName="SessList")
-        self.fav_list.setItemDelegate(TwoLineDelegate(self.fav_list, show_icon=False))
+        self.fav_list.setItemDelegate(TwoLineDelegate(self.fav_list, show_icon=True))
         self.fav_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.fav_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.fav_list.customContextMenuRequested.connect(self._fav_menu)
