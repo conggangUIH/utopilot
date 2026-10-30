@@ -551,19 +551,61 @@ class TranscriptView(QScrollArea):
 class TwoLineDelegate(QStyledItemDelegate):
     """两行列表项：标题 + 副行（支持关键词高亮 HTML）。
 
+    高度按内容自适应（副行换行会撑高本行，不再溢出压到下一项）；
+    绘制裁剪到本项矩形，任何长度文案都不会与相邻行重叠。
+
     数据角色：DisplayRole=标题，UserRole+1=副行 HTML，UserRole+2=业务 id。
     """
+
+    PAD_X = 12        # 文本左右内缩（相对 item 矩形）
+    PAD_TOP = 6
+    PAD_BOT = 6
+    TITLE_H = 20      # 标题行高
+    GAP = 2           # 标题与副行间距
+    MIN_H = 52        # 单行副行的最小行高（保持原视觉）
 
     def __init__(self, parent=None, sub_size=11.5):
         super().__init__(parent)
         self.sub_size = sub_size
 
+    def _content_width(self, option):
+        """副行可用文本宽度（与 paint 中一致）。"""
+        w = option.rect.width()
+        if w <= 0:
+            view = self.parent()
+            try:
+                w = view.viewport().width()
+            except Exception:
+                w = 320
+        # 外层 4px 左右内缩 + 文本左右 pad
+        return max(40, w - 2 * 4 - 2 * self.PAD_X)
+
+    def _sub_doc(self, sub, width):
+        from PyQt5.QtGui import QTextDocument
+        t = theme.tokens()
+        doc = QTextDocument()
+        doc.setDocumentMargin(0)
+        # 注意：Qt 富文本对小数 px（如 11.5px）解析异常，会算出数倍行高，
+        # 因此这里一律取整为整数 px，保证 sizeHint 与真实行高一致。
+        fs = max(9, int(round(self.sub_size)))
+        doc.setHtml(
+            f"<div style='color:{t['sub']};font-size:{fs}px;line-height:1.35'>{sub}</div>"
+        )
+        doc.setTextWidth(max(20, width))
+        return doc
+
     def sizeHint(self, option, index):
         from PyQt5.QtCore import QSize
-        return QSize(option.rect.width(), 52)
+        w = option.rect.width()
+        sub = index.data(Qt.UserRole + 1) or ""
+        h = self.PAD_TOP + self.TITLE_H + self.PAD_BOT
+        if sub:
+            doc = self._sub_doc(sub, self._content_width(option))
+            h += self.GAP + int(round(doc.size().height()))
+        width = w if w > 0 else self._content_width(option) + 2 * self.PAD_X
+        return QSize(width, max(self.MIN_H, h))
 
     def paint(self, p, option, index):
-        from PyQt5.QtGui import QTextDocument
         t = theme.tokens()
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
@@ -575,6 +617,9 @@ class TwoLineDelegate(QStyledItemDelegate):
             p.setBrush(QColor(t["activebg"] if selected else t["hover"]))
             p.drawRoundedRect(r, 7, 7)
 
+        # 裁剪到本项矩形：即便文案过长也绝不溢出到相邻行
+        p.setClipRect(option.rect)
+
         title = index.data(Qt.DisplayRole) or ""
         sub = index.data(Qt.UserRole + 1) or ""
 
@@ -583,18 +628,14 @@ class TwoLineDelegate(QStyledItemDelegate):
         f.setBold(selected)
         p.setFont(f)
         p.setPen(QColor(t["primary"] if selected else t["text"]))
-        tr = r.adjusted(10, 7, -10, 0)
+        title_rect = QRectF(r.x() + self.PAD_X, r.y() + self.PAD_TOP,
+                            r.width() - 2 * self.PAD_X, self.TITLE_H)
         fm = p.fontMetrics()
-        p.drawText(tr, Qt.AlignLeft | Qt.AlignVCenter,
-                   fm.elidedText(title, Qt.ElideRight, tr.width()))
+        p.drawText(title_rect, Qt.AlignLeft | Qt.AlignVCenter,
+                   fm.elidedText(title, Qt.ElideRight, int(title_rect.width())))
 
         if sub:
-            doc = QTextDocument()
-            doc.setDefaultStyleSheet("")
-            doc.setHtml(
-                f"<div style='color:{t['sub']};font-size:{self.sub_size}px'>{sub}</div>"
-            )
-            doc.setTextWidth(max(10, r.width() - 20))
-            p.translate(r.x() + 10, r.y() + 26)
+            doc = self._sub_doc(sub, self._content_width(option))
+            p.translate(r.x() + self.PAD_X, r.y() + self.PAD_TOP + self.TITLE_H + self.GAP)
             doc.drawContents(p)
         p.restore()
