@@ -224,6 +224,29 @@ def delete_template(tid):
     save_templates([x for x in get_templates() if x["id"] != tid or x.get("isBuiltin")])
 
 
+# ---------------- 默认模板（W1-T5） ----------------
+def get_default_template():
+    """默认模板：最多一个，新会话自动采用；未设置返回 None。"""
+    return next((x for x in get_templates() if x.get("is_default")), None)
+
+
+def set_default_template(tid=None):
+    """设为默认模板；tid 为空 = 清除默认。单选，切换自动取消旧默认。"""
+    lst = get_templates()
+    changed = False
+    for x in lst:
+        if tid and x.get("id") == tid:
+            if not x.get("is_default"):
+                x["is_default"] = True
+                changed = True
+        elif x.get("is_default"):
+            x.pop("is_default")
+            changed = True
+    if changed:
+        save_templates(lst)
+    return next((x for x in lst if x.get("is_default")), None)
+
+
 # ---------------- 大模型 Provider / Model ----------------
 def env_api_key() -> str:
     """环境变量中的密钥（MP-7 最高优先级），仅内存持有、不落盘（MP-9）。"""

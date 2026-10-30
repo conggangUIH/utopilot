@@ -159,6 +159,7 @@ class ChatPanel(QWidget):
         self.transcript.hide()
         self._apply_style()
         self.reload_templates()
+        self.apply_default_template()
         self._sync_send()
 
     # ---------- 样式 ----------
@@ -185,6 +186,17 @@ class ChatPanel(QWidget):
         i = self.tpl.findData(cur)
         self.tpl.setCurrentIndex(max(0, i))
         self.tpl.blockSignals(False)
+
+    def apply_default_template(self):
+        """新会话的模板初始值（W1-T5）：有默认用默认，否则回到下拉首项。"""
+        d = store.get_default_template()
+        i = self.tpl.findData(d["id"]) if d else 0
+        if i < 0:
+            i = 0
+        if i != self.tpl.currentIndex():
+            self.tpl.blockSignals(True)
+            self.tpl.setCurrentIndex(i)
+            self.tpl.blockSignals(False)
 
     def current_template(self):
         tid = self.tpl.currentData()
@@ -230,6 +242,7 @@ class ChatPanel(QWidget):
         self.meta.setText("")
         self.input.clear()
         self.input.setFocus()
+        self.apply_default_template()   # W1-T5：新会话回到默认模板
         self.session_changed.emit("")
 
     def _detach_session(self):

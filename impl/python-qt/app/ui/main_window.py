@@ -1223,6 +1223,7 @@ class MainWindow(FramelessWindow):
                 "name": t.get("name", "未命名模板"),
                 "desc": prompt or (t.get("user_template") or ""),
                 "builtin": bool(t.get("isBuiltin")),
+                "default": bool(t.get("is_default")),
             })
         cur = self.tpl_view.current_id() if hasattr(self, "tpl_view") else ""
         self.tpl_view.set_items(items)
@@ -1257,11 +1258,29 @@ class MainWindow(FramelessWindow):
         m = QMenu(self)
         m.addAction("编辑…").triggered.connect(lambda: self._edit_tpl_id(tid))
         m.addAction("复制为新模板").triggered.connect(lambda: self._copy_tpl(tid))
+        m.addAction("取消默认" if t.get("is_default") else "★ 设为默认").triggered.connect(
+            lambda: self._set_default_tpl(tid))
         m.addSeparator()
         act = m.addAction("删除")
         act.setEnabled(not t.get("isBuiltin"))
         act.triggered.connect(lambda: self._del_tpl_id(tid))
         m.exec_(pos)
+
+    def _set_default_tpl(self, tid):
+        """设为 / 取消默认模板（W1-T5）。"""
+        t = self._tpl_by_id(tid)
+        if t is None:
+            return
+        if t.get("is_default"):
+            store.set_default_template(None)
+            self.load_templates()
+            self.toast("已取消默认模板", "ok")
+        else:
+            store.set_default_template(tid)
+            self.load_templates()
+            self.toast(f"已设为默认模板「{t.get('name', '')}」，新会话将自动采用", "ok")
+        if self.chat.session is None:
+            self.chat.apply_default_template()   # 无进行中的会话时立即生效
 
     def _add_tpl(self):
         d = TemplateDialog()

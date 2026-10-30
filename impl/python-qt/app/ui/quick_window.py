@@ -86,6 +86,7 @@ class QuickWindow(QWidget):
         self._inline_target = None
 
         self.reload_templates()
+        self.apply_default_template()   # W1-T5：快速条新会话采用默认模板
         self._sync_send()
         self._apply_style()
 
@@ -119,6 +120,17 @@ class QuickWindow(QWidget):
         i = self.tpl.findData(cur)
         self.tpl.setCurrentIndex(max(0, i))
         self.tpl.blockSignals(False)
+
+    def apply_default_template(self):
+        """新会话的模板初始值（W1-T5）：有默认用默认，否则回到下拉首项。"""
+        d = store.get_default_template()
+        i = self.tpl.findData(d["id"]) if d else 0
+        if i < 0:
+            i = 0
+        if i != self.tpl.currentIndex():
+            self.tpl.blockSignals(True)
+            self.tpl.setCurrentIndex(i)
+            self.tpl.blockSignals(False)
 
     def current_template(self):
         tid = self.tpl.currentData()

@@ -885,6 +885,8 @@ class TemplateCard(QFrame):
         self.name = QLabel(self._name_raw, self, objectName="TplName")
         self.name.setMinimumWidth(10)
         top.addWidget(self.name, 1)
+        if item.get("default"):
+            top.addWidget(QLabel("★ 默认", self, objectName="TplBadgeDefault"), 0, Qt.AlignVCenter)
         if item.get("builtin"):
             badge = QLabel("内置", self, objectName="TplBadge")
             top.addWidget(badge, 0, Qt.AlignVCenter)
