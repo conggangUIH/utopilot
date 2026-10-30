@@ -204,9 +204,10 @@ class Controller:
             return "queue_full"
         try:
             if busy:
-                # 生成中：入队，不打断当前回合（HQ-1）
+                # 生成中：入队，不打断当前回合（HQ-1）；队列项各自独立成会话（HQ-8）
                 self.session_win.panel.ask(q, snapshot.get("template_id"),
-                                           snapshot.get("source"), enqueue_if_busy=True)
+                                           snapshot.get("source"), enqueue_if_busy=True,
+                                           new_session=True)
                 self.session_win.show()
                 self.session_win.raise_()
                 self.session_win.activateWindow()

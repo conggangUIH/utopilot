@@ -232,6 +232,17 @@ class ChatPanel(QWidget):
         self.input.setFocus()
         self.session_changed.emit("")
 
+    def _detach_session(self):
+        """脱离当前会话（W3-R17）：下一次提问将新建会话，不动输入框与队列。"""
+        self.session = None
+        self._empty_session = False
+        self.transcript.clear()
+        self.transcript.hide()
+        self.empty.show()
+        self.phase.clear()
+        self.meta.setText("")
+        self.session_changed.emit("")
+
     def is_busy(self):
         return bool(self._busy)
 
@@ -239,7 +250,8 @@ class ChatPanel(QWidget):
         self.input.setFocus()
 
     # ---------- 提问 ----------
-    def ask(self, question=None, template_id=None, source=None, enqueue_if_busy=True):
+    def ask(self, question=None, template_id=None, source=None, enqueue_if_busy=True,
+            new_session=False):
         q = (question if question is not None else self.input.text()).strip()
         if not q:
             self._flash("请先输入问题", "warn")
@@ -268,11 +280,13 @@ class ChatPanel(QWidget):
                 self._flash("队列已满（最多 3 个）", "warn")
                 return False
             self.queue.append({"question": q, "template_id": template_id or self.tpl.currentData(),
-                               "source": source or self.source})
+                               "source": source or self.source, "new_session": new_session})
             self._sync_queue()
             self._flash(f"已加入队列（第 {len(self.queue)} 个）", "info")
             return True
 
+        if new_session:
+            self._detach_session()      # W3-R17：快速条每次触发都是新会话
         self._run(q, template_id or self.tpl.currentData(), source or self.source)
         return True
 
@@ -458,6 +472,8 @@ class ChatPanel(QWidget):
             return
         item = self.queue.pop(0)
         self._sync_queue()
+        if item.get("new_session"):      # HQ-8：快速提问各自独立成会话
+            self._detach_session()
         self._run(item["question"], item["template_id"], item["source"])
 
     def _send_queue_head(self):

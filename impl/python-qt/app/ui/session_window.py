@@ -129,7 +129,8 @@ class SessionWindow(FramelessWindow):
             self.expand_from(snapshot.get("bar_rect"), animate=first)
             self.raise_()
             self.activateWindow()
-        self.panel.ask(snapshot["question"], snapshot.get("template_id"), snapshot.get("source"))
+        self.panel.ask(snapshot["question"], snapshot.get("template_id"), snapshot.get("source"),
+                       new_session=True)     # W3-R17：快速条 / 划词每次触发都是一条新会话
         self._sync_subtitle()
 
     def _on_same_screen(self, bar_rect):
