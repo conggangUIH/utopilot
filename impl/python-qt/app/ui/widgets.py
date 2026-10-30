@@ -2,9 +2,9 @@
 from PyQt5.QtCore import QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QPainter, QPen
 from PyQt5.QtWidgets import (
-    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QTextBrowser,
-    QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
+    QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
+    QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .. import mdrender, theme
@@ -580,7 +580,7 @@ class TwoLineDelegate(QStyledItemDelegate):
     绘制裁剪到本项矩形，任何长度文案都不会与相邻行重叠。
 
     数据角色：DisplayRole=标题，UserRole+1=副行 HTML，UserRole+2=业务 id，
-    UserRole+3=图标字符（缺省取标题首字）。
+    UserRole+3=图标字符（缺省取标题首字），UserRole+4=是否已收藏（星标态）。
     """
 
     PAD_X = 12        # 文本左右内缩（相对 item 矩形）
@@ -591,14 +591,27 @@ class TwoLineDelegate(QStyledItemDelegate):
     MIN_H = 58        # 单行副行的最小行高（行间留白，避免密排拥挤）
     ICON = 24         # 左侧图标块边长
     ICON_GAP = 10     # 图标与文本间距
+    STAR_W = 26       # 右侧星标占位宽
+    STAR = 16         # 星标字形边长
 
-    def __init__(self, parent=None, sub_size=11.5, show_icon=True):
+    def __init__(self, parent=None, sub_size=11.5, show_icon=True, show_star=False):
         super().__init__(parent)
         self.sub_size = sub_size
         self.show_icon = show_icon
+        self.show_star = show_star
 
     def _text_dx(self):
         return self.ICON + self.ICON_GAP if self.show_icon else 0
+
+    def _star_w(self):
+        return self.STAR_W if self.show_star else 0
+
+    def star_rect(self, rect):
+        """星标命中/绘制矩形（与 paint 同一套几何，供列表做点击判定）。"""
+        r = QRect(rect).adjusted(4, 2, -4, -2)
+        cx = r.right() - self.PAD_X - self.STAR // 2 + 2
+        cy = r.center().y()
+        return QRect(cx - self.STAR // 2, cy - self.STAR // 2, self.STAR, self.STAR)
 
     def _content_width(self, option):
         """副行可用文本宽度（与 paint 中一致）。"""
@@ -609,8 +622,8 @@ class TwoLineDelegate(QStyledItemDelegate):
                 w = view.viewport().width()
             except Exception:
                 w = 320
-        # 外层 4px 左右内缩 + 文本左右 pad + 图标占位
-        return max(40, w - 2 * 4 - 2 * self.PAD_X - self._text_dx())
+        # 外层 4px 左右内缩 + 文本左右 pad + 图标占位 + 星标占位
+        return max(40, w - 2 * 4 - 2 * self.PAD_X - self._text_dx() - self._star_w())
 
     def _sub_doc(self, sub, width):
         from PyQt5.QtGui import QTextDocument
@@ -678,10 +691,21 @@ class TwoLineDelegate(QStyledItemDelegate):
         p.setFont(f)
         p.setPen(QColor(t["primary"] if selected else t["text"]))
         title_rect = QRectF(r.x() + self.PAD_X + dx, r.y() + self.PAD_TOP,
-                            r.width() - 2 * self.PAD_X - dx, self.TITLE_H)
+                            r.width() - 2 * self.PAD_X - dx - self._star_w(), self.TITLE_H)
         fm = p.fontMetrics()
         p.drawText(title_rect, Qt.AlignLeft | Qt.AlignVCenter,
                    fm.elidedText(title, Qt.ElideRight, int(title_rect.width())))
+
+        # 右侧星标：已收藏常显（金色实心）；未收藏只在 hover / 选中时露出来，
+        # 避免每一行都挂一个空心星把列表弄花（W1-C12）
+        if self.show_star:
+            fav = bool(index.data(Qt.UserRole + 4))
+            if fav or hovered or selected:
+                fs = QFont(option.font)
+                fs.setPointSizeF(11)
+                p.setFont(fs)
+                p.setPen(QColor(t["warn"] if fav else t["sub"]))
+                p.drawText(self.star_rect(option.rect), Qt.AlignCenter, "★" if fav else "☆")
 
         if sub:
             doc = self._sub_doc(sub, self._content_width(option))
@@ -689,6 +713,45 @@ class TwoLineDelegate(QStyledItemDelegate):
                         r.y() + self.PAD_TOP + self.TITLE_H + self.GAP)
             doc.drawContents(p)
         p.restore()
+
+
+class StarListWidget(QListWidget):
+    """带行尾星标的列表：点星标 = 切换收藏，且不改变当前选中项（W1-C12）。
+
+    命中判定复用委托的 `star_rect()`，保证「画在哪就能点在哪」；
+    只有星标附近给手型光标，其余区域保持箭头，避免整行读成可点按钮。
+    """
+
+    star_clicked = pyqtSignal(object)      # QListWidgetItem
+
+    HIT_PAD = 8        # 星标可点范围比字形略大，手感更稳
+
+    def __init__(self, parent=None, **kw):
+        super().__init__(parent, **kw)      # 允许 objectName 等 Qt 属性直传
+        self.setMouseTracking(True)
+
+    def _star_hit(self, pos):
+        d = self.itemDelegate()
+        if not getattr(d, "show_star", False):
+            return False
+        it = self.itemAt(pos)
+        if it is None:
+            return False
+        rc = d.star_rect(self.visualItemRect(it))
+        return rc.adjusted(-self.HIT_PAD, -self.HIT_PAD,
+                           self.HIT_PAD, self.HIT_PAD).contains(pos)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and self._star_hit(e.pos()):
+            self.star_clicked.emit(self.itemAt(e.pos()))
+            e.accept()
+            return                     # 不交给基类：点星标不改当前选中项
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        self.viewport().setCursor(
+            Qt.PointingHandCursor if self._star_hit(e.pos()) else Qt.ArrowCursor)
+        super().mouseMoveEvent(e)
 
 
 # ================= 列表/卡片图标块 =================

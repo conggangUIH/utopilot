@@ -601,6 +601,7 @@ class ChatPanel(QWidget):
             return
         store.add_favorite({
             "note": txt[:4000],
+            "scope": "round",                 # 单轮收藏：与列表里整段会话收藏区分（W1-C12）
             "session_id": self.session["id"] if self.session else None,
             "folder_id": "default",
             "title": (self.session or {}).get("title", ""),

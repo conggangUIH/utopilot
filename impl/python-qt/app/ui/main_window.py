@@ -21,7 +21,8 @@ from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, InputDialog, ProviderDialog, TemplateDialog
 from .widgets import (
-    CardGrid, ComboBox, EmptyState, ModelCard, ProgressLine, Spinner, TwoLineDelegate,
+    CardGrid, ComboBox, EmptyState, ModelCard, ProgressLine, Spinner, StarListWidget,
+    TwoLineDelegate,
 )
 
 PAGES = [("chat", "💬", "问答"), ("fav", "⭐", "收藏"),
@@ -320,13 +321,16 @@ class MainWindow(FramelessWindow):
         head.addWidget(new_btn)
         lv.addLayout(head)
 
-        self.sess_list = QListWidget(left, objectName="SessList")
-        # 会话列表不画行内图标块（W1-C2 / TH-15 例外）：窄栏内减层优先
-        self.sess_list.setItemDelegate(TwoLineDelegate(self.sess_list, show_icon=False))
+        self.sess_list = StarListWidget(left, objectName="SessList")
+        # 会话列表不画行内图标块（W1-C2 / TH-15 例外）：窄栏内减层优先；
+        # 行尾星标用于整段会话收藏 / 取消收藏（W1-C12）
+        self.sess_list.setItemDelegate(
+            TwoLineDelegate(self.sess_list, show_icon=False, show_star=True))
         self.sess_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.sess_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sess_list.customContextMenuRequested.connect(self._sess_menu)
         self.sess_list.currentItemChanged.connect(self._on_sess_selected)
+        self.sess_list.star_clicked.connect(self._on_star_clicked)
         lv.addWidget(self.sess_list, 1)
 
         self.sess_empty = EmptyState("🗂", "还没有问答记录",
@@ -378,6 +382,8 @@ class MainWindow(FramelessWindow):
         self.sess_list.blockSignals(True)
         self.sess_list.clear()
         t = theme.tokens()
+        fav_sids = {f.get("session_id") for f in store.get_favorites()
+                    if f.get("scope") == "session"}
         shown = 0
         for s in self._sessions:
             hit, snip = search.session_hit(s, q) if q else (True, "")
@@ -392,6 +398,7 @@ class MainWindow(FramelessWindow):
             it = QListWidgetItem(title)
             it.setData(Qt.UserRole, s["id"])
             it.setData(Qt.UserRole + 1, sub)
+            it.setData(Qt.UserRole + 4, s["id"] in fav_sids)
             self.sess_list.addItem(it)
             shown += 1
         self.sess_list.blockSignals(False)
@@ -461,11 +468,56 @@ class MainWindow(FramelessWindow):
         if it is None:
             return
         sid = it.data(Qt.UserRole)
+        faved = store.get_session_favorite(sid) is not None
         m = QMenu(self)
         m.addAction("查看这次问答").triggered.connect(lambda: self.select_session(sid) or self.chat.load(sid))
+        m.addAction("取消收藏" if faved else "★ 收藏这个会话").triggered.connect(
+            lambda: self.toggle_session_favorite(sid))
         m.addSeparator()
         m.addAction("删除这次问答").triggered.connect(lambda: self._delete_session(sid))
         m.exec_(self.sess_list.mapToGlobal(pos))
+
+    # ---------- 整段会话收藏 / 取消收藏（W1-C12） ----------
+    def _on_star_clicked(self, it):
+        if it is not None:
+            self.toggle_session_favorite(it.data(Qt.UserRole))
+
+    @staticmethod
+    def _session_text(s, limit=20000):
+        """把整段会话拼成可收藏、可检索的文本（问题 + 答案逐轮拼接）。"""
+        bits = [(s.get("title") or "未命名对话").strip()]
+        for r in s.get("rounds") or []:
+            q = (r.get("question") or "").strip()
+            a = (r.get("answer_md") or "").strip()
+            if q:
+                bits.append(f"Q：{q}")
+            if a:
+                bits.append(a)
+        return "\n\n".join(b for b in bits if b)[:limit]
+
+    def toggle_session_favorite(self, sid):
+        """会话列表的星标动作：已收藏则取消，未收藏则整段存进默认收藏夹。"""
+        s = store.get_session(sid) or next(
+            (x for x in self._sessions if x.get("id") == sid), None)
+        if s is None:
+            self.toast("该会话已被删除", "warn")
+            return
+        if store.get_session_favorite(sid):
+            n = store.remove_session_favorite(sid)
+            self.load_favorites()
+            self.load_sessions()
+            self.toast("已取消收藏" if n <= 1 else f"已取消收藏（清理 {n} 条）", "ok")
+            return
+        store.add_favorite({
+            "scope": "session",
+            "note": self._session_text(s),
+            "session_id": sid,
+            "folder_id": "default",
+            "title": s.get("title") or "",
+        })
+        self.load_favorites()
+        self.load_sessions()
+        self.toast("★ 已收藏到「默认收藏夹」", "ok")
 
     def _delete_session(self, sid):
         dlg = ConfirmDialog("删除问答", "删除后不可恢复，确定删除这条问答记录吗？", "删除", self)
@@ -512,7 +564,7 @@ class MainWindow(FramelessWindow):
         v.addWidget(self.fav_list, 1)
 
         self.fav_empty = EmptyState("⭐", "暂无收藏",
-                                    "在问答或快速面板中点击「★ 收藏」即可保存", page)
+                                    "点问答列表行尾的 ★ 或会话面板「★ 收藏」即可保存", page)
         v.addWidget(self.fav_empty)
         return page
 
@@ -566,7 +618,7 @@ class MainWindow(FramelessWindow):
         self.fav_empty.set_text(
             "🔍" if q else "⭐",
             f"没有匹配「{q}」的收藏" if q else "暂无收藏",
-            "换个关键词" if q else "在问答或快速面板中点击「★ 收藏」即可保存")
+            "换个关键词" if q else "点问答列表行尾的 ★ 或会话面板「★ 收藏」即可保存")
         self.fav_list.setVisible(shown > 0)
 
     def _refresh_folder_labels(self, q, sess_titles, folder_names):

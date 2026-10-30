@@ -163,6 +163,26 @@ def delete_favorite(fid):
     _write("favorites", [x for x in get_favorites() if x["id"] != fid])
 
 
+# 收藏有两种粒度（W1-C12）：
+#   scope="session" —— 会话列表里整段收藏（note 存整段会话文本）
+#   scope 缺省      —— 会话面板「★ 收藏」存下的单轮答案
+# 两者都出现在收藏页，但会话列表的星标只看「会话级」，取消收藏也只删会话级，
+# 不会误删用户单独收藏的某一轮答案。
+def get_session_favorite(sid):
+    return next((f for f in get_favorites()
+                 if f.get("scope") == "session" and f.get("session_id") == sid), None)
+
+
+def remove_session_favorite(sid):
+    """删除该会话的整段收藏，返回删除条数（单轮收藏不动）。"""
+    lst = get_favorites()
+    keep = [f for f in lst
+            if not (f.get("scope") == "session" and f.get("session_id") == sid)]
+    if len(keep) != len(lst):
+        _write("favorites", keep)
+    return len(lst) - len(keep)
+
+
 # ---------------- 提示词模板 ----------------
 def get_templates():
     t = _read("templates", None)
