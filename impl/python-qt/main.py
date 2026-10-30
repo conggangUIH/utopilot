@@ -11,10 +11,9 @@ if BASE not in sys.path:
     sys.path.insert(0, BASE)
 
 from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QColor, QBrush, QIcon, QLinearGradient, QPainter, QPixmap
 from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from app import config, llm, probe, router, store, theme
+from app import brand, config, llm, probe, router, store, theme
 from app.capture import capture_selection
 from app.hotkeys import HotkeyManager
 from app.templates import DEFAULT_PROVIDER
@@ -102,24 +101,8 @@ class Controller:
 
     # ================= 托盘 =================
     def _make_icon(self):
-        pm = QPixmap(64, 64)
-        pm.fill(Qt.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing)
-        g = QLinearGradient(0, 0, 64, 64)
-        g.setColorAt(0, QColor(config.PRIMARY))
-        g.setColorAt(1, QColor(config.ACCENT))
-        p.setBrush(QBrush(g))
-        p.setPen(Qt.NoPen)
-        p.drawEllipse(2, 2, 60, 60)
-        p.setPen(QColor("#FFFFFF"))
-        f = p.font()
-        f.setBold(True)
-        f.setPointSize(26)
-        p.setFont(f)
-        p.drawText(pm.rect(), Qt.AlignCenter, "U")
-        p.end()
-        return QIcon(pm)
+        """托盘图标（PRD W5-R1 / TH-16）：由 app/assets/logo.svg 渲染多尺寸，不再画字符「U」。"""
+        return brand.icon()
 
     def _setup_tray(self):
         self.tray = QSystemTrayIcon(self._make_icon(), self.app)
@@ -325,6 +308,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(config.APP_NAME)
     app.setApplicationDisplayName(config.APP_TITLE)
+    app.setWindowIcon(brand.icon())        # 任务栏 / Alt+Tab 图标（PRD W5-R1）
     app.setQuitOnLastWindowClosed(False)
     sys.excepthook = _log_exception
     _audit_errors()

@@ -61,10 +61,7 @@ QToolTip { background: $card; color: $text; border: 1px solid $border; padding: 
 #StatusBar[kind="ok"] { color: $ok; }
 #StatusBar[kind="warn"] { color: $warn; }
 #StatusBar[kind="error"] { color: $danger; }
-#TitleBadge {
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 $primary,stop:1 $accent);
-    color: #ffffff; font-weight: 700; border-radius: 6px; font-size: 13px;
-}
+#LogoBadge { background: transparent; }   /* 徽标为 SVG 渲染的位图，不再用 QSS 画渐变方块 */
 #TitleText { font-size: 13px; font-weight: 600; }
 #TitleSub { color: $sub; font-size: 12px; }
 QPushButton#WinBtn, QPushButton#WinBtnClose {

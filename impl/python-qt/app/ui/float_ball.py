@@ -2,11 +2,11 @@
 
 单击 = 快速条（220ms 内等双击）；双击 = 主窗口；拖动 = 移动并吸附边缘；右键 = 菜单。
 """
-from PyQt5.QtCore import QPoint, QRectF, Qt, QTimer
-from PyQt5.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen
+from PyQt5.QtCore import QPoint, Qt, QTimer
+from PyQt5.QtGui import QPainter
 from PyQt5.QtWidgets import QApplication, QMenu, QWidget
 
-from .. import config, store
+from .. import brand, config, store
 
 SIZE = 60
 
@@ -59,24 +59,11 @@ class FloatBall(QWidget):
 
     # ---------- 绘制 ----------
     def paintEvent(self, _):
+        # 整枚 Logo 气泡剪影（PRD v3.19 W4-R1）：与托盘/徽标同一 SVG 真源，
+        # 不再手绘渐变圆 + 裁切 U —— 悬浮球就是品牌本体。
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(2, 2, SIZE - 4, SIZE - 4)
-        g = QLinearGradient(0, 0, SIZE, SIZE)
-        g.setColorAt(0, QColor(config.PRIMARY))
-        g.setColorAt(1, QColor(config.ACCENT))
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(g))
-        p.drawEllipse(r)
-        p.setPen(QPen(QColor(255, 255, 255, 40), 1))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(r)
-        p.setPen(QColor("#FFFFFF"))
-        f = p.font()
-        f.setBold(True)
-        f.setPointSize(20)
-        p.setFont(f)
-        p.drawText(self.rect(), Qt.AlignCenter, "U")
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawPixmap(self.rect(), brand.ball_pixmap(SIZE))
         p.end()
 
     # ---------- 鼠标 ----------

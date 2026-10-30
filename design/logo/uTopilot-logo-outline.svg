@@ -4,10 +4,15 @@
 
   <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
     <rect x="32" y="32" width="448" height="448" rx="112" stroke-width="18"/>
-    <path d="M150 458 L112 498 L202 464" stroke-width="18"/>
     <path d="M174 150 V 278 A 82 82 0 0 0 338 278 V 150"
           stroke-width="54"/>
   </g>
+
+  <!-- 尾巴：顶边藏在边框描边带（y 471~489）内，只露出线下的小楔子；
+       顶点一旦高出边框就会读成箭头 -->
+  <path d="M148 478 Q120 488 104 505 Q146 494 202 481 Z"
+        fill="#FFFFFF" stroke="#FFFFFF" stroke-width="7"
+        stroke-linejoin="round"/>
 
   <circle cx="256" cy="252" r="30" fill="#FF3B30"/>
 </svg>

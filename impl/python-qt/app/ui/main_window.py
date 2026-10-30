@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .. import config, errors, probe, router, search, store, theme
+from .. import brand, config, errors, probe, router, search, store, theme
 from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, InputDialog, ProviderDialog, TemplateDialog
@@ -88,9 +88,7 @@ class MainWindow(FramelessWindow):
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        badge = QLabel("U", nav, objectName="TitleBadge")
-        badge.setFixedSize(24, 24)
-        badge.setAlignment(Qt.AlignCenter)
+        badge = brand.badge(24, nav)
         head.addWidget(badge)
         name = QLabel("uTopilot", nav, objectName="LogoName")
         head.addWidget(name)

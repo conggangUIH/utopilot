@@ -1,0 +1,23 @@
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <title>uTopilot Logo · 会话气泡 + 字母 U + 红色亮点</title>
+  <desc>U 取自 UIH 首字母，双臂外张成怀抱；会话气泡为对话容器；红色亮点是被托住的 AI 之芯，也是人的心跳。</desc>
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="32" y1="32" x2="480" y2="480">
+      <stop offset="0" stop-color="#4F6BFF"/>
+      <stop offset="1" stop-color="#7C5CFF"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 会话气泡：圆角方底 + 左下角尾巴 -->
+  <path d="M150 458 L112 498 L202 464 Z" fill="url(#g)" stroke="url(#g)"
+        stroke-width="18" stroke-linejoin="round"/>
+  <rect x="32" y="32" width="448" height="448" rx="112" fill="url(#g)"/>
+
+  <!-- 字母 U：垂直双臂 + 正半圆底，接缝处切线连续，避免 shape 变形 -->
+  <path d="M174 150 V 278 A 82 82 0 0 0 338 278 V 150"
+        fill="none" stroke="#FFFFFF" stroke-width="54"
+        stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 红色亮点：AI 之芯 / 人的心跳 -->
+  <circle cx="256" cy="252" r="30" fill="#FF3B30"/>
+</svg>

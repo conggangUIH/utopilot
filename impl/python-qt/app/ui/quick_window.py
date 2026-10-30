@@ -10,7 +10,7 @@ from PyQt5.QtWidgets import (
     QPushButton, QVBoxLayout, QWidget,
 )
 
-from .. import config, store, theme
+from .. import brand, config, store, theme
 from .widgets import ComboBox
 
 H = 72
@@ -47,9 +47,7 @@ class QuickWindow(QWidget):
         h.setContentsMargins(14, 0, 12, 0)
         h.setSpacing(10)
 
-        badge = QLabel("U", self.bar, objectName="QuickBadge")
-        badge.setFixedSize(30, 30)
-        badge.setAlignment(Qt.AlignCenter)
+        badge = brand.badge(30, self.bar)
         h.addWidget(badge)
 
         self.tpl = ComboBox(self.bar)
@@ -96,9 +94,7 @@ class QuickWindow(QWidget):
         t = theme.tokens()
         self.setStyleSheet(
             f"#QuickBar{{background:{t['card']};border:1px solid {t['border']};border-radius:{RADIUS}px;}}"
-            f"#QuickBadge{{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
-            f"stop:0 {t['primary']},stop:1 {t['accent']});color:#ffffff;font-weight:700;"
-            f"border-radius:8px;font-size:14px;}}"
+            f"#QuickBadge{{background:transparent;}}"
             f"#QuickInput{{background:transparent;border:none;font-size:15px;color:{t['text']};}}"
             f"QPushButton#QuickSend{{background:{t['primary']};color:#ffffff;border:none;"
             f"border-radius:10px;font-size:15px;}}"

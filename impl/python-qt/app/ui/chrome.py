@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .. import store, theme
+from .. import brand, store, theme
 
 MARGIN = 6
 RADIUS = 12
@@ -36,9 +36,7 @@ class TitleBar(QWidget):
         h.setSpacing(8)
         h.setSpacing(8)
 
-        badge = QLabel("U", objectName="TitleBadge")
-        badge.setFixedSize(22, 22)
-        badge.setAlignment(Qt.AlignCenter)
+        badge = brand.badge(22, self)
         h.addWidget(badge)
 
         self.t_title = QLabel(title, objectName="TitleText")

@@ -13,7 +13,7 @@
   /* 左侧导航 */
   .sidebar{width:220px;background:var(--card);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:20px 12px}
   .logo{display:flex;align-items:center;gap:10px;padding:4px 10px 20px}
-  .logo-badge{width:36px;height:36px;border-radius:10px;background:linear-gradient(135deg,var(--primary),var(--accent));display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:20px}
+  .logo-badge{width:36px;height:36px;display:block;flex:none}
   .logo span{font-size:17px;font-weight:600}
   .nav-item{display:flex;align-items:center;gap:10px;padding:11px 14px;border-radius:10px;color:var(--sub);cursor:pointer;font-size:14px;margin-bottom:4px}
   .nav-item.active{background:linear-gradient(90deg,#EEF1FF,#F3EEFF);color:var(--primary);font-weight:600}
@@ -53,7 +53,20 @@
 </head>
 <body>
   <aside class="sidebar">
-    <div class="logo"><div class="logo-badge">U</div><span>uTopilot</span></div>
+    <div class="logo">
+      <svg class="logo-badge" viewBox="0 0 512 512" aria-label="uTopilot">
+        <defs>
+          <linearGradient id="logoG" gradientUnits="userSpaceOnUse" x1="32" y1="32" x2="480" y2="480">
+            <stop offset="0" stop-color="#4F6BFF"/><stop offset="1" stop-color="#7C5CFF"/>
+          </linearGradient>
+        </defs>
+        <path d="M150 458 L112 498 L202 464 Z" fill="url(#logoG)" stroke="url(#logoG)" stroke-width="18" stroke-linejoin="round"/>
+        <rect x="32" y="32" width="448" height="448" rx="112" fill="url(#logoG)"/>
+        <path d="M174 150 V 278 A 82 82 0 0 0 338 278 V 150" fill="none" stroke="#FFFFFF" stroke-width="54" stroke-linecap="round"/>
+        <circle cx="256" cy="252" r="30" fill="#FF3B30"/>
+      </svg>
+      <span>uTopilot</span>
+    </div>
     <div class="nav-item active">💬 问答</div>
     <div class="nav-item">⭐ 收藏</div>
     <div class="nav-item">🤖 模型管理</div>
