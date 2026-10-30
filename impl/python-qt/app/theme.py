@@ -337,6 +337,21 @@ QSplitter::handle:horizontal { width: 3px; }
 QSplitter::handle:vertical { height: 3px; }
 QSplitter::handle:hover { background: $primary; }
 
+/* ---------- 问答页：首页态 / 会话态（W1-C0 / v3.20） ---------- */
+/* 会话列表面板：不再用卡片边框包裹，仅以一条分隔线与详情区相隔（W1-C1） */
+#SessPanel { background: $card; border-right: 1px solid $border; }
+/* 会话列表本体去边框：框层数只保留「整行选中态」一层（W1-C2） */
+QListWidget#SessList {
+    background: transparent; border: none; border-radius: 0px; padding: 2px;
+}
+#HomeTitle { font-size: 22px; font-weight: 600; color: $text; }
+QLineEdit#HomeInput {
+    background: $card; border: 1px solid $border; border-radius: 12px;
+    padding: 10px 16px; font-size: 14px; color: $text;
+}
+QLineEdit#HomeInput:focus { border: 1px solid $primary; background: $inputbg; }
+#HomeHint { color: $sub; font-size: 12px; }
+
 /* ---------- 模板卡片（PRD W1-T3：图标 + 标题 + 描述） ---------- */
 #TplCard { background: $card; border: 1px solid $border; border-radius: 12px; }
 #TplCard:hover { border-color: $primary; background: $hover; }

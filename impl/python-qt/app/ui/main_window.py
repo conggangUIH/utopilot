@@ -46,6 +46,7 @@ class MainWindow(FramelessWindow):
         self._folders = []
         self._cur_sid = ""
         self._syncing = False          # 防止「选中 → load → 列表重建 → 再选中」回环
+        self._expect_conv = False      # 首页态提交瞬间屏蔽 sid="" 弹回（W1-C0）
         self.probe_worker = None
 
         root = QHBoxLayout(self.content)
@@ -170,12 +171,17 @@ class MainWindow(FramelessWindow):
         if not is_set:
             self.search.setVisible(True)
         if page == "chat" and session_id:
-            self._cur_sid = session_id
-            self.chat.select_session(session_id)
+            self.select_session(session_id)
         if page == "models" and provider_id:
             self.select_provider(provider_id)
         if page in ("chat", "fav", "models", "tpl"):
             self._apply_search(self.search.text())
+        if page == "chat":
+            # 双态归位（W1-C0）：有会话或正在检索进会话态，否则回首页态
+            if self._cur_sid or self.search.text().strip():
+                self._show_chat_conv()
+            else:
+                self._show_chat_home()
 
     def select_provider(self, provider_id):
         """选中指定 Provider（W6-R17 定位）；找不到则退回第一行。"""
@@ -191,6 +197,10 @@ class MainWindow(FramelessWindow):
 
     def _on_search(self, text):
         self._query = text
+        # 首页态下开始检索：自动切到会话态让命中列表可见（W1-C10）
+        if (self._page == "chat" and text
+                and self.chat_stack.currentWidget() is self.home_page):
+            self._show_chat_conv()
         self._apply_search(text)
 
     def _apply_search(self, q):
@@ -225,7 +235,7 @@ class MainWindow(FramelessWindow):
                 self.search.clearFocus()
             return
         if e.key() == Qt.Key_N and e.modifiers() & Qt.ControlModifier:
-            self.chat.new_session()
+            self._new_session()
             return
         if e.key() == Qt.Key_K and e.modifiers() & Qt.ControlModifier:
             self.search.setFocus()
@@ -238,14 +248,65 @@ class MainWindow(FramelessWindow):
 
     # ================= 问答页 =================
     def _build_chat_page(self):
+        """问答页双态（W1-C0）：首页态（居中输入）→ 会话态（列表 + 详情）。"""
         page = QWidget(self.content)
-        h = QHBoxLayout(page)
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        self.chat_stack = QStackedWidget(page)
+        v.addWidget(self.chat_stack)
+        self.home_page = self._build_chat_home()
+        self.conv_page = self._build_chat_conv()
+        self.chat_stack.addWidget(self.home_page)
+        self.chat_stack.addWidget(self.conv_page)
+        return page
+
+    def _build_chat_home(self):
+        """首页态：不显示会话列表，只留居中的大输入控件（W1-C0）。"""
+        home = QWidget(self.content)
+        v = QVBoxLayout(home)
+        v.setContentsMargins(24, 0, 24, 48)
+        v.setSpacing(14)
+        v.addStretch(5)
+
+        title = QLabel("有什么可以帮你？", home, objectName="HomeTitle")
+        title.setAlignment(Qt.AlignCenter)
+        v.addWidget(title)
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addStretch(1)
+        self.home_input = QLineEdit(home, objectName="HomeInput")
+        self.home_input.setPlaceholderText("输入问题，Enter 发送…")
+        self.home_input.setFixedHeight(46)
+        self.home_input.setMinimumWidth(420)
+        self.home_input.returnPressed.connect(self._ask_from_home)
+        row.addWidget(self.home_input, 3)
+        self.home_send = QPushButton("提问", home, objectName="Primary")
+        self.home_send.setFixedHeight(46)
+        self.home_send.setFixedWidth(96)
+        self.home_send.clicked.connect(self._ask_from_home)
+        row.addWidget(self.home_send)
+        row.addStretch(1)
+        v.addLayout(row)
+
+        hint = QLabel("Enter 发送 · Alt+Space 快速提问 · 划词 Alt+Q",
+                      home, objectName="HomeHint")
+        hint.setAlignment(Qt.AlignCenter)
+        v.addWidget(hint)
+        v.addStretch(6)
+        return home
+
+    def _build_chat_conv(self):
+        """会话态：左会话列表（仅分隔线，无卡片嵌套）+ 右详情与追问输入条。"""
+        conv = QWidget(self.content)
+        h = QHBoxLayout(conv)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
 
-        left = QWidget(page)
+        left = QWidget(conv)
         left.setFixedWidth(300)
-        left.setObjectName("Card")
+        left.setObjectName("SessPanel")
         lv = QVBoxLayout(left)
         lv.setContentsMargins(10, 10, 10, 10)
         lv.setSpacing(8)
@@ -259,8 +320,9 @@ class MainWindow(FramelessWindow):
         head.addWidget(new_btn)
         lv.addLayout(head)
 
-        self.sess_list = QListWidget(left)
-        self.sess_list.setItemDelegate(TwoLineDelegate(self.sess_list))
+        self.sess_list = QListWidget(left, objectName="SessList")
+        # 会话列表不画行内图标块（W1-C2 / TH-15 例外）：窄栏内减层优先
+        self.sess_list.setItemDelegate(TwoLineDelegate(self.sess_list, show_icon=False))
         self.sess_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.sess_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.sess_list.customContextMenuRequested.connect(self._sess_menu)
@@ -268,7 +330,7 @@ class MainWindow(FramelessWindow):
         lv.addWidget(self.sess_list, 1)
 
         self.sess_empty = EmptyState("🗂", "还没有问答记录",
-                                     "在右侧输入问题，或用 Alt+Space 快速提问", left)
+                                     "在下方输入问题，或用 Alt+Space 快速提问", left)
         lv.addWidget(self.sess_empty)
         h.addWidget(left)
 
@@ -280,7 +342,33 @@ class MainWindow(FramelessWindow):
         h.addWidget(self.chat, 1)
 
         self._render_sessions()
-        return page
+        return conv
+
+    # ---------- 首页态 / 会话态切换（W1-C0） ----------
+    def _show_chat_home(self):
+        self.chat_stack.setCurrentWidget(self.home_page)
+        QTimer.singleShot(0, self.home_input.setFocus)
+
+    def _show_chat_conv(self):
+        self.chat_stack.setCurrentWidget(self.conv_page)
+
+    def _ask_from_home(self):
+        """首页态提交：切到会话态，按新会话提问；被拦截（无模型/无密钥）则留在首页。"""
+        q = self.home_input.text().strip()
+        if not q:
+            self.home_input.setFocus()
+            return
+        # new_session 会先 detach（发 sid=""），别因此被弹回首页态
+        self._expect_conv = True
+        try:
+            ok = self.chat.ask(q, new_session=True)
+        finally:
+            self._expect_conv = False
+        if ok:
+            self._show_chat_conv()
+            self.home_input.clear()
+        else:
+            self._show_chat_home()      # 输入保留，便于按建议处理后重发
 
     def load_sessions(self):
         self._sessions = store.get_sessions()
@@ -313,7 +401,7 @@ class MainWindow(FramelessWindow):
         self.sess_empty.set_text(
             "🔍" if q else "🗂",
             f"没有匹配「{q}」的问答" if q else "还没有问答记录",
-            "换个关键词，或点右侧「清空搜索」" if q else "在右侧输入问题，或用 Alt+Space 快速提问",
+            "换个关键词，或点右侧「清空搜索」" if q else "在下方输入问题，或用 Alt+Space 快速提问",
         )
         self.sess_list.setVisible(shown > 0)
         if q and shown == 0:
@@ -343,11 +431,20 @@ class MainWindow(FramelessWindow):
             self.chat.load(sid)
         finally:
             self._syncing = False
+        if sid:
+            self._show_chat_conv()      # load 的 session_changed 被 _syncing 屏蔽，这里显式切态
 
     def _on_chat_session_changed(self, sid):
         if self._syncing:
             return                     # 由 load 引发，无需回灌列表
+        if not sid and self._expect_conv:
+            return                     # 首页态提交瞬间：detach 发出的空 sid 不弹回首页
         self._cur_sid = sid
+        # 双态跟随会话（W1-C0）：有会话在会话态，无会话回首页态
+        if sid:
+            self._show_chat_conv()
+        else:
+            self._show_chat_home()
         self.load_sessions()
         if sid:
             self.select_session(sid, silent=True)
@@ -356,6 +453,7 @@ class MainWindow(FramelessWindow):
         self._cur_sid = ""
         self.sess_list.clearSelection()
         self.chat.new_session()
+        self._show_chat_home()
         self.toast("已开始新的问答", "info")
 
     def _sess_menu(self, pos):
