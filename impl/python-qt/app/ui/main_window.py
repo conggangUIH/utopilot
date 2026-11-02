@@ -179,6 +179,10 @@ class MainWindow(FramelessWindow):
             _log=lambda t: _log_app_lines([t]),
         )
 
+    def _copy_data_dir(self):
+        QApplication.clipboard().setText(str(config.DATA_DIR))
+        self.toast("已复制数据目录")
+
     def _open_app_hub_from_app(self, app_id, part=0):
         """应用内 `⚙` 走这里：来源记成当前页，返回按钮就回到那个应用（AL-7）。"""
         origin = self._page if self._page != "apps" else ""
@@ -262,7 +266,10 @@ class MainWindow(FramelessWindow):
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedHeight(38)
-            b.setToolTip(getattr(getattr(entry, "manifest", None), "description", "") or "")
+            # 侧栏宽度写死 220px，应用名一长就会被硬切（QPushButton 不省略）；
+            # 全名至少要在 tooltip 里能看到，自检里另有「导航文案不得超宽」断言。
+            desc = getattr(getattr(entry, "manifest", None), "description", "") or ""
+            b.setToolTip(f"{entry.name}\n{desc}".strip() if desc else entry.name)
             self.nav_group.addButton(b)
             self.nav_btns[entry.id] = b
             v.addWidget(b)
@@ -1740,14 +1747,20 @@ class MainWindow(FramelessWindow):
         plb.setFixedWidth(self.FIELD_LABEL_W)
         plb.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         prow.addWidget(plb)
-        self.data_path = QLabel(str(config.DATA_DIR), card3, objectName="Tiny")
-        self.data_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        # 长路径不得撑宽整页（否则设置页横向溢出、右侧按钮被裁）；
-        # 只读展示：单行 + tooltip，可选中复制，不做折行（路径断行后更难读）
-        self.data_path.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        # 长路径不得撑宽整页（否则设置页横向溢出、右侧按钮被裁）；也**不能被硬切**：
+        # 窗口收窄时 QLabel 直接把后半段裁掉、末字只剩半个，且看不出还有内容。
+        # 用 ElideLabel 在中间省略（保留盘符与末级目录），全文进 tooltip；
+        # 因此不再依赖「选中复制」——选中的是省略后的文本，会静默复制成半条路径
+        # （v3.32），改成显式的「复制路径」按钮。
+        self.data_path = ElideLabel(str(config.DATA_DIR), card3,
+                                    objectName="Tiny", mode=Qt.ElideMiddle)
         self.data_path.setMinimumWidth(80)
         self.data_path.setToolTip(str(config.DATA_DIR))
         prow.addWidget(self.data_path, 1)
+        copyb = QPushButton("复制路径", card3, objectName="GhostMini")
+        copyb.setFixedHeight(self.FIELD_H)
+        copyb.clicked.connect(self._copy_data_dir)
+        prow.addWidget(copyb)
         openb = QPushButton("打开目录", card3, objectName="Ghost")
         openb.setFixedHeight(self.FIELD_H)
         openb.clicked.connect(self.c.open_data_dir)

@@ -1,10 +1,10 @@
 """通用 UI 组件：进度圈 / 阶段条 / 进度条 / 空态 / 结果卡片 / 会话记录视图。"""
 from PyQt5.QtCore import QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PyQt5.QtWidgets import (
     QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-    QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
-    QTextBrowser, QVBoxLayout, QWidget,
+    QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyleOptionComboBox,
+    QStylePainter, QStyledItemDelegate, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .. import mdrender, theme
@@ -28,13 +28,40 @@ class RowHeightDelegate(QStyledItemDelegate):
 
 
 class ComboBox(QComboBox):
-    """统一下拉框：弹出项行高舒适，避免密集小字（TH-13）。"""
+    """统一下拉框：弹出项行高舒适，避免密集小字（TH-13）。
+
+    另外负责**当前项的省略**：Qt 非可编辑 QComboBox 用 drawItemText 画当前文本，
+    不带 elide，名称一长就在文本框右缘被硬切——半个字留在那儿，也看不出后面还有
+    内容（v3.32 实测 150px 宽的下拉里「长提示词名称…」被切成半截）。这里让样式
+    只画背景/边框/箭头，文字自己按可用宽度画，超长以「…」收尾。
+    下拉弹出列表不受影响（仍是完整名称）。
+    """
 
     ROW_H = 34
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setItemDelegate(RowHeightDelegate(self, self.ROW_H))
+
+    def paintEvent(self, _e):
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        text = opt.currentText
+        has_icon = not opt.currentIcon.isNull()
+        p = QStylePainter(self)
+        if not has_icon:
+            opt.currentText = ""        # 文字自己画，避免样式把它硬切
+        p.drawComplexControl(QStyle.CC_ComboBox, opt)
+        # 带图标的下拉本工程还没有：那种情况交回样式画（省略也没意义，
+        # 自己画反而要重复算图标位置）
+        if has_icon or not text or self.isEditable():
+            return
+        rect = self.style().subControlRect(QStyle.CC_ComboBox, opt,
+                                           QStyle.SC_ComboBoxEditField, self)
+        rect.adjust(0, 0, -2, 0)        # 右边留 2px，省略号不贴边
+        elided = self.fontMetrics().elidedText(text, Qt.ElideRight, max(0, rect.width()))
+        p.drawItemText(rect, Qt.AlignLeft | Qt.AlignVCenter, opt.palette,
+                       self.isEnabled(), elided, QPalette.ButtonText)
 
 
 class Spinner(QWidget):
@@ -239,11 +266,17 @@ class ProgressLine(QWidget):
 
 
 class ElideLabel(QLabel):
-    """单行标题标签：宽度不足时以「…」收尾，且不撑宽父布局（TH-1）。"""
+    """单行标签：宽度不足时以「…」收尾，且不撑宽父布局（TH-1）。
 
-    def __init__(self, text="", parent=None, **kw):
+    `mode` 选省略位置：标题用 `ElideRight`（保留开头），路径用 `ElideMiddle`
+    （保留盘符与末级目录，中间省略）——路径从右往左硬切会把最有信息量的末段
+    目录名切掉，只剩一长串没用的前缀。
+    """
+
+    def __init__(self, text="", parent=None, mode=Qt.ElideRight, **kw):
         super().__init__(text, parent, **kw)
         self._full = text or ""
+        self._mode = mode
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
     def setText(self, text):
@@ -262,7 +295,7 @@ class ElideLabel(QLabel):
         w = self.width() - 2
         if w <= 0 or not self._full:
             return
-        out = self.fontMetrics().elidedText(self._full, Qt.ElideRight, w)
+        out = self.fontMetrics().elidedText(self._full, self._mode, w)
         if out != super().text():
             super().setText(out)
 

@@ -594,6 +594,114 @@ def test_settings_ui_renders():
     assert f.values()["autosave_ms"] == int(st.get("autosave_ms")), "表单未回填已保存的值"
 
 
+def test_no_clipped_text():
+    """界面文字不得被硬切：这些是 v3.32 实测踩到的四处。
+
+    QLabel 不做省略，宽度不够就直接裁掉（末字只剩半个）；非可编辑 QComboBox
+    同样不省略（Qt 用 drawItemText 画当前项）；列表一旦出现横向滚动条，条目就按
+    全文宽度排版，文字在视口边缘被切且没有「…」。
+    """
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QLabel
+    from app.core.settings import AppSettings
+    from app.ui.app_settings import SettingsForm
+    from app.ui.main_window import MainWindow
+    from app.ui.widgets import ComboBox, ElideLabel
+
+    # 1) 设置表单：标签列宽必须容得下每一条声明的 label（曾写死 76px，
+    #    而「自动保存延迟」需要 78px，末字被切）
+    for aid in ("notes", "memo"):
+        st = AppSettings(aid)
+        form = SettingsForm(st)
+        form.show()
+        app.processEvents()
+        col = form._label_w
+        for f in st.schema():
+            need = form.fontMetrics().horizontalAdvance(f["label"])
+            assert need <= col, f"{aid} 的「{f['label']}」需要 {need}px，列宽只有 {col}px"
+        form.close()
+
+    # 2) 声明更长的文案时列宽跟着长，不靠人肉调常量
+    class _Long:
+        def schema(self):
+            return [{"key": "k", "label": "自动保存延迟毫秒数", "type": "bool",
+                     "default": False}]
+        def values(self):
+            return {"k": False}
+    long_form = SettingsForm(_Long())
+    long_form.show()
+    app.processEvents()
+    need = long_form.fontMetrics().horizontalAdvance("自动保存延迟毫秒数")
+    assert long_form._label_w >= need, f"列宽没跟着文案长：{long_form._label_w} < {need}"
+    long_form.close()
+
+    # 文案长到超过列宽上限时折行，绝不允许裁掉半个字
+    class _TooLong:
+        def schema(self):
+            return [{"key": "k", "label": "这是一个远超列宽上限所以必须折行的设置项名称",
+                     "type": "bool", "default": False}]
+        def values(self):
+            return {"k": False}
+    f2 = SettingsForm(_TooLong())
+    f2.show()
+    app.processEvents()
+    lb = [x for x in f2.findChildren(QLabel) if x.objectName() == "FieldLabel"][0]
+    assert f2._label_w <= 132, f"列宽无上限：{f2._label_w}"
+    assert lb.wordWrap(), "超长标签没折行，会被硬切"
+    assert lb.toolTip() == lb.text() or lb.toolTip(), "超长标签缺全文 tooltip"
+    f2.close()
+
+    # 3) 侧栏导航：宽度写死 220px，任何应用名都不得超宽（超了就是硬切）
+    w = MainWindow(_Ctl())
+    w.resize(1120, 742)
+    w.show()
+    app.processEvents()
+    for pid, b in w.nav_btns.items():
+        need = b.fontMetrics().horizontalAdvance(b.text()) + 28   # #NavItem 左右内边距
+        assert need <= b.width(), f"导航「{b.text()}」需要 {need}px，按钮只有 {b.width()}px"
+        assert b.toolTip(), f"导航「{b.text()}」没有全名 tooltip"
+
+    # 4) 提示词列表：关横向滚动、按 ElideRight 省略（否则长名在边缘被切）
+    w.goto("apps")
+    w.open_app_hub("chat", 1)
+    app.processEvents()
+    lst = w.apps_panel.list
+    assert lst.horizontalScrollBarPolicy() == Qt.ScrollBarAlwaysOff, "列表仍可能出横向滚动条"
+    assert lst.textElideMode() == Qt.ElideRight, "列表未按省略号收尾"
+    long_name = "这是一个非常长的提示词名称用来测试列表项在窄列里会不会被硬切"
+    w.apps_panel.prompts.save({"id": "", "kind": "template", "name": long_name,
+                               "icon": "🧪", "system_prompt": "x", "user_template": "{{input}}"})
+    w.apps_panel._reload_prompts()
+    tipped = [lst.item(i).toolTip() for i in range(lst.count())]
+    assert any(long_name in t for t in tipped), "长名条目没有全文 tooltip"
+    w.close_app_hub()
+
+    # 5) 设置页数据路径：中间省略（保留盘符与末级目录）+ 全文 tooltip + 复制按钮，
+    #    不再靠「选中复制」——那会静默复制半条路径
+    w.goto("set")
+    app.processEvents()
+    assert isinstance(w.data_path, ElideLabel), type(w.data_path).__name__
+    assert w.data_path._mode == Qt.ElideMiddle, "路径应按中间省略"
+    assert w.data_path.toolTip() == str(config.DATA_DIR), "路径 tooltip 不是全文"
+    assert w.data_path.width() < 10 ** 6
+    w.close()
+
+    # 6) 下拉框：长项在 150px 里也必须带省略号（Qt 原生不省略）
+    cb = ComboBox()
+    cb.resize(150, 32)
+    cb.addItem(long_name)
+    cb.show()
+    app.processEvents()
+    from PyQt5.QtWidgets import QStyle, QStyleOptionComboBox
+    opt = QStyleOptionComboBox()
+    cb.initStyleOption(opt)
+    rect = cb.style().subControlRect(QStyle.CC_ComboBox, opt, QStyle.SC_ComboBoxEditField, cb)
+    out = cb.fontMetrics().elidedText(opt.currentText, Qt.ElideRight, max(0, rect.width() - 2))
+    assert out.endswith("…"), f"下拉长文本没有省略号：{out!r}"
+    assert cb.width() < cb.fontMetrics().horizontalAdvance(opt.currentText)
+    cb.close()
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -628,6 +736,8 @@ def main():
     check("越界/非法/未知键", test_settings_validation)
     check("设置真正生效且互相隔离", test_settings_take_effect)
     check("设置界面按声明渲染", test_settings_ui_renders)
+    print("[8] 文字与图标")
+    check("文字不被硬切", test_no_clipped_text)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

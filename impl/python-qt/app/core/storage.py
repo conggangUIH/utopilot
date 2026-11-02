@@ -30,6 +30,33 @@ def app_data_dir(app_id: str) -> Path:
     return p
 
 
+def atomic_write(path, text, retries=5):
+    """临时文件 + `os.replace` 落盘；replace 被短暂占用时重试。
+
+    Windows 上目标文件可能被杀软 / 透明加密系统瞬时占用，`os.replace` 抛
+    `PermissionError: [WinError 5]`。原来直接抛出，表现为「偶发保存失败」——
+    实测自检里随机一个用例挂在 replace 上，且失败后留下半套数据。重试几次即可，
+    真失败才向上抛（不吞错误）。
+    """
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(text, "utf-8")
+    err = None
+    for i in range(max(1, retries)):
+        try:
+            os.replace(str(tmp), str(p))
+            return p
+        except PermissionError as e:          # 仅这类瞬时占用值得重试
+            err = e
+            time.sleep(0.02 * (i + 1))
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    raise err
+
+
 class JsonDoc:
     """单个 JSON 文档的读写。
 
@@ -57,8 +84,5 @@ class JsonDoc:
             return deepcopy(self.default)
 
     def save(self, data):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
-        os.replace(str(tmp), str(self.path))
+        atomic_write(self.path, json.dumps(data, ensure_ascii=False, indent=2))
         return data

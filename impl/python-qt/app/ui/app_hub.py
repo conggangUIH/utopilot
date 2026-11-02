@@ -20,7 +20,7 @@ from PyQt5.QtWidgets import (
 from .app_settings import SettingsForm
 from .dialogs import ConfirmDialog
 from .prompt_dialog import PromptForm
-from .widgets import safe_icon
+from .widgets import ElideLabel, safe_icon
 
 PARTS = ("设置", "提示词", "数据")
 
@@ -175,6 +175,13 @@ class AppHubPanel(QWidget):
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(8)
         self.list = QListWidget(left)
+        # 列表只有 ~200px 宽，长名称必须省略而不是把条目撑宽：
+        # 默认 AsNeeded 横向滚动条会让条目按全文宽度排版，于是文字在视口边缘被
+        # 硬切（半个字）、且下面多出一条谁也不会去拖的横向滚动条（v3.32 实测）。
+        # 关掉横滚 + 明确 ElideRight，宽度就恒等于视口宽，Qt 才会画「…」。
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.ElideRight)
+        self.list.setWordWrap(False)
         self.list.currentRowChanged.connect(self._on_prompt_row)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._prompt_menu)
@@ -193,7 +200,9 @@ class AppHubPanel(QWidget):
         rv = QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(8)
-        self.prompt_title = QLabel("", right, objectName="SectionTitle")
+        # 标题可能就是很长的模板名：给它省略能力，否则窄窗口下直接硬切，
+        # 而右侧正是用户判断「我在改哪一条」的唯一线索（全文进 tooltip）
+        self.prompt_title = ElideLabel("", right, objectName="SectionTitle")
         rv.addWidget(self.prompt_title)
         self.prompt_form = PromptForm(right)
         rv.addWidget(self.prompt_form, 1)
@@ -225,13 +234,13 @@ class AppHubPanel(QWidget):
             row = QListWidgetItem(f"{star}{label}"
                                   + ("  ·  自定义" if it.get("overridden") else ""))
             row.setData(Qt.UserRole, it["id"])
-            tips = []
+            # 列表会被省略，全文必须能通过悬停看到
+            tips = [str(it.get("name") or "")]
             if it.get("is_default"):
                 tips.append("新会话默认采用这条")
             if it.get("overridden"):
                 tips.append("与出厂文案不同 · 右键可恢复出厂文案")
-            if tips:
-                row.setToolTip("\n".join(tips))
+            row.setToolTip("\n".join(tips))
             self.list.addItem(row)
         self._loading = False
         if not items:
@@ -347,8 +356,9 @@ class AppHubPanel(QWidget):
         self.prompt_form.load(item)
         self._loading = False
         ic = safe_icon(item.get("icon"), "", blank=True)
-        self.prompt_title.setText(f"{ic}  {item.get('name')}" if ic
-                                  else str(item.get("name") or ""))
+        title = f"{ic}  {item.get('name')}" if ic else str(item.get("name") or "")
+        self.prompt_title.setText(title)
+        self.prompt_title.setToolTip(str(item.get("name") or ""))
         self.state.setText("自定义 · 与出厂文案不同" if item.get("overridden")
                            else "出厂文案")
         self._sync_restore()

@@ -67,11 +67,10 @@ def _read(key, fallback):
 
 
 def _write(key, data):
-    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    p = _path(key)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
-    os.replace(str(tmp), str(p))
+    # 原子写 + 短暂占用重试：Windows 上目标文件可能被杀软 / 透明加密瞬时占用，
+    # 直接在 os.replace 上抛 PermissionError 会表现为「偶发保存失败」
+    from .core.storage import atomic_write
+    atomic_write(_path(key), json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def uid() -> str:
