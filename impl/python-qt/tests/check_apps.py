@@ -392,32 +392,62 @@ def test_prompt_default_and_delete():
 
 
 def test_apps_page_and_hub():
-    """平台「应用」页 + 应用面板：一个应用一个面板，分区覆盖 设置 / 提示词 / 数据。"""
+    """平台「应用」页的内嵌面板：分区覆盖 设置 / 提示词 / 数据（AL-2 / AL-7）。"""
     from app.ui.main_window import MainWindow
-    from app.ui.app_hub import AppHubDialog
     w = MainWindow(_Ctl())
     w.goto("apps")
     assert w.page_title.text() == "应用管理", w.page_title.text()
     names = [c._name_raw for c in w.apps_view._cards]
     assert names == ["问答", "笔记", "备忘录"], names
+    assert w.apps_panel is None and w.apps_stack.currentIndex() == 0, "默认应停在卡片总览"
 
-    hub = AppHubDialog("笔记", "📝", w.prompt_hub.store("notes"),
-                       w._app_settings("notes"), w._app_data_dir("notes"), parent=w)
-    assert hub.list.count() == 3, f"笔记面板提示词应只含 3 条动作，实际 {hub.list.count()}"
-    assert len(hub.part_btns) == 3 and hub.stack.count() == 3
-    assert set(hub.settings_form._widgets) == {"autosave_ms", "export_frontmatter",
-                                               "default_preview"}, "设置分区未按声明渲染"
-    hub.set_part(1)
-    assert hub.btn_save.isVisibleTo(hub)
-    hub.close()
+    # 打开笔记面板 —— 内嵌在内容区，不是新窗口
+    w.open_app_hub("notes", 0)
+    panel = w.apps_panel
+    assert panel is not None, "面板未挂载"
+    assert w.apps_stack.currentIndex() == 1, "面板没有切到应用页的第二张视图"
+    assert panel.isVisibleTo(w) and panel.parent() is w.apps_panel_holder
+    assert not w.search.isVisibleTo(w), "面板态应隐藏顶部搜索框（AL-7）"
+    assert w.page_title.text() == "应用管理 · 笔记", w.page_title.text()
+    assert panel.btn_back.text() == "← 所有应用", panel.btn_back.text()
+    assert len(panel.part_btns) == 3 and panel.stack.count() == 3
+    assert panel.list.count() == 3, f"笔记面板提示词应只含 3 条动作，实际 {panel.list.count()}"
+    assert set(panel.settings_form._widgets) == {"autosave_ms", "export_frontmatter",
+                                                 "default_preview"}, "设置分区未按声明渲染"
+    panel.set_part(1)
+    assert panel.btn_save.isVisibleTo(panel)
+
+    # 没有第二个顶层窗口（弹窗会被 topLevelWidgets 抓到）
+    titles = [x.windowTitle() for x in QApplication.topLevelWidgets()]
+    assert not any(t.endswith("· 设置") for t in titles), titles
+
+    # 换应用只留一张面板
+    w.open_app_hub("memo", 2)
+    assert w.apps_panel is not panel, "换应用应重建面板"
+    assert w.apps_panel_holder_layout.count() == 1, w.apps_panel_holder_layout.count()
+    assert w.apps_panel.stack.currentIndex() == 2
+
+    # 返回 = 回卡片总览，搜索框回来，标题从「应用管理 · 笔记」改回去（实测踩过的坑）
+    w.close_app_hub()
+    assert w.apps_panel is None and w.apps_stack.currentIndex() == 0
+    assert w.search.isVisibleTo(w)
+    assert w.page_title.text() == "应用管理", w.page_title.text()
+
+    # 从应用内 ⚙ 进来：返回按钮指回来源，返回后回到该应用
+    w.goto("notes")
+    w._pages["notes"].open_settings()
+    assert w._page == "apps" and w.apps_panel is not None
+    assert w.apps_panel.btn_back.text() == "← 返回笔记", w.apps_panel.btn_back.text()
+    w.apps_panel.btn_back.click()
+    assert w._page == "notes", f"返回后应在笔记页，实际 {w._page}"
+    assert w.apps_panel is None
 
     # 问答没有配置项：设置分区不渲染表单，但仍能管理 7 条模板
-    chat_hub = AppHubDialog("问答", "💬", w.prompt_hub.store("chat"),
-                            w._app_settings("chat"), w._app_data_dir("chat"),
-                            parent=w, is_chat=True)
-    assert chat_hub.settings_form is None, "无声明却渲染了设置表单"
-    assert chat_hub.list.count() == 7, chat_hub.list.count()
-    chat_hub.close()
+    w.open_app_hub("chat", 1)
+    assert w.apps_panel.settings_form is None, "无声明却渲染了设置表单"
+    assert w.apps_panel.list.count() == 7, w.apps_panel.list.count()
+    assert w.apps_panel.stack.currentIndex() == 1
+    w.close_app_hub()
 
 
 # ---------------------------------------------------------------- 应用设置（§18.7）
@@ -512,7 +542,7 @@ def main():
     check("动作类保护与兜底", test_prompt_action_protected)
     check("落盘位置隔离", test_prompt_file_isolated)
     check("默认模板与删除", test_prompt_default_and_delete)
-    check("应用页与应用面板", test_apps_page_and_hub)
+    check("应用页与内嵌面板", test_apps_page_and_hub)
     print("[7] 应用设置")
     check("声明与默认值", test_settings_schema)
     check("越界/非法/未知键", test_settings_validation)

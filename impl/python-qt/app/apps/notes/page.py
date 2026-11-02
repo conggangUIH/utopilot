@@ -64,11 +64,11 @@ class NotesPage(ListDetailPage):
             self.btn_edit.setChecked(not preview)
 
     def open_settings(self):
-        """本应用的全部可调项（设置 / 提示词 / 数据）在这一个面板里。"""
-        from ...ui.app_hub import AppHubDialog
-        d = AppHubDialog("笔记", "📝", self.ctx.prompts, self.ctx.settings,
-                         self.ctx.data_dir, parent=self, on_saved=self.apply_settings)
-        d.exec_()
+        """本应用的可调项（设置 / 提示词 / 数据）——交给宿主在「应用」页内嵌呈现。
+
+        应用不自己造窗口：面板的返回按钮会回到笔记页（PRD AL-2 / AL-7）。
+        """
+        self.ctx.open_app_settings(0)
 
     # ================= 左栏 =================
     def _build_left(self):

@@ -175,8 +175,14 @@ class MainWindow(FramelessWindow):
             settings=AppSettings(app_id),
             _toast=self.toast,
             _open_page=lambda p: self.goto(p),
+            _open_app_hub=self._open_app_hub_from_app,
             _log=lambda t: _log_app_lines([t]),
         )
+
+    def _open_app_hub_from_app(self, app_id, part=0):
+        """应用内 `⚙` 走这里：来源记成当前页，返回按钮就回到那个应用（AL-7）。"""
+        origin = self._page if self._page != "apps" else ""
+        self.open_app_hub(app_id, part, origin=origin)
 
     def _ensure_page(self, page_id):
         """懒构造组件应用页面，并把占位页替换掉。"""
@@ -332,6 +338,12 @@ class MainWindow(FramelessWindow):
         self.search.setVisible(entry.searchable)
         if entry.searchable:
             self.search.setPlaceholderText(entry.placeholder)
+        if page == "apps":
+            # 应用页可能是「卡片总览」也可能是「某个应用的面板」（AL-2）：
+            # 有 pending 请求就挂面板，否则退回总览并清掉上一张面板。
+            self._sync_apps_view()
+        elif self.apps_panel is not None:
+            self._unmount_hub()          # 离开应用页 = 关掉面板，避免留着一个隐藏的面板
         if page == "chat" and session_id:
             self.select_session(session_id)
         if page == "models" and provider_id:
@@ -374,7 +386,8 @@ class MainWindow(FramelessWindow):
         elif self._page == "models":
             self._filter_models(q)
         elif self._page == "apps":
-            self._filter_apps(q)
+            if self.apps_panel is None:      # 面板态没有卡片可过滤
+                self._filter_apps(q)
         else:
             # 组件应用：宿主只转发关键词，过滤规则归应用自己（APP-R6）
             page = self._pages.get(self._page)
@@ -1403,21 +1416,41 @@ class MainWindow(FramelessWindow):
     def _build_apps_page(self):
         page = QWidget(self.content)
         v = QVBoxLayout(page)
-        v.setContentsMargins(18, 14, 18, 12)
-        v.setSpacing(10)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+
+        # 应用页 = 两张视图（AL-2）：0 卡片总览 / 1 某个应用的面板（内嵌，不弹窗）
+        self.apps_stack = QStackedWidget(page)
+
+        overview = QWidget(page)
+        ov = QVBoxLayout(overview)
+        ov.setContentsMargins(18, 14, 18, 12)
+        ov.setSpacing(10)
         row = QHBoxLayout()
-        row.addWidget(QLabel("应用", page, objectName="SectionTitle"))
-        self.apps_count = QLabel("", page, objectName="Tiny")
+        row.addWidget(QLabel("应用", overview, objectName="SectionTitle"))
+        self.apps_count = QLabel("", overview, objectName="Tiny")
         row.addWidget(self.apps_count)
         row.addStretch(1)
-        tip = QLabel("每个应用的设置与提示词都在它自己的面板里", page, objectName="Tiny")
+        tip = QLabel("双击应用卡进入它的设置 / 提示词 / 数据", overview, objectName="Tiny")
         row.addWidget(tip)
-        v.addLayout(row)
+        ov.addLayout(row)
 
-        self.apps_view = CardGrid(page)
-        self.apps_view.activated.connect(lambda aid: self._open_app_hub(aid, 0))
+        self.apps_view = CardGrid(overview)
+        self.apps_view.activated.connect(lambda aid: self.open_app_hub(aid, 0))
         self.apps_view.menu_requested.connect(self._app_menu)
-        v.addWidget(self.apps_view, 1)
+        ov.addWidget(self.apps_view, 1)
+        self.apps_stack.addWidget(overview)
+
+        self.apps_panel_holder = QWidget(page)
+        self.apps_panel_holder_layout = QVBoxLayout(self.apps_panel_holder)
+        self.apps_panel_holder_layout.setContentsMargins(0, 0, 0, 0)
+        self.apps_panel_holder_layout.setSpacing(0)
+        self.apps_stack.addWidget(self.apps_panel_holder)
+
+        self.apps_panel = None      # 当前挂载的 AppHubPanel（同时最多一个）
+        self._hub_req = None        # (app_id, part, origin) 待 goto("apps") 消费
+        self._hub_origin = ""       # 面板的来源页：返回时回到这里（"" = 回总览）
+        v.addWidget(self.apps_stack)
         return page
 
     def _app_card_item(self, entry):
@@ -1465,28 +1498,93 @@ class MainWindow(FramelessWindow):
         m = QMenu(self)
         m.addAction("打开应用").triggered.connect(lambda: self.goto(app_id))
         m.addSeparator()
-        m.addAction("设置…").triggered.connect(lambda: self._open_app_hub(app_id, 0))
-        m.addAction("提示词…").triggered.connect(lambda: self._open_app_hub(app_id, 1))
-        m.addAction("数据与位置…").triggered.connect(lambda: self._open_app_hub(app_id, 2))
+        m.addAction("设置…").triggered.connect(lambda: self.open_app_hub(app_id, 0))
+        m.addAction("提示词…").triggered.connect(lambda: self.open_app_hub(app_id, 1))
+        m.addAction("数据与位置…").triggered.connect(lambda: self.open_app_hub(app_id, 2))
         m.exec_(pos)
 
-    def _open_app_hub(self, app_id, part=0):
-        """打开应用面板：设置 / 提示词 / 数据三处入口，窗口只有一个。"""
-        from .app_hub import AppHubDialog
-        entry = self._entry(app_id)
-        if entry is None:
+    # ---------- 应用面板（内嵌在应用页，AL-2 / AL-7） ----------
+    def open_app_hub(self, app_id, part=0, origin=None):
+        """在应用页里打开某个应用的面板。
+
+        `origin` 是来源页（应用内 `⚙` 会传自己），决定返回按钮回到哪里；
+        不传则视为从平台进来，返回卡片总览。
+        """
+        if self._entry(app_id) is None:
             return
-        d = AppHubDialog(
+        self._hub_req = (app_id, int(part or 0), origin or "")
+        if self._page == "apps":
+            self._sync_apps_view()
+        else:
+            self.goto("apps")
+
+    def close_app_hub(self):
+        """关闭面板：回到卡片总览，或回到来源应用（AL-7）。"""
+        origin = self._hub_origin
+        self._unmount_hub()
+        if origin and self._entry(origin) is not None:
+            self.goto(origin)
+        else:
+            self.search.setVisible(True)
+            self.search.setPlaceholderText(self._entry("apps").placeholder)
+            self._apply_search(self.search.text())
+
+    def _sync_apps_view(self):
+        """消费一次打开请求（由 goto 调用）：有请求挂面板，无请求回总览。"""
+        req, self._hub_req = self._hub_req, None
+        if req:
+            self._mount_hub(*req)
+        else:
+            self._unmount_hub()
+
+    def _mount_hub(self, app_id, part, origin):
+        self._unmount_hub()
+        from .app_hub import AppHubPanel
+        entry = self._entry(app_id)
+        panel = AppHubPanel(
             entry.name, entry.icon,
             self.prompt_hub.store(app_id),
             self._app_settings(app_id),
             self._app_data_dir(app_id),
-            parent=self, part=part,
+            parent=self.apps_panel_holder, part=part,
             is_chat=(app_id == "chat"),
-            on_saved=self._after_app_saved,
         )
-        d.exec_()
+        back = "← 所有应用"
+        if origin and origin != "apps":
+            src = self._entry(origin)
+            back = f"← 返回{src.name}" if src is not None else back
+        panel.set_back_text(back)
+        panel.back.connect(self.close_app_hub)
+        panel.changed.connect(self._after_app_saved)
+        self.apps_panel_holder_layout.addWidget(panel)
+        self.apps_panel = panel
+        self._hub_origin = "" if origin in ("", "apps") else origin
+        self.apps_stack.setCurrentIndex(1)
+        self.search.setVisible(False)        # AL-7：面板态不提供「搜索应用」
+        self.status.setText("  ")
+        self._page_hub_title(entry)
+
+    def _unmount_hub(self):
+        if self.apps_panel is None:
+            return
+        self.apps_panel.flush()              # 离开前落盘，不丢改动
+        self.apps_panel_holder_layout.removeWidget(self.apps_panel)
+        self.apps_panel.setParent(None)
+        self.apps_panel.deleteLater()
+        self.apps_panel = None
+        if hasattr(self, "apps_stack"):
+            self.apps_stack.setCurrentIndex(0)
+        # 标题挂在页上而不是面板上：卸掉面板必须把它改回「应用管理」，
+        # 否则点返回后顶栏还写着「应用管理 · 笔记」（实测踩到）。
+        if self._page == "apps":
+            apps_entry = self._entry("apps")
+            if apps_entry is not None:
+                self.page_title.setText(getattr(apps_entry, "title", apps_entry.name))
         self._after_app_saved()
+
+    def _page_hub_title(self, entry):
+        """面板态下把顶栏标题标成「应用管理 · 某应用」，避免上下面包屑打架。"""
+        self.page_title.setText(f"应用管理 · {entry.name}")
 
     def _app_data_dir(self, app_id):
         from ..core import storage
@@ -1497,14 +1595,21 @@ class MainWindow(FramelessWindow):
         return AppSettings(app_id)
 
     def _after_app_saved(self):
-        """面板关闭后刷新受影响的地方：问答模板下拉、应用页统计、应用页配置。"""
+        """面板里改过东西后刷新受影响的地方：模板下拉、卡片统计、各应用的运行期设置。
+
+        设置是「应用资产」，改的可能不是当前页，所以对**所有已构造页**调 apply_settings，
+        而不是只调当前页（AS-4：不允许出现改了没反应）。
+        """
         self.chat.reload_templates()
         self._reload_home_tpl()
         if hasattr(self, "apps_view"):
             self.load_apps()
-        page = self._pages.get(self._page)
-        if hasattr(page, "apply_settings"):
-            page.apply_settings()
+        for page in list(self._pages.values()):
+            if hasattr(page, "apply_settings"):
+                try:
+                    page.apply_settings()
+                except Exception:                     # noqa: BLE001 - 单个应用失败不连累其他
+                    pass
 
     # ================= 设置页 =================
     # 设置项排版统一参数：标签固定列宽 + 控件统一高度，保证各行左缘与基线对齐

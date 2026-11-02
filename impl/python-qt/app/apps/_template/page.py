@@ -234,10 +234,8 @@ class AppPage(ListDetailPage):
         self.ai.run(p["system"], p["user"])
 
     def open_settings(self):
-        from ...ui.app_hub import AppHubDialog
-        d = AppHubDialog("示例应用", "🧩", self.ctx.prompts, self.ctx.settings,
-                         self.ctx.data_dir, parent=self, on_saved=self.apply_settings)
-        d.exec_()
+        """交给宿主在「应用」页内嵌呈现（PRD AL-2），应用不自己造窗口。"""
+        self.ctx.open_app_settings(0)
 
     def _apply_replace(self, text):
         self.editor.setPlainText(text)

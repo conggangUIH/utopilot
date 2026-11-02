@@ -81,6 +81,7 @@ class AppContext:
     settings: Any = None                      # core.settings.AppSettings（按 app_id 隔离）
     _toast: Optional[Callable[[str, str], None]] = None
     _open_page: Optional[Callable[[str], None]] = None
+    _open_app_hub: Optional[Callable[[str, int], None]] = None
     _log: Optional[Callable[[str], None]] = None
     _docs: Dict[str, Any] = field(default_factory=dict, repr=False)
 
@@ -103,6 +104,15 @@ class AppContext:
         """跳转到任意页（典型用法：无模型时去 `models` 配置密钥）。"""
         if self._open_page:
             self._open_page(page_id)
+
+    def open_app_settings(self, part: int = 0):
+        """打开**本应用**的管理面板（设置 / 提示词 / 数据）。
+
+        面板嵌在平台的「应用」页内容区，不是独立窗口（PRD AL-2）；`part` 只是
+        初始分区，用户可在面板内切换。应用不自己造窗口，才能保证「同一功能只有一个界面」。
+        """
+        if self._open_app_hub:
+            self._open_app_hub(self.app_id, part)
 
     def tokens(self) -> Dict[str, str]:
         """当前主题 token（自绘内容取色用，与 theme.py 同源）。"""

@@ -1,22 +1,23 @@
-"""应用面板：一个应用的设置 / 提示词 / 数据都在这一个窗口里（PRD §18.7）。
+"""应用面板：一个应用的设置 / 提示词 / 数据（PRD §18.7 / AL-2）。
 
-入口只有两个（避免同一功能四处入口）：
-- 应用内 `⚙` —— 就近调整本应用；
-- 平台「应用」页点开应用卡 —— 同一面板，scope 锁定该应用。
+面板**嵌在右侧内容区**，不是独立窗口 —— 它在应用页内部构成第二张视图
+（卡片总览 ↔ 应用面板）。入口只有两个（避免同一功能四处入口）：
 
-分区用一排可选中的幽灵按钮（QTabWidget 没有主题化样式，会退回系统原生外观，
-违反 TH-6），与提示词页的应用筛选保持同一套视觉语言。
+- 应用内 `⚙` —— 就近调整本应用，返回目标是来源应用；
+- 平台「应用」页双击 / 右键卡片 —— 同一面板，返回目标是卡片总览。
+
+宿主负责「换视图 + 顶部搜索框 + 返回去哪」，本模块只管面板自己。分区用一排可选中的
+幽灵按钮（QTabWidget 没有主题化样式，会退回系统原生外观，违反 TH-6）。
 """
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
     QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .app_settings import SettingsForm
-from .chrome import FramelessDialog
 from .dialogs import ConfirmDialog
 from .prompt_dialog import PromptForm
 from .widgets import safe_icon
@@ -24,40 +25,51 @@ from .widgets import safe_icon
 PARTS = ("设置", "提示词", "数据")
 
 
-class AppHubDialog(FramelessDialog):
-    """应用级管理窗口。`on_saved` 由宿主传入，用于刷新与平台层相关的缓存。"""
+class AppHubPanel(QWidget):
+    """一个应用的管理面板（内嵌页）。
+
+    `back`  —— 用户点了头部的返回（宿决定回总览还是回来源应用）；
+    `changed` —— 数据已变（保存 / 恢复 / 删除 / 设默认），宿主据此刷新卡片、下拉与其他页。
+    """
+
+    back = pyqtSignal()
+    changed = pyqtSignal()
 
     def __init__(self, name, icon, prompts, settings, data_dir,
-                 parent=None, part=0, is_chat=False, on_saved=None):
-        super().__init__(parent, f"{name} · 设置", min_size=(760, 560))
-        self.resize(800, 620)
+                 parent=None, part=0, is_chat=False):
+        super().__init__(parent)
         self.app_name = name
         self.prompts = prompts
         self.settings = settings
         self.data_dir = Path(data_dir)
         self.is_chat = is_chat
-        self.on_saved = on_saved
 
         self._cur = ""
         self._new = False
         self._loading = False
         self._saving = False      # 保存期间屏蔽列表回填，避免在信号处理中重建条目
+        self.setObjectName("AppHubPanel")
 
-        root = QVBoxLayout(self.content)
-        root.setContentsMargins(16, 6, 16, 14)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 14, 18, 12)
         root.setSpacing(10)
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        ic = QLabel(safe_icon(icon, name), self.content, objectName="TplIcon")
+        self.btn_back = QPushButton("← 所有应用", self, objectName="GhostMini")
+        self.btn_back.setCursor(Qt.PointingHandCursor)
+        self.btn_back.clicked.connect(self.back.emit)
+        head.addWidget(self.btn_back)
+        head.addSpacing(4)
+        ic = QLabel(safe_icon(icon, name), self, objectName="TplIcon")
         ic.setFixedSize(30, 30)
         ic.setAlignment(Qt.AlignCenter)
         head.addWidget(ic)
-        head.addWidget(QLabel(name, self.content, objectName="SectionTitle"))
+        head.addWidget(QLabel(name, self, objectName="SectionTitle"))
         head.addSpacing(14)
         self.part_btns = {}
         for i, label in enumerate(PARTS):
-            b = QPushButton(label, self.content, objectName="GhostMini")
+            b = QPushButton(label, self, objectName="GhostMini")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(lambda _c=False, k=i: self.set_part(k))
@@ -66,11 +78,11 @@ class AppHubDialog(FramelessDialog):
         head.addStretch(1)
         root.addLayout(head)
 
-        line = QFrame(self.content, objectName="NavDivider")
+        line = QFrame(self, objectName="NavDivider")
         line.setFixedHeight(1)
         root.addWidget(line)
 
-        self.stack = QStackedWidget(self.content)
+        self.stack = QStackedWidget(self)
         self.stack.addWidget(self._build_settings_part())
         self.stack.addWidget(self._build_prompts_part())
         self.stack.addWidget(self._build_data_part())
@@ -78,20 +90,28 @@ class AppHubDialog(FramelessDialog):
 
         foot = QHBoxLayout()
         foot.setSpacing(8)
-        self.state = QLabel("", self.content, objectName="Tiny")
+        self.state = QLabel("", self, objectName="Tiny")
         foot.addWidget(self.state, 1)
-        self.btn_restore = QPushButton("恢复默认", self.content, objectName="GhostMini")
+        self.btn_restore = QPushButton("恢复默认", self, objectName="GhostMini")
         self.btn_restore.clicked.connect(lambda: self._restore())
-        self.btn_save = QPushButton("保存", self.content, objectName="Primary")
+        self.btn_save = QPushButton("保存", self, objectName="Primary")
         self.btn_save.clicked.connect(self._save)
-        close = QPushButton("关闭", self.content, objectName="Ghost")
-        close.clicked.connect(self.accept)
         foot.addWidget(self.btn_restore)
         foot.addWidget(self.btn_save)
-        foot.addWidget(close)
         root.addLayout(foot)
 
         self.set_part(part)
+
+    # ---------- 宿主接口 ----------
+    def set_back_text(self, text):
+        self.btn_back.setText(text)
+
+    def flush(self):
+        """离开面板前强制落盘（提示词防抖队列 + 设置表单未保存的改动）。"""
+        self._flush_prompt()
+        if self.settings_form is not None:
+            self.settings.update(self.settings_form.values())
+            self.btn_save.setEnabled(True)
 
     # ================= 分区 =================
     def set_part(self, i):
@@ -115,7 +135,7 @@ class AppHubDialog(FramelessDialog):
 
     # ---------- 设置 ----------
     def _build_settings_part(self):
-        page = QWidget(self.content)
+        page = QWidget(self)
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 6, 0, 0)
         v.setSpacing(8)
@@ -131,7 +151,7 @@ class AppHubDialog(FramelessDialog):
 
     # ---------- 提示词 ----------
     def _build_prompts_part(self):
-        page = QWidget(self.content)
+        page = QWidget(self)
         h = QHBoxLayout(page)
         h.setContentsMargins(0, 6, 0, 0)
         h.setSpacing(14)
@@ -234,6 +254,7 @@ class AppHubDialog(FramelessDialog):
             self.state.setText("已设为默认：新会话自动采用")
         else:
             self.state.setText("已取消默认模板")
+        self.changed.emit()
 
     def _copy_prompt(self, pid):
         base = self.prompts.get(pid) or {}
@@ -267,6 +288,7 @@ class AppHubDialog(FramelessDialog):
             if self.list.count():
                 self.list.setCurrentRow(0)
             self.state.setText("已删除")
+            self.changed.emit()
         else:
             self.state.setText("⚠ 该提示词不可删除")
 
@@ -348,7 +370,7 @@ class AppHubDialog(FramelessDialog):
 
     # ---------- 数据 ----------
     def _build_data_part(self):
-        page = QWidget(self.content)
+        page = QWidget(self)
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 6, 0, 0)
         v.setSpacing(10)
@@ -431,6 +453,7 @@ class AppHubDialog(FramelessDialog):
         self._reload_prompts()
         self._select_prompt(pid)
         self.state.setText("已恢复出厂文案")
+        self.changed.emit()
 
     def _save(self):
         if self._part == 0 and self.settings_form is not None:
@@ -438,18 +461,4 @@ class AppHubDialog(FramelessDialog):
             self.state.setText("设置已保存")
         elif self._part == 1:
             self._save_prompt(manual=True)
-        self._notify()
-
-    def _notify(self):
-        if self.on_saved:
-            try:
-                self.on_saved()
-            except Exception:                         # noqa: BLE001 - 回调失败不影响保存结果
-                pass
-
-    def accept(self):
-        self._flush_prompt()
-        if self.settings_form is not None:
-            self.settings.update(self.settings_form.values())
-        self._notify()
-        super().accept()
+        self.changed.emit()
