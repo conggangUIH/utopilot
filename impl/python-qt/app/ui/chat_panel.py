@@ -40,6 +40,8 @@ class ChatPanel(QWidget):
         self._q_question = ""
         self._empty_session = False
         self._started_at = 0
+        # 本次生成归属于哪个会话：切走 / 删掉后迟到的 done / aborted 回调按它判定
+        self._run_ctx = {}
 
         self.setObjectName("ChatPanelRoot")
         v = QVBoxLayout(self)
@@ -335,6 +337,8 @@ class ChatPanel(QWidget):
         tpl = next((t for t in store.get_templates() if t.get("id") == template_id), None)
         self._template_id = template_id
         self.worker = ChatWorker(question, tpl, history=history)
+        self._run_ctx = {"sid": self.session["id"], "question": question,
+                         "template_id": template_id}
         self.worker.phase.connect(self._on_phase)
         self.worker.delta.connect(self._on_delta)
         self.worker.reset.connect(self._on_reset)
@@ -350,17 +354,52 @@ class ChatPanel(QWidget):
         self.session_changed.emit(self.session["id"])
 
     # ---------- 流式 ----------
+    def _owns_run(self):
+        """面板是否还拥有这次生成（W1-C8 / W1-C4）。
+
+        只判 `session is not None` 不够：切到别的会话后 session 换成新对象，
+        旧会话被停止产生的半截答案会写进新会话（数据串味）。
+        """
+        return (self.session is not None
+                and self._run_ctx.get("sid") == (self.session or {}).get("id"))
+
     def _on_done(self, text, meta):
-        if self.session is not None:
+        if self._owns_run():
             self._on_done_impl(text, meta)
 
     def _on_failed(self, err):
-        if self.session is not None:
+        if self._owns_run():
             self._on_failed_impl(err)
 
     def _on_aborted(self, text, meta):
-        if self.session is not None:
+        if self._owns_run():
             self._on_aborted_impl(text, meta)
+            return
+        self._keep_stale_partial(text, meta)
+
+    def _keep_stale_partial(self, text, meta):
+        """已切走 / 已删除的会话被停止：半截答案落回它自己的会话。
+
+        不碰界面（当前显示的是别的会话），也不改忙碌态与渲染计时器——
+        它们已经属于新会话的这次生成。
+        """
+        sid = self._run_ctx.get("sid")
+        s = store.get_session(sid) if sid else None
+        if s is None:
+            return                            # 会话已删：无处可落，静默收尾
+        part = (text or "").strip()
+        if part:
+            store.add_round(sid, {
+                "question": self._run_ctx.get("question") or "",
+                "answer_md": text,
+                "template_id": self._run_ctx.get("template_id"),
+                "model": meta.get("model"),
+                "latency_ms": None,
+                "stopped": True,
+            })
+        elif not s.get("rounds"):
+            store.delete_session(sid)         # FL-23：只有空会话 + 无内容才清理
+        self.session_changed.emit((self.session or {}).get("id") or "")
 
     def _on_phase(self, kind, info):
         if kind == "routing":

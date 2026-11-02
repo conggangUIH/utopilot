@@ -279,6 +279,83 @@ def test_main_window_nav_and_search():
     w.goto("chat")
 
 
+def test_session_delete_stays_in_list():
+    """删除会话后必须留在列表（W1-C4）：删当前项接续相邻一条，删非当前项不动右栏。"""
+    from app import store
+    from app.ui import main_window as mw
+
+    class _AutoOk:
+        Accepted = 1
+
+        def exec_(self):
+            return 1                          # 二次确认一律确认
+
+    old = mw.ConfirmDialog
+    mw.ConfirmDialog = lambda *a, **k: _AutoOk()
+    try:
+        sids = []
+        for i in range(3):
+            s = store.add_session({"source": "main", "title": f"自检会话{i + 1}"})
+            store.add_round(s["id"], {"question": f"问{i + 1}", "answer_md": "答"})
+            sids.append(s["id"])
+        w = mw.MainWindow(_Ctl())
+        w.show()
+        wait_until(lambda: w.sess_list.count() == 3)
+        w.goto("chat")
+        w.select_session(sids[1])              # 列表顺序：新→旧 = 会话3 / 会话2 / 会话1
+        wait_until(lambda: w.chat_stack.currentWidget() is w.conv_page)
+        assert (w.chat.session or {}).get("id") == sids[1], "会话未载入"
+
+        w._delete_session(sids[1])             # 删当前项：原位置顶上来的「会话1」
+        app.processEvents()
+        assert w.chat_stack.currentWidget() is w.conv_page, "删当前会话被弹回首页态"
+        assert w.sess_list.count() == 2, w.sess_list.count()
+        assert (w.chat.session or {}).get("id") == sids[0], "未接续到相邻会话"
+        assert w._cur_sid == sids[0], w._cur_sid
+
+        w._delete_session(sids[2])             # 删非当前项：右栏不动
+        app.processEvents()
+        assert w.chat_stack.currentWidget() is w.conv_page, "删非当前会话被弹回首页态"
+        assert (w.chat.session or {}).get("id") == sids[0], "删非当前项不该换右栏"
+
+        w._delete_session(sids[0])             # 删到一条不剩：才回首页态（W1-C0）
+        app.processEvents()
+        assert w.sess_list.count() == 0, w.sess_list.count()
+        assert w.chat_stack.currentWidget() is w.home_page, "列表空了应回首页态"
+        assert not w._cur_sid, w._cur_sid
+    finally:
+        mw.ConfirmDialog = old
+
+
+def test_stale_stream_lands_on_its_own_session():
+    """切走 / 删掉会话后，旧生成被停止产生的半截答案不得写进当前会话（W1-C4 / W1-C8）。"""
+    from app import store
+    from app.ui import main_window as mw
+
+    a = store.add_session({"source": "main", "title": "串味自检A"})
+    store.add_round(a["id"], {"question": "A 原问题", "answer_md": "答"})
+    b = store.add_session({"source": "main", "title": "串味自检B"})
+    store.add_round(b["id"], {"question": "B 原问题", "answer_md": "答"})
+
+    w = mw.MainWindow(_Ctl())
+    w.show()
+    wait_until(lambda: w.sess_list.count() == 2)
+    w.goto("chat")
+    w.select_session(a["id"])
+    wait_until(lambda: (w.chat.session or {}).get("id") == a["id"])
+
+    # A 在生成中切到 B：A 的半截答案要落回 A，不能算到 B 头上
+    w.chat._run_ctx = {"sid": a["id"], "question": "A 的新问题", "template_id": None}
+    w.select_session(b["id"])
+    wait_until(lambda: (w.chat.session or {}).get("id") == b["id"])
+    w.chat._on_aborted("A 的半截答案", {"model": "m"})
+    app.processEvents()
+    rounds_a = store.get_session(a["id"])["rounds"]
+    assert len(rounds_a) == 2 and rounds_a[-1]["question"] == "A 的新问题", rounds_a
+    assert rounds_a[-1].get("stopped") is True, rounds_a[-1]
+    assert len(store.get_session(b["id"])["rounds"]) == 1, "半截答案串进了 B"
+
+
 def test_apps_do_not_depend_on_host():
     banned = ("main_window", "app.worker", "app.llm", "app.router",
               "app.store", "Controller")
@@ -840,6 +917,8 @@ def main():
     check("无模型引导入口", test_ai_panel_no_model_guidance)
     print("[5] 宿主")
     check("导航 / 搜索 / 主题", test_main_window_nav_and_search)
+    check("删除会话后留在列表", test_session_delete_stays_in_list)
+    check("停止生成的答案不串会话", test_stale_stream_lands_on_its_own_session)
     check("应用反向依赖禁令", test_apps_do_not_depend_on_host)
     check("数据目录隔离", test_data_isolation)
     print("[6] 提示词")

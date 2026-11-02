@@ -754,15 +754,44 @@ class MainWindow(FramelessWindow):
         self.load_sessions()
         self.toast("★ 已收藏到「默认收藏夹」", "ok")
 
+    def _sess_row(self, sid):
+        """会话在当前列表里的行号（被检索过滤掉则 -1）。"""
+        for i in range(self.sess_list.count()):
+            if self.sess_list.item(i).data(Qt.UserRole) == sid:
+                return i
+        return -1
+
+    def _sess_id_at(self, row):
+        """取第 row 行；越界取首/末行（row<0 表示原项不在可见列表里，退到首行）。"""
+        n = self.sess_list.count()
+        if n == 0:
+            return ""
+        return self.sess_list.item(min(max(row, 0), n - 1)).data(Qt.UserRole)
+
     def _delete_session(self, sid):
         dlg = ConfirmDialog("删除问答", "删除后不可恢复，确定删除这条问答记录吗？", "删除", self)
         if dlg.exec_() != dlg.Accepted:
             return
+        row = self._sess_row(sid)                      # 删之前记下位置，删完按新列表接续
+        viewing = sid == self._cur_sid or (self.chat.session or {}).get("id") == sid
         store.delete_session(sid)
-        if sid == self._cur_sid:
-            self._cur_sid = ""
-            self.chat.new_session()
         self.load_sessions()
+        if viewing:
+            # 删的正是在看的那条：先把面板清空（含停止生成；`_run_ctx` 指向已删会话，
+            # 迟到的 aborted 会被判为「不归我」而落空，不会把残轮次写进接续的那条），
+            # 再自动接续相邻会话，**留在列表里**（W1-C4）；一条不剩才回首页态（W1-C0）。
+            # 两条路都不许把用户直接扔回搜索主页。
+            self._syncing = True                       # 压住 new_session 发出的空 sid
+            try:
+                self.chat.new_session()
+            finally:
+                self._syncing = False
+            keep = self._sess_id_at(row)
+            if keep:
+                self.select_session(keep)              # 载入相邻项并切回会话态
+            else:
+                self._cur_sid = ""
+                self._show_chat_home()
         self.toast("已删除", "ok")
 
     # ================= 收藏页（W1-F，v3.22：与问答页同构的左右分栏） =================
