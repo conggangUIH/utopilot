@@ -357,6 +357,60 @@ def test_prompt_file_isolated():
     assert (config.DATA_DIR / "prompt_templates.json").exists(), "问答模板未落盘"
 
 
+def test_prompt_legacy_migration():
+    """出厂文案升级迁移：只认「完全等于某一版历史文案」，且绝不误伤用户改动。
+
+    v3.31 修的两个 bug：
+    - `LEGACY_PROMPTS` 值曾是裸字符串 + `in` 做**子串**判断 → 跨版本升级的老数据
+      （文案是更早一版）永远命中不了，被当成「用户自定义」，于是用户在面板里看到
+      自己没改过的模板被标成「已改」；
+    - 用户把系统提示词清空后 `"" in "任意文案"` 恒为真 → 下次启动被静默还原成
+      出厂，清空操作被吞掉且没有任何提示。
+    """
+    from app import store
+    from app.core.prompts import PromptStore
+    from app.templates import LEGACY_PROMPTS, builtins
+
+    factory = {x["id"]: x for x in builtins()}
+
+    def patch(**fields):
+        lst = store.get_templates()
+        for x in lst:
+            if x["id"] == "tpl_general":
+                x.update(fields)
+        store.save_templates(lst)
+        return next(x for x in store.get_templates() if x["id"] == "tpl_general")
+
+    # 1) 存的是某一版历史出厂文案 → 视为未改，自动升级到当前出厂
+    cur = patch(system_prompt=LEGACY_PROMPTS["tpl_general"][0],
+                output_schema_hint="旧版输出规范")
+    assert cur["system_prompt"] == factory["tpl_general"]["system_prompt"], "历史文案未升级"
+    assert cur["output_schema_hint"] == factory["tpl_general"]["output_schema_hint"], \
+        "历史文案升级时输出规范没跟上"
+
+    # 2) 清空系统提示词 → 原样保留（不得静默还原）
+    assert patch(system_prompt="")["system_prompt"] == "", "用户清空的提示词被静默还原成出厂"
+
+    # 3) 历史文案的子串不算历史文案（防子串误判）
+    assert patch(system_prompt="你是")["system_prompt"] == "你是", "子串被误判成历史出厂文案"
+
+    # 4) 面板上的标记与真实状态一致：改过 = 自定义，恢复后不再标
+    st = PromptStore("chat")
+    assert st.get("tpl_general")["overridden"], "改动后未标记为自定义"
+    st.restore("tpl_general")
+    assert not st.get("tpl_general")["overridden"], "恢复出厂后仍标记为自定义"
+    assert st.get("tpl_general")["system_prompt"] == factory["tpl_general"]["system_prompt"]
+
+    # 5) 缺字形的历史图标自愈：🩻 在 Windows 的 Segoe UI Emoji 里没有字形（画成空方块）
+    lst = store.get_templates()
+    for x in lst:
+        if x["id"] == "tpl_medical":
+            x["icon"] = "🩻"
+    store.save_templates(lst)
+    cur = next(x for x in store.get_templates() if x["id"] == "tpl_medical")
+    assert cur["icon"] == "🩺", f"缺字形图标未自愈：{cur['icon']}"
+
+
 def test_prompt_default_and_delete():
     """默认模板（W1-T5）与删除（W1-T2）在应用面板里必须还能做到。
 
@@ -449,6 +503,31 @@ def test_apps_page_and_hub():
     assert w.apps_panel.stack.currentIndex() == 1
     w.close_app_hub()
 
+    # 列表标签的说法：改过的标「自定义」（描述它的属性），不写「已改」（归因到
+    # 用户身上，用户没亲手改过时会被问住 —— v3.31 用户反馈「表达很奇怪」）
+    from app.core.prompts import PromptStore
+    st = PromptStore("chat")
+    it = dict(st.get("tpl_ai"))
+    it["system_prompt"] = it["system_prompt"] + "\n补充一条。"
+    st.save(it)
+    w.open_app_hub("chat", 1)
+    texts = [w.apps_panel.list.item(i).text() for i in range(w.apps_panel.list.count())]
+    assert any("自定义" in t for t in texts), texts
+    assert not any("已改" in t for t in texts), texts
+    assert w.apps_panel.state.text() != "", "编辑区没给出状态说明"
+
+    # 「恢复默认」只在真改过时可用：未改动的条目点它没有任何变化，却会提示
+    # 「已恢复出厂文案」——假的成功反馈
+    panel = w.apps_panel
+    panel.list.setCurrentRow(0)
+    assert not panel.btn_restore.isEnabled(), "未改动的条目不该能「恢复默认」"
+    changed_row = next(i for i in range(panel.list.count())
+                       if "自定义" in panel.list.item(i).text())
+    panel.list.setCurrentRow(changed_row)
+    assert panel.btn_restore.isEnabled(), "改过的条目应能恢复默认"
+    w.close_app_hub()
+    st.restore("tpl_ai")
+
 
 # ---------------------------------------------------------------- 应用设置（§18.7）
 def test_settings_schema():
@@ -539,6 +618,7 @@ def main():
     print("[6] 提示词")
     check("按应用隔离", test_prompt_scope_isolation)
     check("改写与恢复默认", test_prompt_override_restore)
+    check("出厂文案升级迁移", test_prompt_legacy_migration)
     check("动作类保护与兜底", test_prompt_action_protected)
     check("落盘位置隔离", test_prompt_file_isolated)
     check("默认模板与删除", test_prompt_default_and_delete)

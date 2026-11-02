@@ -804,8 +804,12 @@ def initial_of(text, fallback="·"):
 
 
 # ================= 模板卡片（PRD W1-T3） =================
-def safe_icon(icon, name):
-    """图标字体缺字形时退回首字，避免卡片上出现方框（🩻 等新 emoji 常缺）。"""
+def safe_icon(icon, name, blank=False):
+    """图标字体缺字形时退回首字，避免卡片上出现方框（🩻 等新 emoji 常缺）。
+
+    `blank=True` 时缺字形返回空串：用于「图标 + 名称」并排展示的纯文本场景
+    （列表项、编辑区标题），那里退回首字会变成「医 医学影像」，宁可不显示图标。
+    """
     from PyQt5.QtGui import QFont, QFontMetrics
 
     ch = (icon or "").strip()[:1]
@@ -813,6 +817,8 @@ def safe_icon(icon, name):
         fm = QFontMetrics(QFont("Segoe UI Emoji"))
         if fm.inFontUcs4(ord(ch)):
             return icon.strip()
+    if blank:
+        return ""
     return (name or "模").strip()[:1]
 
 
@@ -889,7 +895,7 @@ class TemplateCard(QFrame):
             top.addWidget(QLabel("★ 默认", self, objectName="TplBadgeDefault"), 0, Qt.AlignVCenter)
         if item.get("changed"):
             # 用户改过出厂文案：比「内置」更值得标出来（可一键恢复默认）
-            top.addWidget(QLabel("已改", self, objectName="TplBadgeChanged"), 0, Qt.AlignVCenter)
+            top.addWidget(QLabel("自定义", self, objectName="TplBadgeChanged"), 0, Qt.AlignVCenter)
         elif item.get("builtin"):
             badge = QLabel("内置", self, objectName="TplBadge")
             top.addWidget(badge, 0, Qt.AlignVCenter)

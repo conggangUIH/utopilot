@@ -132,6 +132,19 @@ class AppHubPanel(QWidget):
                 self.list.setCurrentRow(0)     # 首次进入才选中，避免构造期触发回填
         else:
             self.state.setText("")
+        self._sync_restore()
+
+    def _sync_restore(self):
+        """「恢复默认」只在**真的改过**时可用：未改动的条目点它没有任何变化，
+        却会提示「已恢复出厂文案」——那是假的成功反馈（ERR-R4 同一条原则）。"""
+        if self._part == 0:
+            self.btn_restore.setEnabled(True)
+            self.btn_restore.setToolTip("")
+            return
+        it = self.prompts.get(self._cur) if self._cur else None
+        ok = bool(it and it.get("overridden"))
+        self.btn_restore.setEnabled(ok)
+        self.btn_restore.setToolTip("" if ok else "只对改动过的出厂提示词可用")
 
     # ---------- 设置 ----------
     def _build_settings_part(self):
@@ -205,9 +218,20 @@ class AppHubPanel(QWidget):
         items = self.prompts.items()
         for it in items:
             star = "★ " if it.get("is_default") else ""
-            row = QListWidgetItem(f"{star}{it.get('icon') or '✨'}  {it.get('name')}"
-                                  + ("  ·  已改" if it.get("overridden") else ""))
+            # 只说「自定义」而不说「已改」：后者是对动作的归因（谁改的？），
+            # 用户没亲手改过时会被问住；这里要表达的是属性——这条文案不是出厂那份。
+            ic = safe_icon(it.get("icon"), "", blank=True)   # 缺字形就不画，别留方块
+            label = f"{ic}  {it.get('name')}" if ic else str(it.get("name") or "")
+            row = QListWidgetItem(f"{star}{label}"
+                                  + ("  ·  自定义" if it.get("overridden") else ""))
             row.setData(Qt.UserRole, it["id"])
+            tips = []
+            if it.get("is_default"):
+                tips.append("新会话默认采用这条")
+            if it.get("overridden"):
+                tips.append("与出厂文案不同 · 右键可恢复出厂文案")
+            if tips:
+                row.setToolTip("\n".join(tips))
             self.list.addItem(row)
         self._loading = False
         if not items:
@@ -322,13 +346,18 @@ class AppHubPanel(QWidget):
         self._loading = True
         self.prompt_form.load(item)
         self._loading = False
-        self.prompt_title.setText(f"{item.get('icon') or '✨'}  {item.get('name')}")
-        self.state.setText("已改动" if item.get("overridden") else "出厂文案")
+        ic = safe_icon(item.get("icon"), "", blank=True)
+        self.prompt_title.setText(f"{ic}  {item.get('name')}" if ic
+                                  else str(item.get("name") or ""))
+        self.state.setText("自定义 · 与出厂文案不同" if item.get("overridden")
+                           else "出厂文案")
+        self._sync_restore()
 
     def _new_prompt(self):
         self._flush_prompt()
         self._new = True
         self._cur = ""
+        self.btn_restore.setEnabled(False)
         self._loading = True
         self.list.setCurrentRow(-1)
         self.prompt_form.load({"name": "", "icon": "✏️", "system_prompt": "",
@@ -441,10 +470,12 @@ class AppHubPanel(QWidget):
             return
         item = self.prompts.get(pid) or {}
         if not item.get("isBuiltin"):
-            self.state.setText("自定义条目没有出厂文案")
+            # 「自定义」在本模块专指「内置项被改过」；这里是用户新建的模板，
+            # 说成自定义会与前者混淆，直接讲清它没有出厂文案。
+            self.state.setText("这是新建的模板，没有出厂文案可恢复")
             return
-        if ConfirmDialog("恢复默认", f"用出厂文案覆盖「{item.get('name')}」。",
-                         ok_text="恢复", parent=self).exec_() != 1:
+        if ConfirmDialog("恢复出厂", f"「{item.get('name')}」当前的改动会被丢弃，"
+                                    "恢复为出厂文案。", ok_text="恢复", parent=self).exec_() != 1:
             return
         back = self.prompts.restore(pid)
         self._loading = True
