@@ -1,0 +1,10 @@
+{
+  "id": "notes",
+  "name": "笔记",
+  "icon": "📝",
+  "description": "Markdown 笔记：随手记录、交给 AI 加工，可导入导出",
+  "version": "1.0.0",
+  "order": 20,
+  "searchable": true,
+  "placeholder": "搜索笔记标题与正文"
+}
