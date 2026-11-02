@@ -7,7 +7,7 @@
 
 | 窗口 | 说明 |
 |---|---|
-| W1 主窗口 | 1120×740，左导航 + 右内容（问答 / 收藏 / 模型 / 模板 / 设置），可拖动、双击最大化、四边缩放 |
+| W1 主窗口 | 1120×740，左导航（**应用** + **系统** 两段）+ 右内容，可拖动、双击最大化、四边缩放 |
 | W2 快速搜索条 | 720×72，只有一条搜索栏；Enter 交接给会话窗，Esc 隐藏且保留输入 |
 | W3 单次会话窗 | 780×660，顶部输入条 + 阶段条 + 内容区 + 底栏（复制 / 收藏 / 主窗口打开 / 新会话） |
 | W4 悬浮球 | 60×60 圆形异形窗，单击快速条、双击主窗口、拖动贴边、右键菜单 |
@@ -16,6 +16,9 @@
 
 ## 能力
 
+- **组件化平台**（v3.28）：大模型访问收敛为内核 `core/ai.py` 的唯一入口；应用是组件——`app/apps/<id>/` 一个目录即一个应用，**新增应用不改宿主代码**。详见 [`docs/APP-PLATFORM.md`](../../docs/APP-PLATFORM.md) 与 PRD §18。
+- **内置两个组件应用**：笔记（`notes`）与备忘录（`memo`），均支持 Markdown 编辑/预览、自动保存、Markdown 导入导出、AI 加工。
+- **脚手架**：`python tools/scaffold_app.py new <id> --name <名>` 直接生成可运行的应用骨架。
 - **交接流程**：快速条 → 会话窗（先 show 后 hide，防焦点回落到上一个应用）；生成中再次提问**入队**（≤3），不打断当前回合。
 - **智能探测**：一次 `GET /models` + 并发测速（默认 4 并发），记录 `ttft_ms`；进度条 `已测 n/N · 正在测 xxx`，可取消，探测期间界面不冻结。
 - **自动路由**：按探测延迟升序选模型，首选模型优先；同一 Provider 内换模型，必要时跨 Provider 兜底。
@@ -35,6 +38,10 @@ python-qt/
 ├─ requirements.txt
 ├─ setup_deps.bat          自动创建 .venv 并安装依赖
 ├─ run.bat                 启动
+├─ tools/
+│  └─ scaffold_app.py      应用脚手架（list / new）
+├─ tests/
+│  └─ check_apps.py        组件化平台离屏自检（12 项）
 └─ app/
    ├─ config.py            路径、默认值与运行参数（超时 / 并发 / 重试）
    ├─ store.py             JSON 存储（原子写）+ Key 加密
@@ -42,7 +49,7 @@ python-qt/
    ├─ llm.py               OpenAI 兼容客户端：模型列表、流式对话、错误归类、单模型测速
    ├─ probe.py             探测线程（并发 + 进度 + 取消），结果写回并保留默认模型
    ├─ router.py            路由计划：延迟择优 / 首选优先 / 跨 Provider 兜底
-   ├─ worker.py            对话线程：路由 → 请求 → 失败换模型（最多 3 次）
+   ├─ worker.py            问答线程：模板 → messages → 交给通用流式内核
    ├─ errors.py            错误文案表（code → 级别 / 标题 / 建议 / 主操作）
    ├─ search.py            关键字检索与命中摘要（会话 / 收藏共用）
    ├─ mdrender.py          Markdown → HTML（适配 QTextBrowser，内联样式随主题）
@@ -50,11 +57,21 @@ python-qt/
    ├─ capture.py           划词捕获（Ctrl+C + 剪贴板还原）
    ├─ hotkeys.py           全局热键（keyboard 库，注册失败会回报）
    ├─ autostart.py         开机自启（注册表 Run）
+   ├─ core/                平台内核（不依赖 app.ui，也不认识具体应用）
+   │  ├─ ai.py             AI 网关：流式 + 路由 + 重试 + 错误分类
+   │  ├─ plugin.py         Manifest / AppPlugin / AppContext
+   │  ├─ registry.py       应用发现、懒加载、失败降级
+   │  ├─ storage.py        应用私有原子 JSON 存储
+   │  └─ uikit.py          MarkdownView / AIPanel / ListDetailPage
+   ├─ apps/                组件应用（一个目录一个应用）
+   │  ├─ _template/        脚手架模板（不参与发现）
+   │  ├─ notes/            笔记
+   │  └─ memo/             备忘录
    └─ ui/
       ├─ chrome.py         无边框基类：自绘标题栏、拖动、双击最大化、边缘缩放、几何持久化
       ├─ widgets.py        进度圈 / 阶段条 / 进度条 / 空态 / 结果卡片 / 轮次 / 记录视图 / 两行委托
       ├─ chat_panel.py     问答面板（主窗与会话窗共用）：流式、队列、重试、落盘
-      ├─ main_window.py    主窗口五页签 + 关键字检索
+      ├─ main_window.py    主窗口：注册表驱动的导航 + 系统页 + 关键字检索
       ├─ quick_window.py   快速搜索条（可拖动、抖动提示、内联错误）
       ├─ session_window.py 单次会话窗（展开动画、置顶、Esc 语义）
       ├─ error_window.py   W6 错误提示窗 + 栈式管理（合并计数、自动消失）
@@ -73,6 +90,28 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt -i https://pypi.org/simple
 .venv\Scripts\pythonw.exe main.py
 ```
+
+## 组件应用
+
+导航分两段：**应用**（问答 / 笔记 / 备忘录，由注册表生成）与 **系统**（收藏 / 模型 / 模板 / 设置）。
+应用页面首次进入时才构造；某个应用插件损坏只会被跳过（写 `app.log`），不影响启动。
+
+| 应用 | 数据文件 | 导入 / 导出 |
+|---|---|---|
+| 笔记 `notes` | `data/apps/notes/notes.json` | 单条导出 `.md`（含 front-matter）· 全部导出到目录 · 导入 `.md` / `.json` |
+| 备忘录 `memo` | `data/apps/memo/memos.json` | 导出 `.md` checklist（`- [ ]` / `- [x]`）· 导入解析 checklist |
+
+两个应用共用同一套 AI 能力：笔记「润色 / 摘要 / 续写」，备忘录「提取待办 / 整理归类」；
+结果以流式面板呈现，**点按钮才回写正文**，不会自动覆盖。无模型 / 无密钥时面板直接给出「去配置模型」。
+
+新增应用：
+
+```bat
+.venv\Scripts\python.exe tools\scaffold_app.py list
+.venv\Scripts\python.exe tools\scaffold_app.py new reading --name 读书记录 --icon 📚 --order 40
+```
+
+生成 `app/apps/reading/` 后重启即出现在导航；契约与规则见 [`docs/APP-PLATFORM.md`](../../docs/APP-PLATFORM.md)。
 
 ## 快捷键
 
@@ -94,12 +133,13 @@ python -m venv .venv
 
 ## 自检
 
-无界面环境下可跑离屏自检（不联网）：
+组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索）：
 
 ```bat
-set QT_QPA_PLATFORM=offscreen
-.venv\Scripts\python.exe -c "from PyQt5.QtWidgets import QApplication; from app.ui.main_window import MainWindow" 
+.venv\Scripts\python.exe tests\check_apps.py
 ```
+
+失败会逐条打印原因并以非 0 退出码结束，可直接接 CI。
 
 ## 打包为 exe（可选）
 

@@ -1,0 +1,10 @@
+{
+  "id": "__APP_ID__",
+  "name": "__APP_NAME__",
+  "icon": "__APP_ICON__",
+  "description": "__APP_DESC__",
+  "version": "0.1.0",
+  "order": __APP_ORDER__,
+  "searchable": true,
+  "placeholder": "搜索__APP_NAME__"
+}
