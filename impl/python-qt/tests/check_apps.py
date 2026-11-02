@@ -181,6 +181,14 @@ def wait_until(pred, timeout=8.0):
     return pred()
 
 
+def test_ai_gateway_parent_tolerance():
+    """宿主把普通 Controller 当 parent 传进来时不能启动即崩（真实启动路径）。"""
+    from PyQt5.QtCore import QObject
+    gw = AIGateway(object())
+    assert isinstance(gw, QObject)
+    assert gw.parent() is None
+
+
 def test_ai_gateway_no_model():
     from app import store
     store.save_models([])
@@ -306,6 +314,7 @@ def main():
     check("持久化与 checklist 往返", test_memo_persist_and_roundtrip)
     check("页面交互与筛选", test_memo_page_flow)
     print("[4] AI 网关")
+    check("网关 parent 容错", test_ai_gateway_parent_tolerance)
     check("无模型降级", test_ai_gateway_no_model)
     check("无模型引导入口", test_ai_panel_no_model_guidance)
     print("[5] 宿主")

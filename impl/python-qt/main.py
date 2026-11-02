@@ -53,7 +53,7 @@ class Controller:
         theme.apply(self.app, store.get_settings().get("theme", "light"))
 
         # AI 网关全局唯一：所有窗口与应用共用同一条路由/重试管线（APP-R1）
-        self.ai = AIGateway(self)
+        self.ai = AIGateway()
         self.error_center = ErrorCenter(self)
         self.main_win = MainWindow(self)
         self.quick_win = QuickWindow(self)

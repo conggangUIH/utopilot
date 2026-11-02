@@ -264,6 +264,10 @@ class AIGateway(QObject):
     """应用访问大模型的唯一入口。宿主只创建一次，按需注入 AppContext。"""
 
     def __init__(self, parent=None):
+        # 宿主可能传 Controller（普通对象）进来：Qt 只接受 QObject 作 parent，
+        # 传错会在启动时直接 TypeError，这里静默降级为无 parent（由调用方持有引用）。
+        if parent is not None and not isinstance(parent, QObject):
+            parent = None
         super().__init__(parent)
         self._tasks = []
 
