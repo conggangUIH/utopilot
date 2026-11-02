@@ -29,8 +29,8 @@ from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, InputDialog, ProviderDialog
 from .widgets import (
-    CardGrid, ComboBox, ElideLabel, EmptyState, ModelCard, ProgressLine, Spinner,
-    StarListWidget, TranscriptView, TwoLineDelegate,
+    CardGrid, ComboBox, ElideLabel, EmptyState, ModelCard, ProgressLine, SearchField,
+    Spinner, StarListWidget, TranscriptView, TwoLineDelegate,
 )
 
 
@@ -302,11 +302,14 @@ class MainWindow(FramelessWindow):
         self.page_title = QLabel("问答", bar, objectName="PageTitle")
         h.addWidget(self.page_title)
         h.addStretch(1)
-        self.search = SearchEdit(bar)
-        self.search.setObjectName("Search")
+        # 顶栏搜索也是同一枚控件（IN-5）：单行版、不带模板下拉 —— 这里要的是
+        # 「找东西」而不是「选模板」，摆个下拉只会把 240px 的宽度再切走一半。
+        # 外壳负责边框与焦点，SearchEdit 仍是内部编辑区（Esc 两次清空 / 失焦）。
+        self.search = SearchField(
+            bar, mode="single", show_combo=False, line_cls=SearchEdit, h=36,
+            placeholder=self._entry("chat").placeholder)
         self.search.setFixedWidth(240)
         self.search.setClearButtonEnabled(True)
-        self.search.setPlaceholderText(self._entry("chat").placeholder)
         h.addWidget(self.search)
         # 主窗不画标题栏（品牌只在左侧导航出现一次），窗口按钮与拖动区落在顶栏
         self.win_controls = WindowControls(self, parent=bar)
@@ -329,7 +332,6 @@ class MainWindow(FramelessWindow):
             self.nav_btns[entry.id].clicked.connect(
                 lambda _, k=entry.id: self.goto(k))
         self.search.textChanged.connect(self._on_search)
-        self.search.returnPressed.connect(lambda: None)
 
     # ================= 页签切换 =================
     def goto(self, page, session_id=None, provider_id=None):
@@ -464,43 +466,37 @@ class MainWindow(FramelessWindow):
         title.setAlignment(Qt.AlignCenter)
         v.addWidget(title)
 
-        # 模板下拉（W1-C0 / v3.25）：与会话面板的模板下拉同源双向同步
-        tpl_row = QHBoxLayout()
-        tpl_row.setSpacing(10)
-        tpl_row.addStretch(1)
-        self.home_tpl = ComboBox(home)
-        self.home_tpl.setFixedHeight(38)
-        self.home_tpl.setMinimumWidth(420)
-        self.home_tpl.setCursor(Qt.PointingHandCursor)
-        self.home_tpl.currentIndexChanged.connect(self._on_home_tpl)
-        tpl_row.addWidget(self.home_tpl, 3)
-        spacer = QWidget(home)
-        spacer.setFixedWidth(96)
-        tpl_row.addWidget(spacer)
-        tpl_row.addStretch(1)
-        v.addLayout(tpl_row)
-
+        # 双行输入控件（W1-C14 / v3.39）：第一行纯编辑区，第二行左侧「Enter 发送…」
+        # 提示、右侧模板下拉。旧版把下拉单独摆一行、右侧留一块 96px 空占位去跟发送
+        # 按钮对齐——窗口宽度一变就错位，而且「提示」「下拉」「输入」三样各占一行，
+        # 视线要在三行之间来回跳。并成一块后，输入与选模板在同一个框里。
         row = QHBoxLayout()
         row.setSpacing(10)
         row.addStretch(1)
-        self.home_input = QLineEdit(home, objectName="HomeInput")
-        self.home_input.setPlaceholderText("输入问题，Enter 发送…")
-        self.home_input.setFixedHeight(46)
-        self.home_input.setMinimumWidth(420)
-        self.home_input.returnPressed.connect(self._ask_from_home)
-        row.addWidget(self.home_input, 3)
+        self.home_field = SearchField(
+            home, mode="double",
+            placeholder="输入问题，Enter 发送…",
+            # 提示只留两条最常用的：三件事挤一行时，窗口一窄就先省掉最后一条，
+            # 被省掉的那条等于没写（划词入口在空态说明与设置页里都有）。
+            hint="Enter 发送 · Alt+Space 快速提问")
+        self.home_field.setMinimumWidth(420)
+        self.home_field.setMaximumWidth(760)
+        self.home_field.setFocusPolicy(Qt.StrongFocus)
+        self.home_field.submitted.connect(lambda _t: self._ask_from_home())
+        row.addWidget(self.home_field, 4)
         self.home_send = QPushButton("提问", home, objectName="Primary")
-        self.home_send.setFixedHeight(46)
+        self.home_send.setFixedHeight(44)
         self.home_send.setFixedWidth(96)
         self.home_send.clicked.connect(self._ask_from_home)
-        row.addWidget(self.home_send)
+        row.addWidget(self.home_send, 0, Qt.AlignVCenter)
         row.addStretch(1)
         v.addLayout(row)
 
-        hint = QLabel("Enter 发送 · Alt+Space 快速提问 · 划词 Alt+Q",
-                      home, objectName="HomeHint")
-        hint.setAlignment(Qt.AlignCenter)
-        v.addWidget(hint)
+        # 旧字段继续指向同一个控件：home_input 是编辑区、home_tpl 是框内下拉，
+        # 外部调用点（含自检）不必跟着改名字。
+        self.home_input = self.home_field.line
+        self.home_tpl = self.home_field.combo
+        self.home_tpl.currentIndexChanged.connect(self._on_home_tpl)
 
         # 进列表的显式入口（W1-C13 / v3.36）：从前首页态只能靠「在搜索框敲字」才
         # 跳得到会话列表，等于没有入口。无记录时整枚按钮不显示，不摆死按钮。

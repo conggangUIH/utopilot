@@ -1024,6 +1024,83 @@ def test_elide_label_keeps_full_text():
     lb.close()
 
 
+def test_search_field_modes():
+    """单行 / 双行输入框的版式契约（IN-1~IN-6）。
+
+    这两版式最容易「看着差不多、实际各走各的」：单行的下拉必须真的落在**框内**最右
+    侧（掉到框外就变成两个并排控件），双行的下拉必须落在**编辑区下方**那一行（跑回
+    第一行就又变成单行）。这类错位不会报错，只能量几何。
+    """
+    from PyQt5.QtCore import QPoint, Qt
+    from PyQt5.QtWidgets import QVBoxLayout, QWidget
+    from app.ui.widgets import SearchField
+
+    host = QWidget()
+    host.resize(640, 300)
+    v = QVBoxLayout(host)
+    v.setContentsMargins(10, 10, 10, 10)
+    v.setSpacing(12)
+
+    single = SearchField(host, mode="single", placeholder="输入问题", combo_width=150)
+    single.combo.addItem("💬 通用问答", "t1")
+    v.addWidget(single)
+
+    double = SearchField(host, mode="double", placeholder="输入问题", hint="Enter 发送")
+    double.combo.addItem("💬 通用问答", "t1")
+    v.addWidget(double)
+
+    plain = SearchField(host, mode="single", show_combo=False, placeholder="搜索问答内容")
+    v.addWidget(plain)
+
+    host.setAttribute(Qt.WA_DontShowOnScreen, True)
+    host.show()
+    app.processEvents()
+
+    # 单行：下拉在框内、贴最右，与编辑区同一水平带
+    r = single.rect()
+    c = single.combo.geometry()
+    assert r.contains(c), f"单行下拉跑到框外：{c} / {r}"
+    assert c.right() > r.width() - 12, f"单行下拉没贴右：{c.right()} / {r.width()}"
+    mid_y = single.line.geometry().center().y()
+    assert abs(mid_y - c.center().y()) <= 3, (mid_y, c.center().y())
+
+    # 双行：下拉在第二行（编辑区下方），提示在它左侧且不重叠
+    foot_top = double._foot.mapTo(double, QPoint(0, 0)).y()
+    c2 = double.combo.geometry()
+    assert foot_top >= double.ROW_H, f"第二行被压在编辑区内：{foot_top} < {double.ROW_H}"
+    assert double.hint.geometry().right() <= c2.left(), "提示与下拉重叠"
+    assert c2.right() > double._foot.width() - 16, f"双行下拉没贴右：{c2.right()}"
+    assert double.rect().contains(double.combo.mapTo(double, QPoint(0, 0))), "下拉超出外壳"
+    # 编辑区是主角：第一行不被第二行挤扁（QLineEdit 的 sizeHint 只有 20 出头）
+    assert double.line.height() >= double.ROW_H - 2, double.line.height()
+
+    # 单行没有提示行；显式关掉下拉时不建 combo（顶栏搜索只要输入）
+    assert single.hint is None, "单行不该有第二行提示"
+    assert plain.combo is None, "关掉下拉却建了 combo"
+    assert plain.text() == "" and plain.placeholderText() == "搜索问答内容"
+
+    # 提示语就是 placeholder：空内容才算「提示」，输入后让位给正文
+    single.setText("你好")
+    assert single.text() == "你好"
+    single.clear()
+    assert single.text() == "" and single.placeholderText() == "输入问题"
+
+    # 焦点态落在外壳上（不是内部控件自己亮一下，那样就成了框里套框）。
+    # 离屏平台拿不到窗口激活、focusWidget 恒为 None，只能盯样式契约 ——
+    # 属性选择器一旦被写丢，控件就退回「点了没反应」，而这种失效不报错。
+    assert single.property("focused") is False, "未聚焦却标成聚焦"
+    qss = theme.stylesheet("dark")
+    assert '#SearchField[focused="true"]' in qss, "焦点态样式丢了"
+    assert '#SearchField[flat="true"]' in qss, "flat 样式丢了"
+
+    # flat：快速条整条就是输入区，外壳不画边框（否则框里套框）
+    assert SearchField(host, flat=True).property("flat") is True
+
+    host.close()
+    host.deleteLater()
+    app.processEvents()
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -1067,6 +1144,7 @@ def main():
     check("文字不被硬切", test_no_clipped_text)
     check("全量扫描无文字超框", test_text_fits_after_layout)
     check("省略可回看", test_elide_label_keeps_full_text)
+    check("单行 / 双行输入框", test_search_field_modes)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

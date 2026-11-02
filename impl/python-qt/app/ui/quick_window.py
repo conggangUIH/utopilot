@@ -6,12 +6,11 @@
 from PyQt5.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPainterPath
 from PyQt5.QtWidgets import (
-    QApplication, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QVBoxLayout, QWidget,
+    QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
 from .. import brand, config, store, theme
-from .widgets import ComboBox
+from .widgets import SearchField
 
 H = 72
 RADIUS = 16
@@ -50,17 +49,17 @@ class QuickWindow(QWidget):
         badge = brand.badge(30, self.bar)
         h.addWidget(badge)
 
-        self.tpl = ComboBox(self.bar)
-        self.tpl.setFixedWidth(150)
-        self.tpl.setCursor(Qt.PointingHandCursor)
-        h.addWidget(self.tpl)
-
-        self.input = QLineEdit(self.bar)
-        self.input.setObjectName("QuickInput")
-        self.input.setPlaceholderText(self._placeholder)
-        self.input.returnPressed.connect(self._do_submit)
+        # 单行版（IN-2）：提示在左、输入即消失，模板下拉贴在框内最右侧。
+        # 与主窗会话态追问条、顶栏搜索同一个控件 —— 三处「输入一条问题」的样子
+        # 一模一样，用户不必每换个场景就重新认一次框。
+        self.field = SearchField(
+            self.bar, mode="single", h=44, placeholder=self._placeholder, flat=True,
+            combo_width=150, combo_min_width=110)
+        self.field.submitted.connect(lambda _t: self._do_submit())
+        self.tpl = self.field.combo
+        self.input = self.field.line
         self.input.textChanged.connect(self._sync_send)
-        h.addWidget(self.input, 1)
+        h.addWidget(self.field, 1)
 
         self.send = QPushButton("↵", self.bar, objectName="QuickSend")
         self.send.setFixedSize(40, 40)

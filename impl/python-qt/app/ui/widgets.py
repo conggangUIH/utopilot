@@ -1,10 +1,11 @@
 """通用 UI 组件：进度圈 / 阶段条 / 进度条 / 空态 / 结果卡片 / 会话记录视图。"""
-from PyQt5.QtCore import QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PyQt5.QtWidgets import (
-    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-    QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyleOptionComboBox,
-    QStylePainter, QStyledItemDelegate, QTextBrowser, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle,
+    QStyleOptionComboBox, QStylePainter, QStyledItemDelegate, QTextBrowser,
+    QVBoxLayout, QWidget,
 )
 
 from .. import mdrender, theme
@@ -1220,3 +1221,181 @@ class CardGrid(QScrollArea):
         cols = max(1, min(3, self.viewport().width() // self.MIN_COL))
         if cols != self._cols:
             self.relayout()
+
+
+class SearchField(QFrame):
+    """单行 / 双行两种版式的输入控件（PRD v3.39 / IN-1~IN-4）。
+
+    **单行**（`mode="single"`）：一行内解决 —— 文字从最左侧起，提示语就是
+    placeholder（开始输入即消失），模板下拉贴在**框内最右侧**，只以一条 1px 竖线
+    与正文相隔。用于紧凑场合：会话态底部追问条、顶栏搜索（`show_combo=False`
+    时不放下拉）。
+
+    **双行**（`mode="double"`）：第一行是纯编辑区，第二行左侧提示、右侧模板下拉。
+    用于首页大输入 —— 模板选择不再单独占一行，也不必与输入框手工对齐（旧版把
+    下拉放在输入框上方、右侧留一块 96px 的空占位去对齐，窗口一变就错位）。
+
+    外壳画边框与圆角，内部的 line / combo 一律去边框透明底：焦点态是**整块**
+    亮主色边框，而不是框里再套一个自己亮一下的小框。所以外壳必须自己盯焦点
+    （子控件拿到 / 失去焦点都要重新算），否则点进输入框时外壳毫无反应。
+    """
+
+    textChanged = pyqtSignal(str)
+    submitted = pyqtSignal(str)
+    template_changed = pyqtSignal(int)
+
+    H_SINGLE = 44
+    ROW_H = 46          # 双行模式第一行（编辑区）固定高：编辑区是主角，不该被第二行挤扁
+    H_DOUBLE = ROW_H + 1 + 33
+
+    def __init__(self, parent=None, mode="single", show_combo=True, placeholder="",
+                 hint="", line_cls=None, combo_width=168, combo_min_width=120, h=None,
+                 flat=False):
+        super().__init__(parent)
+        self.setObjectName("SearchField")
+        self.mode = mode
+        self._focused = False
+        self._flat = flat
+        self.setProperty("mode", mode)
+        self.setProperty("flat", flat)
+        self.setProperty("focused", False)
+        self.setFixedHeight(h or (self.H_SINGLE if mode == "single" else self.H_DOUBLE))
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # ---------- 第一行：编辑区（单行时右侧挂下拉） ----------
+        self._row = QWidget(self)
+        er = QHBoxLayout(self._row)
+        er.setContentsMargins(16, 0, 8 if (show_combo and mode == "single") else 14, 0)
+        er.setSpacing(0)
+        self.line = (line_cls or QLineEdit)(self._row)
+        self.line.setPlaceholderText(placeholder)
+        self.line.setFrame(False)
+        # QLineEdit 默认垂直 Fixed：只按 sizeHint（约 16px）居中，点击区与视觉高度
+        # 都只剩一条缝，双行模式下第一行更是空出大半。这里让它吃满行高。
+        self.line.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.line.installEventFilter(self)
+        self.line.textChanged.connect(self.textChanged)
+        self.line.returnPressed.connect(self._emit_submit)
+        er.addWidget(self.line, 1)
+
+        self.combo = None
+        self._sep = None
+        if show_combo and mode == "single":
+            self._sep = QFrame(self._row, objectName="FieldSep")
+            self._sep.setFixedWidth(1)
+            self._sep.setFixedHeight(18)
+            er.addWidget(self._sep)
+            self.combo = self._make_combo(self._row, combo_width, combo_min_width)
+            er.addWidget(self.combo)
+        if mode == "single":
+            outer.addWidget(self._row, 1)
+        else:
+            # 双行时两行都参与拉伸会按 sizeHint 分配：QLineEdit 的 sizeHint 高只有
+            # 20 出头，第二行反而吃掉大半 —— 编辑区被挤成一条缝，提示行倒很宽敞。
+            # 第一行必须写死高度，剩下的归第二行。
+            self._row.setFixedHeight(self.ROW_H)
+            outer.addWidget(self._row, 0)
+
+        # ---------- 双行：分隔线 + 第二行（左提示 / 右下拉） ----------
+        self.hint = None
+        if mode == "double":
+            div = QFrame(self, objectName="FieldDivider")
+            div.setFixedHeight(1)
+            outer.addWidget(div)
+
+            self._foot = QWidget(self)
+            self._foot.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            fr = QHBoxLayout(self._foot)
+            fr.setContentsMargins(16, 0, 8, 0)
+            fr.setSpacing(14)
+            self.hint = ElideLabel(hint, self._foot, objectName="SearchHint")
+            fr.addWidget(self.hint, 1)
+            if show_combo:
+                self.combo = self._make_combo(self._foot, combo_width, combo_min_width)
+                fr.addWidget(self.combo, 0)
+            else:
+                # 无下拉时也保留右侧留白，hint 不会被压到最后 1px
+                fr.addSpacing(4)
+            outer.addWidget(self._foot, 1)
+
+        self._watch_focus()
+
+    # ---------- 构造辅助 ----------
+    def _make_combo(self, parent, width, min_width):
+        c = ComboBox(parent)
+        c.setCursor(Qt.PointingHandCursor)
+        c.setFixedHeight(28)
+        c.setMinimumWidth(min_width)
+        c.setFixedWidth(width)
+        c.installEventFilter(self)
+        c.currentIndexChanged.connect(self.template_changed)
+        return c
+
+    def _watch_focus(self):
+        # 外壳不接收焦点（它只是个框），焦点落在内部控件上时靠事件过滤器感知
+        for w in (self.line, self.combo):
+            if w is not None:
+                w.installEventFilter(self)
+        for w in (self.hint,) if self.hint is not None else ():
+            w.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    # ---------- 焦点态 ----------
+    def eventFilter(self, obj, e):
+        if e.type() in (QEvent.FocusIn, QEvent.FocusOut):
+            # FocusOut 发生时新控件还没拿到焦点，同步判断必然误判成「已失焦」，
+            # 于是框闪一下再亮回来；推迟到事件循环下一拍统一判定。
+            QTimer.singleShot(0, self._sync_focus)
+        return super().eventFilter(obj, e)
+
+    def _sync_focus(self):
+        w = QApplication.focusWidget()
+        on = w is not None and (w is self.line or w is self.combo or self.isAncestorOf(w))
+        if on == self._focused or self._flat:
+            return          # flat（快速条整条是输入区）时外壳不画框，亮边框会变成框里套框
+        self._focused = on
+        self.setProperty("focused", on)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def mousePressEvent(self, e):
+        # 点框内空白（左侧内边距、双行第二行的提示区）也把光标送进编辑区
+        self.line.setFocus()
+        super().mousePressEvent(e)
+
+    # ---------- 对外转发：把它当 QLineEdit 用 ----------
+    def _emit_submit(self):
+        self.submitted.emit(self.line.text())
+
+    def text(self):
+        return self.line.text()
+
+    def setText(self, t):
+        self.line.setText(t)
+
+    def clear(self):
+        self.line.clear()
+
+    def selectAll(self):
+        self.line.selectAll()
+
+    def setFocus(self, reason=Qt.OtherFocusReason):
+        self.line.setFocus(reason)
+
+    def placeholderText(self):
+        return self.line.placeholderText()
+
+    def setPlaceholderText(self, t):
+        self.line.setPlaceholderText(t)
+
+    def setClearButtonEnabled(self, on):
+        self.line.setClearButtonEnabled(on)
+
+    def setHint(self, text):
+        """更新第二行左侧提示（单行模式无提示行，调用即忽略）。"""
+        if self.hint is not None:
+            self.hint.setText(text)

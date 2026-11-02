@@ -9,13 +9,12 @@
 """
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
 from .. import config, errors, router, store, theme
 from ..worker import ChatWorker
-from .widgets import ComboBox, PhaseBar, TranscriptView
+from .widgets import PhaseBar, SearchField, TranscriptView
 
 
 class ChatPanel(QWidget):
@@ -55,14 +54,16 @@ class ChatPanel(QWidget):
         ib = QHBoxLayout(self.input_bar)
         ib.setContentsMargins(12, 8, 12, 8)
         ib.setSpacing(8)
-        self.tpl = ComboBox(self.input_bar)
-        self.tpl.setFixedWidth(150)
-        self.tpl.setCursor(Qt.PointingHandCursor)
-        ib.addWidget(self.tpl)
-        self.input = QLineEdit(self.input_bar)
-        self.input.setPlaceholderText("继续追问…（Enter 发送）")
-        self.input.returnPressed.connect(self._on_enter)
-        ib.addWidget(self.input, 1)
+        # 单行版（IN-2）：提示在左、开始输入即消失，模板下拉贴在框内最右侧。
+        # 旧版把下拉摆在输入框左边，读一眼像是「先选模板再提问」——顺序反了；
+        # 而且下拉与输入框是两个各带边框的控件，52px 高的条里像两块拼图。
+        self.field = SearchField(
+            self.input_bar, mode="single", h=36, placeholder="继续追问…（Enter 发送）",
+            combo_width=150, combo_min_width=110)
+        self.field.submitted.connect(lambda _t: self._on_enter())
+        ib.addWidget(self.field, 1)
+        self.tpl = self.field.combo
+        self.input = self.field.line
         self.send = QPushButton("发送", self.input_bar, objectName="Primary")
         self.send.setFixedWidth(84)
         self.send.clicked.connect(self._on_send_clicked)

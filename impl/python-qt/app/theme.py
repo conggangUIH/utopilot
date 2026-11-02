@@ -14,6 +14,7 @@ _ASSETS = Path(__file__).resolve().parent / "assets"
 
 LIGHT = dict(
     bg="#F5F7FB", card="#FFFFFF", text="#1F2430", sub="#6B7280", border="#E8EBF2",
+    divider="#DCE1EE",
     primary="#4F6BFF", accent="#7C5CFF", primaryh="#4058E0",
     hover="#F0F3FF", activebg="#EEF1FF", inputbg="#FFFFFF",
     danger="#E5484D", dangerf="#B3261E", dangerbg="#FDECEC", warn="#E8833A", warnbg="#FDF1E4",
@@ -25,6 +26,7 @@ LIGHT = dict(
 
 DARK = dict(
     bg="#151922", card="#1E2330", text="#E6E9F0", sub="#9AA3B2", border="#2A3142",
+    divider="#39415A",
     primary="#6E8BFF", accent="#8E7BFF", primaryh="#5878F0",
     hover="#262D3C", activebg="#2A3346", inputbg="#1B2130",
     danger="#FF6B6F", dangerf="#FF9A9D", dangerbg="#3A2326", warn="#F0A05A", warnbg="#3A2E22",
@@ -355,6 +357,33 @@ QLineEdit#HomeInput {
 }
 QLineEdit#HomeInput:focus { border: 1px solid $primary; background: $inputbg; }
 #HomeHint { color: $sub; font-size: 12px; }
+
+/* ---------- 单行 / 双行输入控件（PRD v3.39 / IN-1~IN-4） ---------- */
+/* 边框与圆角画在**外壳**上，内部的 line / combo 一律透明去边框：
+   焦点态是整块亮主色，而不是框里再套一个自己亮一下的小框（TH-6）。 */
+#SearchField { background: $inputbg; border: 1px solid $border; border-radius: 12px; }
+#SearchField[focused="true"] { border: 1px solid $primary; }
+/* flat：外壳本身就是整块输入区（快速条），再画一层框就成了框里套框 */
+#SearchField[flat="true"], #SearchField[flat="true"][focused="true"] {
+    background: transparent; border: none;
+}
+#SearchField QLineEdit {
+    background: transparent; border: none; border-radius: 0px;
+    padding: 0px; color: $text; font-size: 14px;
+}
+#SearchField QLineEdit:focus { border: none; }
+/* 框内下拉：只留文字与箭头，右侧不写 padding —— 箭头自己占 18px。
+   文字用正文色而不是次级色：它是可点的控件，不是说明文字（$sub 会被读成禁用）。 */
+#SearchField QComboBox {
+    background: transparent; border: none; border-radius: 0px;
+    padding: 0px 2px 0px 12px; color: $text; font-size: 12.5px;
+}
+#SearchField QComboBox:hover { color: $primary; }
+#SearchField QComboBox::drop-down { border: none; width: 18px; }
+#SearchField QComboBox::down-arrow { image: url("$chev_down"); width: 10px; height: 10px; }
+#FieldSep { background: $divider; }
+#FieldDivider { background: $divider; }
+#SearchHint { color: $sub; font-size: 12px; }
 
 /* ---------- 收藏页详情（W1-F10 / v3.22） ---------- */
 #FavTitle { font-size: 15px; font-weight: 600; color: $text; }
