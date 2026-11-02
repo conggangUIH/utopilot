@@ -15,7 +15,7 @@ from PyQt5.QtWidgets import (
 
 from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
 from ...ui.dialogs import ConfirmDialog, InputDialog
-from ...ui.widgets import EmptyState, TwoLineDelegate
+from ...ui.widgets import ElideLabel, EmptyState, TwoLineDelegate
 from .data import (
     NoteRepo, display_title, from_json, from_markdown, plain_preview,
     safe_filename, sub_line, to_markdown, unique_name,
@@ -91,7 +91,7 @@ class NotesPage(ListDetailPage):
         self.list.itemSelectionChanged.connect(self._on_select)
         self.list.customContextMenuRequested.connect(self._menu)
 
-        self.count = QLabel("", self, objectName="AppCount")
+        self.count = ElideLabel("", self, objectName="AppCount", natural=True)
         self.left_footer.addWidget(self.count)
         self.left_footer.addStretch(1)
         btn_all = QPushButton("导出全部", self, objectName="GhostMini")

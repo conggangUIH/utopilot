@@ -43,7 +43,7 @@ python-qt/
 ├─ tools/
 │  └─ scaffold_app.py      应用脚手架（list / new）
 ├─ tests/
-│  └─ check_apps.py        组件化平台离屏自检（25 项）
+│  └─ check_apps.py        组件化平台离屏自检（27 项）
 └─ app/
    ├─ config.py            路径、默认值与运行参数（超时 / 并发 / 重试）
    ├─ store.py             JSON 存储（原子写）+ Key 加密
@@ -192,7 +192,7 @@ DEFAULTS = [
 
 ## 自检
 
-组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切，共 25 项）：
+组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描），共 27 项）：
 
 ```bat
 .venv\Scripts\python.exe tests\check_apps.py

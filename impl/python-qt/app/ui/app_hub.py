@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+    QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
     QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -417,10 +417,14 @@ class AppHubPanel(QWidget):
                            page, objectName="Tiny"))
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.path_edit = QLineEdit(str(self.data_dir), page)
-        self.path_edit.setReadOnly(True)
-        self.path_edit.setFixedHeight(32)
-        row.addWidget(self.path_edit, 1)
+        # 路径比这一栏宽得多，只读输入框只能停在开头、末级目录永远看不见（TH-20）。
+        # 与设置页同一个做法：中间省略保留盘符与末级目录，全文挂 tooltip，
+        # 复制走右边的按钮拿到的才是完整路径。
+        self.path_label = ElideLabel(str(self.data_dir), page,
+                                     objectName="Tiny", mode=Qt.ElideMiddle)
+        self.path_label.setMinimumWidth(80)
+        self.path_label.setMinimumHeight(32)
+        row.addWidget(self.path_label, 1)
         b_copy = QPushButton("复制路径", page, objectName="GhostMini")
         b_copy.clicked.connect(self._copy_path)
         row.addWidget(b_copy)

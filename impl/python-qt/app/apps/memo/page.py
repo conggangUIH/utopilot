@@ -157,7 +157,7 @@ class MemoPage(ListDetailPage):
         self.list.itemSelectionChanged.connect(self._on_select)
         self.list.customContextMenuRequested.connect(self._menu)
 
-        self.count = QLabel("", self, objectName="AppCount")
+        self.count = ElideLabel("", self, objectName="AppCount", natural=True)
         self.left_footer.addWidget(self.count)
         self.left_footer.addStretch(1)
         btn_import = QPushButton("导入", self, objectName="GhostMini")
@@ -270,10 +270,13 @@ class MemoPage(ListDetailPage):
         self._loading = False
 
         total, open_n = len(self.repo.all()), self.repo.open_count()
+        # 左栏底栏只剩 ~176px（还要放导入/导出），「0 条未完成 · 共 0 条」实测 182px
+        # 装不下，1120 宽下也会被省略成「3 条未…」。去掉量词后约 120px，常规即可完整显示；
+        # 条数涨到五六位时仍由 ElideLabel 兜底（省略 + 全文 tooltip）。
         if q:
-            self.count.setText(f"命中 {len(rows)} / 共 {total} 条")
+            self.count.setText(f"命中 {len(rows)} · 共 {total}")
         else:
-            self.count.setText(f"{open_n} 条未完成 · 共 {total} 条")
+            self.count.setText(f"未完成 {open_n} · 共 {total}")
 
         ids = [m["id"] for m in rows]
         target = select or self._cur_id

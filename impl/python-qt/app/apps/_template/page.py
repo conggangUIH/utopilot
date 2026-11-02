@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (
 from ...core.storage import new_id, now_ms
 from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
 from ...ui.dialogs import ConfirmDialog
-from ...ui.widgets import EmptyState, TwoLineDelegate
+from ...ui.widgets import ElideLabel, EmptyState, TwoLineDelegate
 
 
 class AppPage(ListDetailPage):
@@ -53,7 +53,7 @@ class AppPage(ListDetailPage):
         self.left_header.addStretch(1)
         self.list.setItemDelegate(TwoLineDelegate(self.list))
         self.list.itemSelectionChanged.connect(self._on_select)
-        self.count = QLabel("", self, objectName="AppCount")
+        self.count = ElideLabel("", self, objectName="AppCount", natural=True)
         self.left_footer.addWidget(self.count)
 
         self.stack = QStackedWidget(self)

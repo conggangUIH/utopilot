@@ -271,13 +271,38 @@ class ElideLabel(QLabel):
     `mode` 选省略位置：标题用 `ElideRight`（保留开头），路径用 `ElideMiddle`
     （保留盘符与末级目录，中间省略）——路径从右往左硬切会把最有信息量的末段
     目录名切掉，只剩一长串没用的前缀。
+
+    省略一旦发生就自动挂全文 tooltip（TH-20）：省略号只是「告诉你后面还有」，
+    真的被省掉的内容必须能回看，否则就是把信息藏起来了。
+
+    `natural=True` 用于「按文字自然宽、空间不够才省略」的场景（计数、状态行）。
+    默认的 `Ignored` 策略在 `QHBoxLayout` 里 sizeHint 被无视，stretch=0 时会分到
+    0 宽，文字直接消失——比硬切还糟。
     """
 
-    def __init__(self, text="", parent=None, mode=Qt.ElideRight, **kw):
+    def __init__(self, text="", parent=None, mode=Qt.ElideRight, natural=False, **kw):
         super().__init__(text, parent, **kw)
         self._full = text or ""
         self._mode = mode
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._natural = natural
+        if natural:
+            self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        else:
+            self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._apply()
+
+    def sizeHint(self):
+        # 省略后 text() 变短，默认 sizeHint 会跟着缩水 → 布局越给越少 → 永久锁死在
+        # 「未完成 …」。sizeHint 必须按全文算，宽度变化只由布局决定。
+        if self._natural and self._full:
+            fm = self.fontMetrics()
+            return QSize(fm.horizontalAdvance(self._full) + 2, super().sizeHint().height())
+        return super().sizeHint()
+
+    def minimumSizeHint(self):
+        if self._natural:
+            return QSize(0, super().minimumSizeHint().height())
+        return super().minimumSizeHint()
 
     def setText(self, text):
         self._full = text or ""
@@ -298,6 +323,7 @@ class ElideLabel(QLabel):
         out = self.fontMetrics().elidedText(self._full, self._mode, w)
         if out != super().text():
             super().setText(out)
+        self.setToolTip(self._full if out != self._full else "")
 
 
 class EmptyState(QWidget):

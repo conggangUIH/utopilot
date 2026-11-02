@@ -701,6 +701,118 @@ def test_no_clipped_text():
     assert cb.width() < cb.fontMetrics().horizontalAdvance(opt.currentText)
     cb.close()
 
+    # 7) 左栏计数条：底栏只剩一百多像素，文案得自己短到放得下——写成
+    #    「0 条未完成 · 共 0 条」实测 182px，1120 宽下仍被省略成「3 条未…」。
+    #    ElideLabel 只是兜底，不能当成「文案可以随便长」的许可证。
+    w = MainWindow(_Ctl())
+    w.resize(1120, 742)
+    w.show()
+    w.goto("memo")
+    app.processEvents()
+    pg = w._pages["memo"]
+    for i in range(3):
+        pg.repo.create("买菜 %d" % i)
+    pg.refresh()
+    app.processEvents()
+    for label, text in (("常规", ""), ("搜索", "菜")):
+        pg.on_search(text)
+        app.processEvents()
+        assert pg.count.text() == pg.count.full_text(), (
+            f"备忘录{label}态计数被省略：{pg.count.text()!r}"
+            f"（全文 {pg.count.full_text()!r}）")
+    w.close()
+
+
+def test_text_fits_after_layout():
+    """全量扫描：任意页、任意面板分区、三档窗口宽度下，可见控件的文字都不得超框。
+
+    上一项是「已知四处」的定点断言；这一项不预设位置，把整棵树走一遍，将来新加
+    控件也逃不掉。会自己省略的控件（ElideLabel / ComboBox）与可滚动的文本控件
+    （QLineEdit 等）跳过宽度检查——但它们必须满足各自的可回看条件：
+    ElideLabel 真的省略了却拿不到全文，就是把信息藏起来，同样算失败。
+    """
+    import math
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import (QAbstractButton, QComboBox, QLabel, QLineEdit,
+                                 QPlainTextEdit, QTextEdit, QWidget)
+    from app.ui.main_window import MainWindow
+    from app.ui.widgets import ComboBox, ElideLabel
+
+    SCROLLABLE = (QLineEdit, QPlainTextEdit, QTextEdit)   # 内部可滚动，文字不丢
+    bad = []
+
+    def text_of(x):
+        if isinstance(x, SCROLLABLE) or isinstance(x, QComboBox):
+            return ""
+        if isinstance(x, (QLabel, QAbstractButton)):
+            return x.text()
+        return ""
+
+    def scan(where):
+        for x in w.findChildren(QWidget):
+            if not x.isVisibleTo(w):
+                continue
+            if isinstance(x, ElideLabel):
+                full, shown = x.full_text(), x.text()
+                if full and shown != full and not x.toolTip():
+                    bad.append(f"{where} 「{full[:24]}」省略了却没有全文 tooltip")
+                continue
+            t = text_of(x)
+            if not t:
+                continue
+            t = re.sub(r"<[^>]+>", "", t)
+            if isinstance(x, QLabel) and x.wordWrap():
+                continue          # 折行标签：宽度不够就换行，高度由布局给足
+            fm = x.fontMetrics()
+            need = fm.horizontalAdvance(t)
+            if isinstance(x, QAbstractButton):
+                need += x.style().pixelMetric(x.style().PM_ButtonMargin, None, x) * 2 + 8
+            avail = x.contentsRect().width()
+            if need > avail + 1:
+                bad.append(f"{where} {type(x).__name__}#{x.objectName()} "
+                           f"「{t[:24]}」需 {need}px，只有 {avail}px")
+
+    w = MainWindow(_Ctl())
+    w.setAttribute(Qt.WA_DontShowOnScreen, True)
+    w.show()
+    pages = list(w.nav_btns.keys())
+    assert len(pages) >= 7, pages
+    for size in ((1120, 742), (980, 660), (900, 600)):
+        w.resize(*size)
+        app.processEvents()
+        tag = f"{w.width()}x{w.height()}"
+        for p in pages:
+            w.goto(p)
+            app.processEvents()
+            scan(f"{tag}:{p}")
+        for aid in ("chat", "notes", "memo"):
+            for part in (0, 1, 2):
+                w.open_app_hub(aid, part)
+                app.processEvents()
+                scan(f"{tag}:panel:{aid}:{part}")
+            w.close_app_hub()
+        app.processEvents()
+
+    w.close()
+    assert not bad, "文字被硬切 %d 处：\n    " % len(bad) + "\n    ".join(bad[:8])
+
+
+def test_elide_label_keeps_full_text():
+    """省略必须可回看：ElideLabel 省略后 tooltip 是全文，放得下时不留 tooltip。"""
+    from app.ui.widgets import ElideLabel
+    long = "这是一个足够长到必须在窄控件里被省略的文本内容，用来验证 tooltip 行为"
+    lb = ElideLabel(long)
+    lb.resize(120, 24)
+    lb.show()
+    app.processEvents()
+    assert lb.text().endswith("…"), f"没有省略：{lb.text()!r}"
+    assert lb.toolTip() == long, "省略后 tooltip 不是全文"
+    lb.resize(2000, 24)
+    app.processEvents()
+    assert lb.text() == long, "放得下却没还原全文"
+    assert not lb.toolTip(), "没省略还挂着 tooltip，会打扰"
+    lb.close()
+
 
 def main():
     print("组件化平台自检")
@@ -738,6 +850,8 @@ def main():
     check("设置界面按声明渲染", test_settings_ui_renders)
     print("[8] 文字与图标")
     check("文字不被硬切", test_no_clipped_text)
+    check("全量扫描无文字超框", test_text_fits_after_layout)
+    check("省略可回看", test_elide_label_keeps_full_text)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
