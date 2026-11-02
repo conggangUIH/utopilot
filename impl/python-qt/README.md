@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.32，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.34，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -56,6 +56,8 @@ python-qt/
    ├─ search.py            关键字检索与命中摘要（会话 / 收藏共用）
    ├─ mdrender.py          Markdown → HTML（适配 QTextBrowser，内联样式随主题）
    ├─ theme.py             亮/暗 token 与全局 QSS
+   ├─ brand.py             品牌标识渲染（TH-16：只从 assets/*.svg 出图）
+   ├─ assets/              随主题取色的 SVG（logo / 箭头 / 对勾），禁止 PNG（TH-7）
    ├─ capture.py           划词捕获（Ctrl+C + 剪贴板还原）
    ├─ hotkeys.py           全局热键（keyboard 库，注册失败会回报）
    ├─ autostart.py         开机自启（注册表 Run）
@@ -119,6 +121,10 @@ python -m venv .venv
 ```
 
 生成 `app/apps/reading/` 后重启即出现在导航；契约与规则见 [`docs/APP-PLATFORM.md`](../../docs/APP-PLATFORM.md)。
+
+> **本期不新增应用**（PRD §18.8）：现有「问答 / 笔记 / 备忘录」已足够验证平台契约。真要加，先过四条准入判据——
+> 数据全在本地、条目几千以内、AI 只需读文本出文本、界面能装进「左列表 + 右详情」；任一条不成立，
+> 该补的是内核能力，而不是在应用层绕过它。脚手架仍可用于验证契约或做原型。
 
 ### 应用的提示词（`prompts.py`）
 
@@ -212,3 +218,5 @@ DEFAULTS = [
 - 全局热键与划词发送依赖 `keyboard` 库（Windows 低层键盘钩子，通常无需管理员权限）。
 - 划词捕获通过向前台窗口发送 `Ctrl+C` 并还原剪贴板实现，对个别拒绝复制的应用可能失效（此时快速条正常打开并提示）。
 - 无边框窗口在 Windows 缩放下若出现边缘热区偏移，属于 DPI 换算问题，见 PRD 第 17 章风险项。
+- **数据规模**：全部数据是单实例 JSON（整份读入 → 改 → 原子写），按「个人本地工具、单应用几千条以内」设计；上万条后每次保存都会序列化全量，输入会有顿挫。超了要先改存储（分片或本地数据库），不是调参能解决的（PRD §15 / §17）。
+- **导航宽度是应用数量的天花板**：侧栏固定 220px，`#NavItem` 不省略（只有 tooltip），约 9–10 项就挤。应用再多需先做导航分组 / 可折叠，属宿主 UI 改造（PRD §17）。

@@ -1,8 +1,10 @@
 # uTopilot 产品需求文档（PRD）
 
-> 版本：v3.33 ｜ 日期：2026-11-02 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
+> 版本：v3.34 ｜ 日期：2026-11-02 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
 > 产品名：**uTopilot**（工程名 / 数据目录名沿用 `uih.topilot`，不随产品名变更）
 > 目标实现：**Python + PyQt5**（Electron 版已归档至 `archive/electron/`，不再演进）
+>
+> v3.34 变更：**文档与工程现状对齐（不含新功能）**——连续几版都在改行为，章节里的「目录结构 / 数据目录 / 导航关系」还停在 v3.28 的样子，看文档会以为宿主只有几列文件。① §2.3 目录树补全平台内核与应用资产的真实文件（`core/prompts.py`、`core/settings.py`、`ui/app_hub.py`、`ui/app_settings.py`、`ui/prompt_dialog.py`、`ui/error_window.py`、`brand.py`、`tests/check_apps.py`），并把「哪个是宿主、哪个是内核、哪个是应用」在树里标注清楚；② §2.4 与 §14.4 补齐 `error_policy.json`、`data/apps/<id>/prompts.json`、`data/apps/<id>/settings.json` 三份落盘文件——它们是用户可见、可手工改的契约，不能只在 §18 的叙述里出现；③ §3.2 导航关系图的「提示词模板」改为「应用」，与 v3.29 的 AL-1 一致；④ §17 补两条真实天花板（侧栏 220px 写死、单实例 JSON 全量读写）；⑤ §18.8 补「新增应用准入判据」并明确**本期不再新增应用**。
 >
 > v3.33 变更：**把「文字不被硬切」从定点断言升级成全量扫描 + 省略可回看**——上一轮只修了实测到的四处，这次把扫描器固化成自检：任意页、任意面板分区、三档窗口宽度下遍历整棵控件树，逐控件比对文字宽度与可用宽度（`tests/check_apps.py::test_text_fits_after_layout`，自检 25→27 项）。扫出三类遗留：① 备忘录左栏计数 `#AppCount` 写死文案「0 条未完成 · 共 0 条」实测 182px、底栏只给 176px，1120 宽下也被切掉末字；② 应用面板「数据」分区的路径是只读 `QLineEdit`，只能停在开头、末级目录永远看不见（与设置页不一致）；③ `ElideLabel` 在 `QHBoxLayout` 里 `stretch=0` 时按 `Ignored` 策略会分到 0 宽，文字直接消失——比硬切更糟，且省略后 `text()` 变短会让 `sizeHint` 缩水、布局越给越少，永久锁死在「未完成 …」。新增 TH-20（省略必须可回看；省略组件不得塌成 0 宽；计数类文案要短到放得下），并补 §16.8 验收。
 >
@@ -131,51 +133,85 @@ Windows 桌面端 AI 助手。核心价值是**最低摩擦地获得严谨答案
 
 ### 2.3 目录结构（重构后）
 
+分层只有一条硬线：**宿主（`ui/` + `main.py`）→ 内核（`core/`）← 应用（`apps/<id>/`）**。
+内核不认识任何具体应用，也不依赖 `app.ui`；应用不持有 `Controller`（APP-R10）。
+
 ```
 impl/python-qt/
-├─ main.py                      # Controller：Boot / 托盘 / 热键 / 窗口编排
+├─ main.py                      # 宿主：Controller（Boot / 托盘 / 热键 / 窗口编排 / 交接）
 ├─ tools/
-│  └─ scaffold_app.py           # 应用脚手架：一键生成新组件应用（PRD §18 APP-R9）
+│  └─ scaffold_app.py           # 应用脚手架：一键生成新组件应用（APP-R9）
+├─ tests/
+│  └─ check_apps.py             # 离屏自检（27 项）：契约 / 持久化 / 导航 / 提示词 / 设置 / 文字完整性
 ├─ app/
-│  ├─ config.py                 # 常量、路径、默认值、超时与重试参数
-│  ├─ store.py                  # JSON 存储 + API Key 加密
-│  ├─ templates.py              # 内置模板 + answer_contract + 出厂 Provider
-│  ├─ llm.py                    # OpenAI 兼容客户端（列表 / 探测 / 流式）
-│  ├─ probe.py                  # 全量探测 + 延迟测量（并发）
+│  ├─ __init__.py
+│  ├─ config.py                 # 常量、路径、默认值、超时与重试参数、错误行为对照表
+│  ├─ store.py                  # 全局 JSON 存储（原子写）+ API Key 加密
+│  ├─ templates.py              # 7 个内置问答模板 + LEGACY_PROMPTS + answer_contract + 出厂 Provider
+│  ├─ llm.py                    # OpenAI 兼容客户端（模型列表 / 探测 / 流式）
+│  ├─ probe.py                  # 全量探测 + 延迟测量（并发 + 进度 + 取消）
 │  ├─ router.py                 # 模型自动选型 + 失败换模型重试
-│  ├─ worker.py                 # ChatWorker：问答专用（薄封装通用流式基类）
+│  ├─ worker.py                 # ChatWorker：问答专用（薄封装通用流式内核）
+│  ├─ errors.py                 # 错误文案表 + 错误策略合并（§3.9.6 / §3.9.7）
+│  ├─ search.py                 # 关键字检索与命中摘要（会话 / 收藏共用）
 │  ├─ mdrender.py               # Markdown → 主题化 HTML
-│  ├─ theme.py                  # 亮/暗 QSS 与 token
+│  ├─ theme.py                  # 亮/暗 token、全局 QSS、SVG 箭头注入
+│  ├─ brand.py                  # 品牌标识渲染（TH-16：只从 assets/*.svg 出图）
 │  ├─ capture.py / hotkeys.py / autostart.py
+│  ├─ assets/                   # 随主题取色的 SVG（logo / 箭头 / 对勾），禁止 PNG（TH-7）
 │  ├─ core/                     # 【内核】与具体应用无关的平台能力
 │  │  ├─ ai.py                  #   AI 网关：统一流式请求 + 路由 + 重试 + 错误分类
-│  │  ├─ plugin.py              #   应用契约：Manifest / AppPlugin / AppContext
+│  │  ├─ plugin.py              #   应用契约：Manifest / AppPlugin / AppContext（窄接口）
 │  │  ├─ registry.py            #   应用发现、懒加载、失败降级
-│  │  ├─ storage.py             #   应用私有原子 JSON 存储（DT-2/DT-3）
+│  │  ├─ prompts.py             #   提示词：按应用隔离、只存差异、出厂兜底（§18.5）
+│  │  ├─ settings.py            #   设置：schema 声明、类型校验裁剪、按应用落盘（§18.6）
+│  │  ├─ storage.py             #   应用私有原子 JSON 存储（DT-2/DT-4，含瞬时占用重试）
 │  │  └─ uikit.py               #   跨应用复用控件：MarkdownView / AIPanel / ListDetailPage
-│  ├─ apps/                     # 【应用】每个子目录 = 一个组件应用
+│  ├─ apps/                     # 【应用】每个子目录 = 一个组件应用（自包含：界面 + 提示词 + 设置）
 │  │  ├─ _template/             #   脚手架模板（下划线开头，不参与发现）
-│  │  ├─ notes/                 #   笔记（§18.3）
-│  │  └─ memo/                  #   备忘录（§18.4）
-│  └─ ui/
-│     ├─ chrome.py              # FramelessWindow / TitleBar / EdgeResizer
-│     ├─ widgets.py             # Spinner / ProgressLine / Toast / EmptyState / ResultCard
-│     ├─ main_window.py         # W1 主窗口（导航由注册表生成，不认识具体应用）
-│     ├─ chat_panel.py          # 问答面板（内置应用「问答」的实现）
-│     ├─ quick_window.py        # W2 快速搜索条
-│     ├─ session_window.py      # W3 单次会话窗
-│     ├─ float_ball.py          # W4 悬浮球
-│     └─ dialogs.py             # Provider / 模板编辑（同样无边框）
+│  │  ├─ notes/                 #   笔记（§18.3）：page / data / prompts / settings
+│  │  └─ memo/                  #   备忘录（§18.4）：page / data / prompts / settings
+│  └─ ui/                       # 【宿主】窗口、页面骨架与主题化控件
+│     ├─ chrome.py              #   无边框基类：自绘标题栏 / 拖动 / 双击最大化 / 边缘缩放 / 几何持久化
+│     ├─ widgets.py             #   Spinner / ProgressLine / Toast / EmptyState / TwoLineDelegate /
+│     │                         #   ElideLabel / ComboBox（自绘省略）/ safe_icon
+│     ├─ main_window.py         #   W1 主窗口（导航由注册表生成，不认识具体应用）
+│     ├─ chat_panel.py          #   问答面板（内置应用「问答」的实现）
+│     ├─ app_hub.py             #   应用面板：设置 / 提示词 / 数据 三分区（AppHubPanel，内嵌不是窗口）
+│     ├─ app_settings.py        #   SettingsForm：按应用 schema 渲染表单（列宽实测，TH-19）
+│     ├─ prompt_dialog.py       #   PromptForm：提示词编辑区
+│     ├─ quick_window.py        #   W2 快速搜索条
+│     ├─ session_window.py      #   W3 单次会话窗
+│     ├─ float_ball.py          #   W4 悬浮球
+│     ├─ error_window.py        #   W6 错误提示窗 + 栈式管理
+│     └─ dialogs.py             #   Provider / 确认 / 输入对话框（同样无边框）
 ```
 
 应用契约、生命周期与降级规则见 `docs/APP-PLATFORM.md`；新增应用不得要求修改 `main_window.py`。
 
 ### 2.4 数据目录
 
-`%APPDATA%/uih.topilot/data/`：`sessions.json`、`favorites.json`、`favorite_folders.json`、`prompt_templates.json`、`llm_providers.json`、`llm_models.json`、`settings.json`。
+`%APPDATA%/uih.topilot/data/`（可用环境变量 `UTOPILOT_DATA_DIR` 覆盖，自检与冒烟即靠它隔离）：
 
-组件应用的数据**物理隔离**在 `data/apps/<app_id>/` 下（如 `apps/notes/notes.json`、`apps/memo/memos.json`），
-删除或重置单个应用不影响问答历史；结构见 §14.4。
+| 文件 | 归属 | 说明 |
+|---|---|---|
+| `sessions.json` | 全局 | 问答会话与轮次（§14.2） |
+| `favorites.json` / `favorite_folders.json` | 全局 | 收藏条目与收藏夹 |
+| `prompt_templates.json` | 全局 | 问答模板（历史沿革，不迁移；见 PR-3） |
+| `llm_providers.json` / `llm_models.json` | 全局 | Provider 与探测结果（§14.1） |
+| `settings.json` | 全局 | 主题 / 热键 / 路由 / 窗口几何（§12） |
+| `error_policy.json` | 全局 | 错误响应策略的用户覆盖（§3.9.7 / ERR-R5），首次启动生成示例文件 |
+
+组件应用的数据与资产**物理隔离**在 `data/apps/<app_id>/` 下，删除或重置单个应用不影响问答历史：
+
+| 文件 | 说明 |
+|---|---|
+| `notes.json` / `memos.json` | 应用自己的业务数据（结构见 §14.4） |
+| `prompts.json` | 该应用提示词的用户差异（`{"overrides": {...}, "custom": [...]}`，§18.5 PR-3） |
+| `settings.json` | 该应用设置的用户差异（只存改过的 key，§18.6 AS-2） |
+
+> 三份文件都是**用户可见、可手工编辑**的契约：改坏时必须安全降级（退回出厂 + `.corrupt` 备份），
+> 不得启动失败，也不得静默丢数据（DT-3 / DT-5）。
 
 ---
 
@@ -218,10 +254,10 @@ impl/python-qt/
                               ▼
    Alt+Shift+U ─────────────► W1 主窗口（左导航 + 右内容）
                               │
-                              ├ 问答（记录 + 会话详情 + 常驻输入条）
+                              ├ 应用段（注册表生成）：问答 / 笔记 / 备忘录 …
                               ├ 收藏
                               ├ 模型管理（Provider / 探测 / 路由）
-                              ├ 提示词模板
+                              ├ 应用（应用卡片总览 → 应用面板，同一页两视图）
                               └ 设置
 
    W4 悬浮球（常驻置顶） / W5 系统托盘（常驻）
@@ -1001,6 +1037,9 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | `mainWin` | `{x,y,w,h}` | null | 主窗几何 |
 | `hasSeenTrayTip` | bool | false | 是否已提示「仍在后台运行」 |
 
+> 这张表只列**全局**设置。应用的配置项由各应用在 `settings.py` 里声明，存 `data/apps/<id>/settings.json`，
+> 不进这个文件（§18.6 / DT-8）。错误响应策略的用户覆盖另存 `error_policy.json`，也不是全局设置项（§3.9.7）。
+
 ---
 
 ## 13. 主题与视觉 Token
@@ -1037,7 +1076,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | TH-13 | **行高下限**：菜单项 ≥ 40px、下拉弹出项 37±2px、单行列表项 ≥ 38px、表格数据行 ≥ 36px、两行列表项 ≥ 58px。行高 = 字号 + 上下内边距，任何「文字几乎顶满整行」的密排都视为缺陷。`QComboBox` 弹出项的行高**必须由 item delegate 给下限**（QSS `::item` 的 `padding`/`min-height` 不参与 `sizeHint`，只写 QSS 仍会挤成 27px） |
 | TH-14 | **控件不得因尺寸策略截断内容**：设置项表单行里，输入框/下拉必须占满可用宽度（`fill`），不能只按 sizeHint 收缩成固定宽度；窗口变窄时应靠下拉折叠文案 + tooltip 兜底，而不是让文字被箭头压住或出现半截省略号 |
 | TH-15 | **列表项与卡片统一「图标 + 标题 + 描述」三段式**：图标块 24×24、圆角 7px、`activebg` 底 + 主色字（选中态改 `card` 底），内容取名称首个字母（大写）或首个汉字，中文自动跳过标点；模板卡片主图标可放大至 40×40。**缺图标时不得留空或用系统图标占位**，一律用色块 + 首字表达；图标字体缺字形（新 emoji 等）时同样回退首字，绝不允许出现方框。会话 / 收藏列表（W1-C2 / W1-F9）同样适用（v3.20 的例外自 v3.23 起取消：实际使用发现去掉图标后条目辨识度明显下降，识别价值大于减层收益） |
-| TH-16 | **品牌标识单一真源**：`design/logo/uTopilot-logo.svg`（主标）与 `design/logo/uTopilot-logo-outline.svg`（白色线稿）为唯一真源，运行时副本为 `app/assets/logo.svg` / `logo-outline.svg`；所有徽标（导航 24×24、标题栏 22×22、快速条 30×30）、悬浮球、托盘与任务栏图标一律由 `app/brand.py` 渲染 SVG 得到。**禁止**再用「渐变方块 + 文字 `U`」或程序绘制的近似图形，**禁止** PNG。深色界面用线稿版，≤32px 允许只取 U 主体（悬浮球即为此例）。
+| TH-16 | **品牌标识单一真源**：`design/logo/uTopilot-logo.svg`（主标）与 `design/logo/uTopilot-logo-outline.svg`（白色线稿）为唯一真源，运行时副本为 `app/assets/logo.svg` / `logo-outline.svg`；所有徽标（导航 24×24、标题栏 22×22、快速条 30×30）、悬浮球、托盘与任务栏图标一律由 `app/brand.py` 渲染 SVG 得到。**禁止**再用「渐变方块 + 文字 `U`」或程序绘制的近似图形，**禁止** PNG。深色界面用线稿版，≤32px 允许只取 U 主体（悬浮球即为此例）。 |
 | TH-17 | **行数型固定高度文本必须按字体度量计算**：凡是「限 N 行 + 固定像素高」的文本（卡片描述、副标题等），高度一律由真实字体度量推出（`N × fontMetrics().lineSpacing() + 余量`），**禁止**凭感觉写死像素——12.5px 字体一行实际占约 19px（含行距），写死 34px 装两行必然裁掉第二行下缘。验收手段：离屏遍历所有可见 QLabel，`heightForWidth(width)` 不得超过实际分配高度（v3.26） |
 | TH-18 | **文字不得被硬切**（v3.32）：任何展示用户文本的控件，宽度不够时必须**省略（…）**或折行，绝不允许把文字裁掉半个字。各控件落点：`QLabel` 单行走 `ElideLabel`（标题 `ElideRight`；路径 `ElideMiddle`，保留盘符与末级目录）；`QListView/QListWidget` 关闭横向滚动条并设 `ElideRight`（**开着 AsNeeded 横滚时条目按全文宽度排版，文字在视口边缘被切且没有省略号**），条目另给全文 tooltip；`QComboBox` **必须自绘省略**——Qt 非可编辑下拉用 `drawItemText` 画当前项、本身不省略，长文本会在文本框右缘断掉半截（`widgets.ComboBox.paintEvent`）；`QPushButton` 同样不省略，写死宽度的按钮（如侧栏 220px 的 `#NavItem`）必须实测文案宽度并有自检断言。**按钮的可用文字区不能看 `contentsRect()`**——QSS 的 `padding` 不改变它，必须问样式要 `SE_PushButtonContents`（实测备忘录 `⚙` 写死 28px，扣掉 `GhostMini` 左右各 9px 后只剩 10px，而字形要 13px，齿轮左右两排齿被切掉只剩中间一坨；改成 `setFixedSize(sizeHint())` 即 36px）。窗口控制按钮这类纯符号按钮一律显式 `padding: 0`，否则默认按钮边距会把 13px 的符号挤进 8px 文字区。省略后全文一律进 tooltip |
 | TH-19 | **标签列宽按声明实测，不写死**（v3.32）：设置项文案由各应用自己声明，宿主不能用固定像素列宽硬套——实测 `FIELD_LABEL_W = 76` 与「自动保存延迟」的 78px 差 2px，末字被切。列宽 = 最宽 label 实测宽度 + 6px，夹在 `[FIELD_LABEL_W, 132]`；超出上限的长文案**折行**并给 tooltip，既不裁字也不把控件挤到右边。自检须断言每条声明的 label 都装得下 |
@@ -1126,6 +1165,23 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | DT-6 | 记录 `id` 由「时间前缀 + 随机后缀」生成，天然按时间有序；时间统一为毫秒时间戳整数 |
 | DT-7 | 旧数据缺字段按默认值处理（`tags=[]`、`pinned=false`、`done=false`、`priority="normal"`），不报错 |
 
+**应用资产文件**（同目录，与业务数据同级）：只存「与出厂的差异」，出厂文案 / 默认值永远以代码为准，
+所以升级版本后未被用户改过的项会自动跟上新版：
+
+```jsonc
+// data/apps/notes/prompts.json —— 提示词差异（§18.5 PR-3）
+{ "overrides": { "polish": { "system_prompt": "…", "user_template": "…" } },
+  "custom":    [ { "id": "…", "name": "…", "kind": "template", "system_prompt": "…" } ] }
+
+// data/apps/notes/settings.json —— 设置差异（§18.6 AS-2）
+{ "autosave_ms": 1200 }
+```
+
+| 编号 | 需求 |
+|---|---|
+| DT-8 | 资产文件与业务数据同等对待：原子写；解析失败 / 结构非法时**按项**退回出厂（而不是整份清空），保留 `.corrupt` 备份并在启动自检中报出；`overrides` 里的非法 `kind` 整条作废、非法值退回兜底，绝不产生「点了没反应的死按钮」（ERR-R4 / PR-5） |
+| DT-9 | 问答模板不走这套文件：它沿用 `prompt_templates.json`，只在判定「是否改过」时与 `LEGACY_PROMPTS` 做**完全相等**比对（见 W1-T6 两条硬约束） |
+
 ---
 
 ## 15. 非功能需求
@@ -1138,6 +1194,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | 流式刷新 | 节流 80ms，单次重绘 ≤ 16ms |
 | 首字 | 依赖模型；UI 必须显示计时 |
 | 存储 | 全部本地；Key 加密（机器绑定） |
+| 数据规模 | 单应用条目 ≤ 5,000（整份 JSON 读写，超过会明显顿挫；见 §17 风险项） |
 | 隐私 | 无遥测、无外部上报；日志仅本地文件 |
 | 打包 | PyInstaller onedir，产物 ≤ 120MB |
 | 崩溃恢复 | 全局 `sys.excepthook` 写 `app.log`，不静默退出 |
@@ -1252,7 +1309,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 - [ ] 备忘录：勾选完成状态可持久化；导出 `.md` 为 checklist，重新导入得到同等条目
 - [ ] AI 动作（笔记的润色/摘要、备忘录的提取待办）使用当前路由模型流式输出，可停止；无模型时展示可执行错误 + 「去配置模型」
 - [ ] 主题切换（亮/暗）后，笔记预览与备忘录预览的颜色跟随，不残留白底黑字
-- [ ] `python tools/scaffold_app.py new demo --name 演示` 生成的应用可直接启动并出现在导航中
+- [ ] `python tools/scaffold_app.py new demo --name 演示` 生成的应用可直接启动并出现在导航中，且自带可用的 `prompts.py` / `settings.py`（应用面板里能看到提示词与设置项）
 - [ ] 「应用」页列出 问答 / 笔记 / 备忘录；点开应用卡进入**应用面板**，设置 / 提示词 / 数据三个分区可切换
 - [ ] 笔记页 `⚙` 与「应用」页点开笔记，打开的是**同一个面板**；面板提示词分区只列出润色 / 摘要 / 续写三条
 - [ ] 面板嵌在右侧内容区，全程不出现独立窗口；进入时搜索框隐藏，返回按钮按来源回退（笔记进 →「← 返回笔记」，平台进 →「← 所有应用」）
@@ -1271,7 +1328,6 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 - [ ] 手工把 `data/apps/notes/settings.json` 写成非法 JSON：启动正常，设置回到默认，目录下出现 `.corrupt` 备份
 - [ ] 问答应用面板里右键某条模板「★ 设为默认」：列表项与首页 / 会话窗两个模板下拉都带 `★`，点「＋ 新建」后下拉自动选中它（W1-T5⑧ 回归项）
 - [ ] 面板里「复制为新模板」生成副本可保存、可删除；内置模板与动作类的「删除」置灰且给出原因（W1-T2 / PR-5）
-- [ ] `python tools/scaffold_app.py new demo --name 演示` 生成的应用可直接启动并出现在导航中，且自带提示词与设置
 
 ---
 
@@ -1285,6 +1341,8 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | 划词捕获在拒绝复制的应用中失效 | 捕获为空时快速条正常打开并给出提示「未捕获到选中文本」 |
 | 单 Provider 模型全失败 | 跨 Provider 兜底（MP-31），仍失败则给可执行建议 |
 | 出厂 Provider 的 API Key 硬编码在源码中 | ✅ **已实现**（§6.1.1 MP-6~MP-9）：出厂值为占位符 `<YOUR_API_KEY>`，运行期按 env → 本地加密存储 → 空值解析；空值跳过探测并横幅引导。原先硬编码的密钥已作废，并从全部 Git 历史中清除（提交哈希已重写） |
+| **侧栏宽度是应用数量的硬天花板** | 导航写死 220px，`#NavItem` 不省略（只有 tooltip 兜底）。按现有行高，**屏幕上大约 9–10 项就开始挤**（应用段 + 系统段共 4 项固定）。应用再多不是「加个 manifest」的事：需要先做导航分组 / 可折叠，属宿主 UI 改造（暂不排期） |
+| **单实例 JSON 的规模上限** | 全局数据与应用数据都是「整份读入 → 改 → 整份原子写」，条目上万后每次保存都要序列化全量，输入会感到顿挫。当前定位是「个人本地工具、几千条以内」；超了要么分片存储，要么换本地数据库——这是架构级改动，不在本期（§15 非功能指标未承诺万级以上） |
 
 ---
 
@@ -1302,6 +1360,9 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 2. **加应用不改宿主**：新增应用 = 新增一个目录；导航、搜索、托盘、主题切换自动接入。
 3. **可降级**：任何应用损坏都不得影响启动与其他应用。
 4. **可验证**：契约是显式的（manifest + create_page），失败有明确落点。
+
+> 定位是「**能**接」，不是「**现在**接」：本期应用集合固定在问答 / 笔记 / 备忘录，
+> 新增应用需先过 §18.8 的准入判据（v3.34）。
 
 ### 18.2 平台需求
 
@@ -1410,8 +1471,21 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 
 ### 18.8 本期不做
 
+- **本期不新增应用**（v3.34 决定）：笔记与备忘录两个组件应用已足够验证平台契约；继续加应用只会放大
+  §17 的两条天花板（侧栏宽度、单实例 JSON），而不是提升产品价值。要做新应用，先过下面的准入判据。
 - 应用市场 / 第三方 zip 安装（只支持随包发布的组件应用）。
 - 应用间直接调用（如笔记一键转备忘录）——需要协作时走显式导出导入。
 - 云同步、协作、富文本（非 Markdown）编辑、附件与图片粘贴。
 - 应用自定义 AI 动作（用户在应用里新增一个按钮）：动作与提示词的对应关系先由代码固定。
 - 提示词版本历史 / 冲突合并 / 跨应用共享片段。
+
+**新增应用的准入判据（四条全「是」才动手）**：
+
+| # | 判据 | 不成立时说明什么 |
+|---|---|---|
+| 1 | 数据全部在本地 | 平台除 AI 外没有任何网络能力，也没有数据库；需要同步 / 抓取就不属于本期形态 |
+| 2 | 条目量在几千以内 | 单实例 JSON 整份读写（§17），上万条会顿挫 |
+| 3 | AI 只需「读文本 → 出文本」 | 内核没有图片输入、TTS / STT、embedding |
+| 4 | 界面能装进「左列表 + 右详情」 | `ListDetailPage` / `MarkdownView` / `AIPanel` 是既有骨架；撑不进去就要新写一套交互，等于绕开平台 |
+
+任何一条不成立，正确的动作是**补内核能力**（并把能力写进 §18.2），而不是先在应用层绕过它。
