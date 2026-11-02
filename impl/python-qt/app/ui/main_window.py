@@ -501,6 +501,17 @@ class MainWindow(FramelessWindow):
                       home, objectName="HomeHint")
         hint.setAlignment(Qt.AlignCenter)
         v.addWidget(hint)
+
+        # 进列表的显式入口（W1-C13 / v3.36）：从前首页态只能靠「在搜索框敲字」才
+        # 跳得到会话列表，等于没有入口。无记录时整枚按钮不显示，不摆死按钮。
+        hrow = QHBoxLayout()
+        hrow.addStretch(1)
+        self.home_history = QPushButton("", home, objectName="Ghost")
+        self.home_history.setCursor(Qt.PointingHandCursor)
+        self.home_history.clicked.connect(self.open_session_list)
+        hrow.addWidget(self.home_history)
+        hrow.addStretch(1)
+        v.addLayout(hrow)
         v.addStretch(6)
         return home
 
@@ -557,11 +568,33 @@ class MainWindow(FramelessWindow):
     # ---------- 首页态 / 会话态切换（W1-C0） ----------
     def _show_chat_home(self):
         self._reload_home_tpl()      # 以会话面板当前选择为准回填（双向同步之一）
+        self._sync_home_history()
         self.chat_stack.setCurrentWidget(self.home_page)
         QTimer.singleShot(0, self.home_input.setFocus)
 
     def _show_chat_conv(self):
         self.chat_stack.setCurrentWidget(self.conv_page)
+
+    def open_session_list(self):
+        """首页态 → 会话态：进列表并打开最近一条（W1-C13）。"""
+        if self.sess_list.count() == 0:
+            self.load_sessions()                  # 可能刚在别处新增/删过
+        if self.sess_list.count() == 0:
+            self.toast("还没有问答记录，先在下面提一个问题", "info")
+            return
+        self._show_chat_conv()
+        first = self.sess_list.item(0).data(Qt.UserRole)
+        if (self.chat.session or {}).get("id") != first:
+            self.select_session(first)            # 右栏直接有内容，不留半张空页
+
+    def _sync_home_history(self):
+        """首页「全部问答」入口的文案与显隐（W1-C13）：条数取全部会话，不随检索变化。"""
+        if not hasattr(self, "home_history"):
+            return
+        n = len(self._sessions)
+        self.home_history.setText(f"全部问答 · {n} 条")
+        self.home_history.setToolTip(f"打开问答列表，共 {n} 条记录")
+        self.home_history.setVisible(n > 0)       # 无记录时整枚不显示，不摆死按钮
 
     def _reload_home_tpl(self):
         """首页模板下拉与右侧会话面板同源（W1-C0 / v3.25）。"""
@@ -646,6 +679,7 @@ class MainWindow(FramelessWindow):
             "换个关键词，或点右侧「清空搜索」" if q else "在下方输入问题，或用 Alt+Space 快速提问",
         )
         self.sess_list.setVisible(shown > 0)
+        self._sync_home_history()          # 首页入口的条数跟着变（W1-C13）
         if q and shown == 0:
             self.toast(f"没有匹配「{q}」的问答", "warn")
         if self._cur_sid:

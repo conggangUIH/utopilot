@@ -279,6 +279,42 @@ def test_main_window_nav_and_search():
     w.goto("chat")
 
 
+def _clear_sessions():
+    """会话相关用例共用一套全局 sessions.json：每条用例先清干净再断言条数。"""
+    from app import store
+    for s in store.get_sessions():
+        store.delete_session(s["id"])
+
+
+def test_home_history_entry():
+    """首页态必须有进列表的显式入口（W1-C13）：有记录显示条数并可点进列表，无记录不显示。"""
+    from app import store
+    from app.ui.main_window import MainWindow
+
+    _clear_sessions()
+
+    w = MainWindow(_Ctl())
+    w.show()
+    w.goto("chat")
+    wait_until(lambda: w.chat_stack.currentWidget() is w.home_page)
+    assert w.home_history.isHidden(), "没有记录时不该摆一个点进去也空的入口"
+
+    older = store.add_session({"source": "main", "title": "入口自检较早"})
+    store.add_round(older["id"], {"question": "入口自检较早", "answer_md": "答"})
+    newer = store.add_session({"source": "main", "title": "入口自检最近"})
+    store.add_round(newer["id"], {"question": "入口自检最近", "answer_md": "答"})
+
+    w.load_sessions()
+    w._show_chat_home()
+    assert not w.home_history.isHidden(), "有记录时首页必须给进列表的入口"
+    assert "2 条" in w.home_history.text(), w.home_history.text()
+
+    w.home_history.click()
+    wait_until(lambda: w.chat_stack.currentWidget() is w.conv_page)
+    assert (w.chat.session or {}).get("id") == newer["id"], "进列表应打开最近一条"
+    assert w.sess_list.count() == 2, w.sess_list.count()
+
+
 def test_session_delete_stays_in_list():
     """删除会话后必须留在列表（W1-C4）：删当前项接续相邻一条，删非当前项不动右栏。"""
     from app import store
@@ -293,6 +329,7 @@ def test_session_delete_stays_in_list():
     old = mw.ConfirmDialog
     mw.ConfirmDialog = lambda *a, **k: _AutoOk()
     try:
+        _clear_sessions()
         sids = []
         for i in range(3):
             s = store.add_session({"source": "main", "title": f"自检会话{i + 1}"})
@@ -332,6 +369,7 @@ def test_stale_stream_lands_on_its_own_session():
     from app import store
     from app.ui import main_window as mw
 
+    _clear_sessions()
     a = store.add_session({"source": "main", "title": "串味自检A"})
     store.add_round(a["id"], {"question": "A 原问题", "answer_md": "答"})
     b = store.add_session({"source": "main", "title": "串味自检B"})
@@ -917,6 +955,7 @@ def main():
     check("无模型引导入口", test_ai_panel_no_model_guidance)
     print("[5] 宿主")
     check("导航 / 搜索 / 主题", test_main_window_nav_and_search)
+    check("首页有进列表的入口", test_home_history_entry)
     check("删除会话后留在列表", test_session_delete_stays_in_list)
     check("停止生成的答案不串会话", test_stale_stream_lands_on_its_own_session)
     check("应用反向依赖禁令", test_apps_do_not_depend_on_host)
