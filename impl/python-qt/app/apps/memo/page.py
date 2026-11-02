@@ -148,7 +148,9 @@ class MemoPage(ListDetailPage):
             rh.addWidget(b)
         rh.addStretch(1)
         btn_set = QPushButton("⚙", row, objectName="GhostMini")
-        btn_set.setFixedWidth(28)
+        # 宽度不能写死：⚙ 字形 13px + GhostMini 左右各 9px 内边距 = 31px，
+        # 原来写 28px 只留 10px 可用区，齿轮被裁掉一块（TH-18）。
+        btn_set.setFixedSize(btn_set.sizeHint())
         btn_set.setToolTip("备忘录应用设置")
         btn_set.clicked.connect(self.open_settings)
         rh.addWidget(btn_set)

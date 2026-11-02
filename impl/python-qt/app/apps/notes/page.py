@@ -82,7 +82,9 @@ class NotesPage(ListDetailPage):
         btn_import.clicked.connect(self.import_notes)
         self.left_header.addWidget(btn_import)
         btn_set = QPushButton("⚙", self, objectName="GhostMini")
-        btn_set.setFixedWidth(32)
+        # 同备忘录：按 sizeHint（字形 + QSS 内边距）给宽，不写死 32px 这种
+        # 「刚好够、改个字号就切」的魔数（TH-18）。
+        btn_set.setFixedSize(btn_set.sizeHint())
         btn_set.setToolTip("笔记应用设置")
         btn_set.clicked.connect(self.open_settings)
         self.left_header.addWidget(btn_set)

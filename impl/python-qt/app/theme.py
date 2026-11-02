@@ -66,7 +66,7 @@ QToolTip { background: $card; color: $text; border: 1px solid $border; padding: 
 #TitleSub { color: $sub; font-size: 12px; }
 QPushButton#WinBtn, QPushButton#WinBtnClose {
     background: transparent; border: none; color: $sub; font-size: 13px;
-    border-radius: 6px;
+    border-radius: 6px; padding: 0;
 }
 QPushButton#WinBtn:hover { background: $hover; color: $text; }
 QPushButton#WinBtnClose:hover { background: $danger; color: #ffffff; }

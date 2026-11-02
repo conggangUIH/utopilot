@@ -734,7 +734,8 @@ def test_text_fits_after_layout():
     import math
     from PyQt5.QtCore import Qt
     from PyQt5.QtWidgets import (QAbstractButton, QComboBox, QLabel, QLineEdit,
-                                 QPlainTextEdit, QTextEdit, QWidget)
+                                 QPlainTextEdit, QPushButton, QStyle, QStyleOptionButton,
+                                 QTextEdit, QWidget)
     from app.ui.main_window import MainWindow
     from app.ui.widgets import ComboBox, ElideLabel
 
@@ -765,9 +766,15 @@ def test_text_fits_after_layout():
                 continue          # 折行标签：宽度不够就换行，高度由布局给足
             fm = x.fontMetrics()
             need = fm.horizontalAdvance(t)
-            if isinstance(x, QAbstractButton):
-                need += x.style().pixelMetric(x.style().PM_ButtonMargin, None, x) * 2 + 8
-            avail = x.contentsRect().width()
+            if isinstance(x, QPushButton):
+                # QSS 的 padding 不体现在 contentsRect 上，必须问样式要
+                # 「文字区」——否则 GhostMini 左右各 9px 被算漏，写死 28px 的
+                # ⚙ 按钮（可用区只剩 10px、字形 13px）会被判成合格。
+                opt = QStyleOptionButton()
+                x.initStyleOption(opt)
+                avail = x.style().subElementRect(QStyle.SE_PushButtonContents, opt, x).width()
+            else:
+                avail = x.contentsRect().width()
             if need > avail + 1:
                 bad.append(f"{where} {type(x).__name__}#{x.objectName()} "
                            f"「{t[:24]}」需 {need}px，只有 {avail}px")
