@@ -75,6 +75,8 @@ QPushButton#GhostMini {
 }
 QPushButton#GhostMini:hover { background: $hover; color: $primary; }
 QPushButton#GhostMini:checked { background: $activebg; color: $primary; }
+/* 不可用的幽灵按钮必须「看得出不可用」，否则用户会一直点它 */
+QPushButton#GhostMini:disabled { color: $sub; background: transparent; }
 /* 带下拉菜单的幽灵按钮（✨ AI）：不画系统菜单指示箭头 */
 QPushButton#GhostMini::menu-indicator { image: none; width: 0px; }
 
@@ -369,6 +371,8 @@ QLineEdit#HomeInput:focus { border: 1px solid $primary; background: $inputbg; }
 #TplBadge { color: $sub; font-size: 11px; background: $tablehead; border-radius: 4px; padding: 1px 6px; }
 #TplCard[selected="true"] #TplBadge { background: $card; color: $primary; }
 #TplBadgeDefault { font-size: 11px; font-weight: 600; color: $primary; background: $activebg; border-radius: 4px; padding: 1px 6px; }
+#TplBadgeChanged { font-size: 11px; color: $warn; background: $tablehead; border-radius: 4px; padding: 1px 6px; }
+#TplCard[selected="true"] #TplBadgeChanged { background: $card; }
 
 /* ---------- 模型卡片（W6-M3） ---------- */
 #ModelCard { background: $card; border: 1px solid $border; border-radius: 10px; }

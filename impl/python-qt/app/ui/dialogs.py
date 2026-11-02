@@ -34,8 +34,8 @@ def _field(w, parent):
 
 
 class _Base(FramelessDialog):
-    def __init__(self, title, size):
-        super().__init__(None, title, min_size=size)
+    def __init__(self, title, size, parent=None):
+        super().__init__(parent, title, min_size=size)
         self.resize(*size)
         self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
         v = QVBoxLayout(self.content)

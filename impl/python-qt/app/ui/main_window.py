@@ -24,9 +24,10 @@ from .. import brand, config, errors, probe, router, search, store, theme
 from ..core import registry
 from ..core.ai import AIGateway
 from ..core.plugin import AppContext
+from ..core.prompts import PromptHub
 from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
-from .dialogs import ConfirmDialog, InputDialog, ProviderDialog, TemplateDialog
+from .dialogs import ConfirmDialog, InputDialog, ProviderDialog
 from .widgets import (
     CardGrid, ComboBox, ElideLabel, EmptyState, ModelCard, ProgressLine, Spinner,
     StarListWidget, TranscriptView, TwoLineDelegate,
@@ -55,7 +56,7 @@ class SystemPage:
 SYSTEM_PAGES = [
     SystemPage("fav", "⭐", "收藏", "收藏", "搜索收藏"),
     SystemPage("models", "🤖", "模型", "模型管理", "搜索 Provider / 模型"),
-    SystemPage("tpl", "✏️", "模板", "提示词模板", "搜索模板"),
+    SystemPage("apps", "🧩", "应用", "应用管理", "搜索应用"),
     SystemPage("set", "⚙", "设置", "设置", "", searchable=False),
 ]
 
@@ -110,6 +111,11 @@ class MainWindow(FramelessWindow):
         self._pages = {}               # id -> 已构造的页面
         self._page_index = {}          # id -> stack 索引
 
+        # ---------- 提示词中枢（PRD §18.5） ----------
+        # 提示词归属于应用而不是平台：每个应用一份，管理界面按应用分组。
+        self.prompt_hub = PromptHub([(e.id, e.name, e.icon) for e in self.app_entries])
+        self._tpl_scope = ""           # 提示词页当前筛选的应用（"" = 全部）
+
         root = QHBoxLayout(self.content)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -130,7 +136,7 @@ class MainWindow(FramelessWindow):
             "chat": self._build_chat_page(),
             "fav": self._build_fav_page(),
             "models": self._build_model_page(),
-            "tpl": self._build_tpl_page(),
+            "apps": self._build_apps_page(),
             "set": self._build_set_page_wrapped(),
         }
         for entry in self.page_entries:
@@ -146,7 +152,7 @@ class MainWindow(FramelessWindow):
         self.goto("chat")
         self.load_sessions()
         self.load_favorites()
-        self.load_templates()
+        self.load_apps()
         self.load_providers()
         if self.registry.problems:
             QTimer.singleShot(800, lambda: self.toast(
@@ -159,11 +165,14 @@ class MainWindow(FramelessWindow):
     def app_context(self, app_id):
         """组件应用的运行期上下文：只暴露窄接口，不传窗口/控制器（APP-R10）。"""
         from ..core import storage
+        from ..core.settings import AppSettings
         return AppContext(
             app_id=app_id,
             app_dir=registry.APPS_DIR / app_id,
             data_dir=storage.app_data_dir(app_id),
             ai=self.ai,
+            prompts=self.prompt_hub.store(app_id),
+            settings=AppSettings(app_id),
             _toast=self.toast,
             _open_page=lambda p: self.goto(p),
             _log=lambda t: _log_app_lines([t]),
@@ -364,8 +373,8 @@ class MainWindow(FramelessWindow):
             self._render_favs(q)
         elif self._page == "models":
             self._filter_models(q)
-        elif self._page == "tpl":
-            self._filter_tpl(q)
+        elif self._page == "apps":
+            self._filter_apps(q)
         else:
             # 组件应用：宿主只转发关键词，过滤规则归应用自己（APP-R6）
             page = self._pages.get(self._page)
@@ -542,7 +551,8 @@ class MainWindow(FramelessWindow):
         self.home_tpl.blockSignals(True)
         self.home_tpl.clear()
         for t in store.get_templates():
-            self.home_tpl.addItem(f"{t.get('icon', '💬')} {t.get('name', '')}", t.get("id"))
+            star = "★ " if t.get("is_default") else ""
+            self.home_tpl.addItem(f"{star}{t.get('icon', '💬')} {t.get('name', '')}", t.get("id"))
         i = self.home_tpl.findData(cur)
         if i < 0:
             d = store.get_default_template()
@@ -1387,172 +1397,114 @@ class MainWindow(FramelessWindow):
             QApplication.clipboard().setText(card._name_raw)
             self.toast("已复制模型名", "ok")
 
-    # ================= 模板页 =================
-    def _build_tpl_page(self):
+    # ================= 应用页（应用资产总览，PRD §18.7） =================
+    # 提示词与设置是应用资产，所以一级导航是「应用」而不是「提示词」：
+    # 点开一个应用 = 打开它的设置 / 提示词 / 数据面板（与应用内 ⚙ 同一个窗口）。
+    def _build_apps_page(self):
         page = QWidget(self.content)
         v = QVBoxLayout(page)
         v.setContentsMargins(18, 14, 18, 12)
         v.setSpacing(10)
         row = QHBoxLayout()
-        row.addWidget(QLabel("全部模板", page, objectName="SectionTitle"))
-        self.tpl_count = QLabel("", page, objectName="Tiny")
-        row.addWidget(self.tpl_count)
+        row.addWidget(QLabel("应用", page, objectName="SectionTitle"))
+        self.apps_count = QLabel("", page, objectName="Tiny")
+        row.addWidget(self.apps_count)
         row.addStretch(1)
-        for text, obj, slot in (
-            ("＋ 新建", "GhostMini", self._add_tpl),
-            ("编辑", "GhostMini", self._edit_tpl),
-            ("删除", "GhostMini", self._del_tpl),
-        ):
-            b = QPushButton(text, page, objectName=obj)
-            b.clicked.connect(slot)
-            row.addWidget(b)
+        tip = QLabel("每个应用的设置与提示词都在它自己的面板里", page, objectName="Tiny")
+        row.addWidget(tip)
         v.addLayout(row)
 
-        self.tpl_view = CardGrid(page)
-        self.tpl_view.activated.connect(self._edit_tpl_id)
-        self.tpl_view.menu_requested.connect(self._tpl_menu)
-        v.addWidget(self.tpl_view, 1)
+        self.apps_view = CardGrid(page)
+        self.apps_view.activated.connect(lambda aid: self._open_app_hub(aid, 0))
+        self.apps_view.menu_requested.connect(self._app_menu)
+        v.addWidget(self.apps_view, 1)
         return page
 
-    def _tpl_card_item(self, t):
-        """模板卡数据：描述取「角色句 + 核心能力标题清单」，避免项目符号残留。"""
-        sp = (t.get("system_prompt") or "").strip()
-        paras = sp.split("\n\n")
-        role = paras[0].replace("\n", " ").strip()
-        caps = []
-        if len(paras) > 1:
-            for ln in paras[1].split("回答原则", 1)[0].splitlines():
-                ln = ln.strip()
-                if ln.startswith("- "):
-                    caps.append(ln[2:].split("：", 1)[0].strip())
-        if caps:
-            desc = role + "　核心能力：" + "、".join(caps)
-        else:
-            desc = sp.replace("\n", " ") or (t.get("user_template") or "")
+    def _app_card_item(self, entry):
+        store = self.prompt_hub.store(entry.id)
+        n_prompt = len(store.items())
+        n_set = len(self._app_settings(entry.id).schema())
+        try:
+            from ..core import storage
+            files = len(list(storage.app_data_dir(entry.id).glob("*.json")))
+        except OSError:
+            files = 0
+        bits = [f"{n_prompt} 条提示词"]
+        bits.append(f"{n_set} 项设置" if n_set else "无配置项")
+        bits.append(f"{files} 个数据文件" if files else "暂无数据")
         return {
-            "id": t["id"],
-            "icon": t.get("icon", "✏️"),
-            "name": t.get("name", "未命名模板"),
-            "desc": desc,
-            "builtin": bool(t.get("isBuiltin")),
-            "default": bool(t.get("is_default")),
+            "id": entry.id,
+            "icon": entry.icon,
+            "name": entry.name,
+            "desc": " · ".join(bits) + (f"　{entry.manifest.description}"
+                                        if getattr(entry.manifest, "description", "") else ""),
+            "builtin": False,
+            "default": False,
+            "changed": False,
         }
 
-    def load_templates(self):
-        items = []
-        for t in store.get_templates():
-            items.append(self._tpl_card_item(t))
-        cur = self.tpl_view.current_id() if hasattr(self, "tpl_view") else ""
-        self.tpl_view.set_items(items)
+    def load_apps(self):
+        items = [self._app_card_item(e) for e in self.app_entries]
+        cur = self.apps_view.current_id() if hasattr(self, "apps_view") else ""
+        self.apps_view.set_items(items)
         if cur:
-            self.tpl_view.select(cur)
-        self.tpl_count.setText(f"{self.tpl_view.count()} 个")
-        self.chat.reload_templates()
-        self._reload_home_tpl()
-        self._filter_tpl(self._query if self._page == "tpl" else "")
+            self.apps_view.select(cur)
+        self.apps_count.setText(f"{len(items)} 个")
+        self._filter_apps(self._query if self._page == "apps" else "")
 
-    def _filter_tpl(self, q):
+    def _filter_apps(self, q):
         toks = search.tokens(q)
-        shown = self.tpl_view.filter(toks)
-        total = self.tpl_view.count()
-        self.tpl_count.setText(f"匹配 {shown} 项 / 共 {total} 项" if toks else f"{total} 个")
+        shown = self.apps_view.filter(toks)
+        total = self.apps_view.count()
+        self.apps_count.setText(f"匹配 {shown} 项 / 共 {total} 项" if toks else f"{total} 个")
 
-    def _tpl_by_id(self, tid):
-        return next((x for x in store.get_templates() if x["id"] == tid), None)
-
-    def _cur_tpl(self):
-        tid = self.tpl_view.current_id()
-        t = self._tpl_by_id(tid) if tid else None
-        if not t:
-            self.toast("请先选择一个模板", "warn")
-            return None
-        return t
-
-    def _tpl_menu(self, tid, pos):
-        t = self._tpl_by_id(tid)
-        if not t:
+    def _app_menu(self, app_id, pos):
+        entry = self._entry(app_id)
+        if entry is None:
             return
-        self.tpl_view.select(tid)
         m = QMenu(self)
-        m.addAction("编辑…").triggered.connect(lambda: self._edit_tpl_id(tid))
-        m.addAction("复制为新模板").triggered.connect(lambda: self._copy_tpl(tid))
-        m.addAction("取消默认" if t.get("is_default") else "★ 设为默认").triggered.connect(
-            lambda: self._set_default_tpl(tid))
+        m.addAction("打开应用").triggered.connect(lambda: self.goto(app_id))
         m.addSeparator()
-        act = m.addAction("删除")
-        act.setEnabled(not t.get("isBuiltin"))
-        act.triggered.connect(lambda: self._del_tpl_id(tid))
+        m.addAction("设置…").triggered.connect(lambda: self._open_app_hub(app_id, 0))
+        m.addAction("提示词…").triggered.connect(lambda: self._open_app_hub(app_id, 1))
+        m.addAction("数据与位置…").triggered.connect(lambda: self._open_app_hub(app_id, 2))
         m.exec_(pos)
 
-    def _set_default_tpl(self, tid):
-        """设为 / 取消默认模板（W1-T5）。"""
-        t = self._tpl_by_id(tid)
-        if t is None:
+    def _open_app_hub(self, app_id, part=0):
+        """打开应用面板：设置 / 提示词 / 数据三处入口，窗口只有一个。"""
+        from .app_hub import AppHubDialog
+        entry = self._entry(app_id)
+        if entry is None:
             return
-        if t.get("is_default"):
-            store.set_default_template(None)
-            self.load_templates()
-            self.toast("已取消默认模板", "ok")
-        else:
-            store.set_default_template(tid)
-            self.load_templates()
-            self.toast(f"已设为默认模板「{t.get('name', '')}」，新会话将自动采用", "ok")
-        if self.chat.session is None:
-            self.chat.apply_default_template()   # 无进行中的会话时立即生效
+        d = AppHubDialog(
+            entry.name, entry.icon,
+            self.prompt_hub.store(app_id),
+            self._app_settings(app_id),
+            self._app_data_dir(app_id),
+            parent=self, part=part,
+            is_chat=(app_id == "chat"),
+            on_saved=self._after_app_saved,
+        )
+        d.exec_()
+        self._after_app_saved()
 
-    def _add_tpl(self):
-        d = TemplateDialog()
-        if d.exec_() != d.Accepted:
-            return
-        store.upsert_template(d.data())
-        self.load_templates()
-        self.toast("已保存模板", "ok")
+    def _app_data_dir(self, app_id):
+        from ..core import storage
+        return storage.app_data_dir(app_id)
 
-    def _edit_tpl(self):
-        t = self._cur_tpl()
-        if not t:
-            return
-        self._edit_tpl_id(t["id"])
+    def _app_settings(self, app_id):
+        from ..core.settings import AppSettings
+        return AppSettings(app_id)
 
-    def _edit_tpl_id(self, tid):
-        t = self._tpl_by_id(tid)
-        if not t:
-            return
-        d = TemplateDialog(t)
-        if d.exec_() != d.Accepted:
-            return
-        store.upsert_template(d.data())
-        self.load_templates()
-        self.toast("已保存模板", "ok")
-
-    def _copy_tpl(self, tid):
-        t = self._tpl_by_id(tid)
-        if not t:
-            return
-        item = {k: v for k, v in t.items() if k not in ("id", "isBuiltin")}
-        item["name"] = f"{t.get('name', '模板')} 副本"
-        store.upsert_template(item)
-        self.load_templates()
-        self.toast("已复制为新模板（可编辑副本）", "ok")
-
-    def _del_tpl(self):
-        t = self._cur_tpl()
-        if not t:
-            return
-        self._del_tpl_id(t["id"])
-
-    def _del_tpl_id(self, tid):
-        t = self._tpl_by_id(tid)
-        if not t:
-            return
-        if t.get("isBuiltin"):
-            self.toast("内置模板不可删除，可先复制再修改副本", "warn")
-            return
-        if ConfirmDialog("删除模板", f"确定删除「{t.get('name')}」吗？", "删除", self).exec_() != 1:
-            return
-        store.delete_template(tid)
-        self.load_templates()
-        self.toast("已删除", "ok")
+    def _after_app_saved(self):
+        """面板关闭后刷新受影响的地方：问答模板下拉、应用页统计、应用页配置。"""
+        self.chat.reload_templates()
+        self._reload_home_tpl()
+        if hasattr(self, "apps_view"):
+            self.load_apps()
+        page = self._pages.get(self._page)
+        if hasattr(page, "apply_settings"):
+            page.apply_settings()
 
     # ================= 设置页 =================
     # 设置项排版统一参数：标签固定列宽 + 控件统一高度，保证各行左缘与基线对齐
@@ -1609,6 +1561,22 @@ class MainWindow(FramelessWindow):
         sa.setWidget(inner)
         return sa
 
+    def _build_app_assets_card(self, page):
+        """设置页只留一句指路：应用资产在「应用」页或应用内 ⚙，不在这里重复一份。"""
+        card = QFrame(page, objectName="Card")
+        v = QVBoxLayout(card)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(8)
+        v.addWidget(QLabel("应用资产", card, objectName="SectionTitle"))
+        tip = QLabel("每个应用的提示词与设置都归它自己：在应用内点 ⚙，或在「应用」页点开应用。"
+                     "改动只影响该应用。", card, objectName="Tiny")
+        tip.setWordWrap(True)
+        v.addWidget(tip)
+        b = QPushButton("打开应用页", card, objectName="Ghost")
+        b.clicked.connect(lambda: self.goto("apps"))
+        v.addLayout(self._action_row(card, b))
+        return card
+
     def _build_set_page(self):
         page = QWidget(self.content)
         v = QVBoxLayout(page)
@@ -1631,6 +1599,9 @@ class MainWindow(FramelessWindow):
         self.autostart.stateChanged.connect(self._change_autostart)
         c1.addWidget(self._form_row(card1, "开机自启", self.autostart))
         v.addWidget(card1)
+
+        # ---------- 应用设置（每个应用自己的配置与提示词，§18.7） ----------
+        v.addWidget(self._build_app_assets_card(page))
 
         # ---------- 热键 ----------
         card2 = QFrame(page, objectName="Card")

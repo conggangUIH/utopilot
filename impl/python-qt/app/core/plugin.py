@@ -77,10 +77,21 @@ class AppContext:
     app_dir: Path
     data_dir: Path
     ai: Any                                   # core.ai.AIGateway
+    prompts: Any = None                       # core.prompts.PromptStore（按 app_id 隔离）
+    settings: Any = None                      # core.settings.AppSettings（按 app_id 隔离）
     _toast: Optional[Callable[[str, str], None]] = None
     _open_page: Optional[Callable[[str], None]] = None
     _log: Optional[Callable[[str], None]] = None
     _docs: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    def __post_init__(self):
+        # 提示词与设置永远可用：宿主没注入就按 app_id 自建（PRD §18.6 / §18.7）
+        if self.prompts is None:
+            from .prompts import PromptStore
+            self.prompts = PromptStore(self.app_id)
+        if self.settings is None:
+            from .settings import AppSettings
+            self.settings = AppSettings(self.app_id)
 
     # ---------- 宿主能力 ----------
     def toast(self, text: str, kind: str = "info"):

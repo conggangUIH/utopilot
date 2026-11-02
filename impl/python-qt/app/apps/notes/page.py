@@ -21,11 +21,6 @@ from .data import (
     safe_filename, sub_line, to_markdown, unique_name,
 )
 
-AI_SYSTEM = {
-    "polish": "你是中文写作助手。只输出改写后的正文，不要解释、不要前后缀，保留原有 Markdown 结构。",
-    "summary": "你是信息提炼助手。用 Markdown 无序列表输出 3~5 条要点，不要多余解释。",
-    "continue": "你是写作助手。承接正文最后一段继续写 2~3 段，保持语气与主题一致，只输出续写内容。",
-}
 AI_TITLE = {"polish": "润色", "summary": "摘要", "continue": "续写"}
 
 
@@ -52,8 +47,28 @@ class NotesPage(ListDetailPage):
 
         hint = self.repo.corrupt_backup()
         self.refresh()
+        self.apply_settings()
         if hint:
             self.ctx.toast(f"笔记数据损坏，已备份为 {hint.name}", "warn")
+
+    # ================= 应用设置（§18.7） =================
+    def apply_settings(self):
+        """把本应用的设置落到实际行为上（保存设置后由页面自己重新应用）。"""
+        st = self.ctx.settings
+        ms = int(st.get("autosave_ms", 800) or 800)
+        self._save_timer.setInterval(max(300, ms))
+        if not self._cur_id:
+            preview = bool(st.get("default_preview", False))
+            self._set_mode(preview)
+            self.btn_preview.setChecked(preview)
+            self.btn_edit.setChecked(not preview)
+
+    def open_settings(self):
+        """本应用的全部可调项（设置 / 提示词 / 数据）在这一个面板里。"""
+        from ...ui.app_hub import AppHubDialog
+        d = AppHubDialog("笔记", "📝", self.ctx.prompts, self.ctx.settings,
+                         self.ctx.data_dir, parent=self, on_saved=self.apply_settings)
+        d.exec_()
 
     # ================= 左栏 =================
     def _build_left(self):
@@ -66,6 +81,11 @@ class NotesPage(ListDetailPage):
         btn_import.setToolTip("导入 .md / .json 笔记")
         btn_import.clicked.connect(self.import_notes)
         self.left_header.addWidget(btn_import)
+        btn_set = QPushButton("⚙", self, objectName="GhostMini")
+        btn_set.setFixedWidth(32)
+        btn_set.setToolTip("笔记应用设置")
+        btn_set.clicked.connect(self.open_settings)
+        self.left_header.addWidget(btn_set)
 
         self.list.setItemDelegate(TwoLineDelegate(self.list))
         self.list.itemSelectionChanged.connect(self._on_select)
@@ -348,17 +368,15 @@ class NotesPage(ListDetailPage):
             self.ctx.toast("笔记还是空的，先写点内容吧", "warn")
             return
         self._flush()
-        prompt = {
-            "polish": f"请润色下面这段笔记：修正语病、让表达更通顺准确，信息不增不减。\n\n{body}",
-            "summary": f"请提炼下面这段笔记的要点：\n\n{body}",
-            "continue": f"下面是一段笔记，请承接最后一段继续写：\n\n{body}",
-        }[kind]
+        # 提示词属于本应用（app/apps/notes/prompts.py），用户可在「提示词」里逐条改写
+        item = self.ctx.prompts.get(kind) or {}
+        p = self.ctx.prompts.prompt(kind, body)
         self.ai.set_actions(
             apply_text="插入到光标" if kind != "continue" else "追加到末尾",
             second_text="替换正文" if kind in ("polish",) else "",
         )
-        self.ai.title.setText(f"AI 助手 · {AI_TITLE[kind]}")
-        self.ai.run(AI_SYSTEM[kind], prompt)
+        self.ai.title.setText(f"AI 助手 · {item.get('name') or AI_TITLE.get(kind, '')}")
+        self.ai.run(p["system"], p["user"])
 
     def _insert_ai(self, text):
         if not self._cur_id:
@@ -384,6 +402,10 @@ class NotesPage(ListDetailPage):
         self.ctx.toast("已替换正文", "ok")
 
     # ================= 导入 / 导出 =================
+    def _with_meta(self):
+        """导出是否带 front-matter（应用设置 export_frontmatter）。"""
+        return bool(self.ctx.settings.get("export_frontmatter", True))
+
     def export_current(self):
         note = self.repo.get(self._cur_id)
         if note is None:
@@ -395,7 +417,7 @@ class NotesPage(ListDetailPage):
         if not path:
             return
         try:
-            Path(path).write_text(to_markdown(note), encoding="utf-8")
+            Path(path).write_text(to_markdown(note, self._with_meta()), encoding="utf-8")
         except OSError as e:
             self.ctx.toast(f"导出失败：{e}", "error")
             return
@@ -415,7 +437,7 @@ class NotesPage(ListDetailPage):
         for n in notes:
             name = unique_name(safe_filename(display_title(n)), used) + ".md"
             try:
-                (base / name).write_text(to_markdown(n), encoding="utf-8")
+                (base / name).write_text(to_markdown(n, self._with_meta()), encoding="utf-8")
                 ok += 1
             except OSError:
                 continue

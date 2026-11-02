@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.17，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.29，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -17,15 +17,17 @@
 ## 能力
 
 - **组件化平台**（v3.28）：大模型访问收敛为内核 `core/ai.py` 的唯一入口；应用是组件——`app/apps/<id>/` 一个目录即一个应用，**新增应用不改宿主代码**。详见 [`docs/APP-PLATFORM.md`](../../docs/APP-PLATFORM.md) 与 PRD §18。
+- **应用自包含**（v3.29）：每个应用自带**提示词**（`prompts.py`，动作类由应用声明、不可增删）与**设置**（`settings.py`，声明式 schema，宿主按表渲染表单）。数据落 `data/apps/<id>/`，三样东西全归应用所有。
+- **一应用一面板**：应用页点卡片或应用内 `⚙` 都打开同一个 `AppHubDialog`（设置 / 提示词 / 数据 三分区），入口只有两个；提示词列表右键可「设为默认 / 复制为新模板 / 删除 / 恢复默认文案」。
 - **内置两个组件应用**：笔记（`notes`）与备忘录（`memo`），均支持 Markdown 编辑/预览、自动保存、Markdown 导入导出、AI 加工。
-- **脚手架**：`python tools/scaffold_app.py new <id> --name <名>` 直接生成可运行的应用骨架。
+- **脚手架**：`python tools/scaffold_app.py new <id> --name <名>` 直接生成可运行的应用骨架（含 `prompts.py` / `settings.py`）。
 - **交接流程**：快速条 → 会话窗（先 show 后 hide，防焦点回落到上一个应用）；生成中再次提问**入队**（≤3），不打断当前回合。
 - **智能探测**：一次 `GET /models` + 并发测速（默认 4 并发），记录 `ttft_ms`；进度条 `已测 n/N · 正在测 xxx`，可取消，探测期间界面不冻结。
 - **自动路由**：按探测延迟升序选模型，首选模型优先；同一 Provider 内换模型，必要时跨 Provider 兜底。
 - **失败换模型**：失败自动切下一个模型，最多重试 3 次（可设 0–5），阶段条显示 `⚠ A 无响应，切换到 B（1/3）`；全部失败给出可执行建议并弹出 W6。
 - **进度反馈**：L2 旋转圈（选模型 / 等首字计时 / 生成字数 / 重试）、L3 进度条（探测）、L1 轻提示（保存 / 复制 / 停止）。
 - **关键字检索**：会话记录（标题 + 轮次问答全文）与收藏夹（内容 + 会话标题 + 收藏夹名）实时过滤，命中摘要高亮，`匹配 N 项 / 共 M 项`，Esc 先清空再失焦，切页签保留关键词。
-- **提示词工程**：7 个内置模板 + 全局 `answer_contract`（结论先行、表格、⚠️ 注意、科学严谨）；新增内置模板启动时按 id 补齐。
+- **提示词工程**：问答应用 7 条内置模板（`kind=template`，下拉可选角色）+ 全局 `answer_contract`；笔记 / 备忘录各自声明动作类提示词。改动只存与出厂的差异，可一键恢复默认。
 - **答案渲染**：Markdown / 表格 / `json` 键值卡片 / callout，亮暗两套色值。
 - **停止生成**：按钮变「停止」，已产出内容保留落盘；无内容则删除空会话并把问题放回输入框。
 - **数据安全**：API Key 以机器绑定密钥加密（`enc::`）落盘，全部数据本地存储。
@@ -41,7 +43,7 @@ python-qt/
 ├─ tools/
 │  └─ scaffold_app.py      应用脚手架（list / new）
 ├─ tests/
-│  └─ check_apps.py        组件化平台离屏自检（12 项）
+│  └─ check_apps.py        组件化平台离屏自检（23 项）
 └─ app/
    ├─ config.py            路径、默认值与运行参数（超时 / 并发 / 重试）
    ├─ store.py             JSON 存储（原子写）+ Key 加密
@@ -61,22 +63,27 @@ python-qt/
    │  ├─ ai.py             AI 网关：流式 + 路由 + 重试 + 错误分类
    │  ├─ plugin.py         Manifest / AppPlugin / AppContext
    │  ├─ registry.py       应用发现、懒加载、失败降级
+   │  ├─ prompts.py        提示词：按应用隔离、差异存储、出厂兜底、跨应用汇总
+   │  ├─ settings.py       设置：schema 声明、类型校验裁剪、按应用落盘
    │  ├─ storage.py        应用私有原子 JSON 存储
    │  └─ uikit.py          MarkdownView / AIPanel / ListDetailPage
-   ├─ apps/                组件应用（一个目录一个应用）
-   │  ├─ _template/        脚手架模板（不参与发现）
-   │  ├─ notes/            笔记
-   │  └─ memo/             备忘录
+   ├─ apps/                组件应用（一个目录一个应用，自包含界面 + 提示词 + 设置）
+   │  ├─ _template/        脚手架模板（不参与发现，含 prompts.py / settings.py）
+   │  ├─ notes/            笔记（page / data / prompts / settings）
+   │  └─ memo/             备忘录（page / data / prompts / settings）
    └─ ui/
       ├─ chrome.py         无边框基类：自绘标题栏、拖动、双击最大化、边缘缩放、几何持久化
       ├─ widgets.py        进度圈 / 阶段条 / 进度条 / 空态 / 结果卡片 / 轮次 / 记录视图 / 两行委托
       ├─ chat_panel.py     问答面板（主窗与会话窗共用）：流式、队列、重试、落盘
-      ├─ main_window.py    主窗口：注册表驱动的导航 + 系统页 + 关键字检索
+      ├─ main_window.py    主窗口：注册表驱动的导航 + 应用页 + 系统页 + 关键字检索
+      ├─ app_hub.py        应用面板：设置 / 提示词 / 数据 三分区单窗口
+      ├─ app_settings.py   SettingsForm（按应用 schema 渲染表单）
+      ├─ prompt_dialog.py  PromptForm（名称 / 图标 / 系统提示词 / 用户模板 / 输出规范）
       ├─ quick_window.py   快速搜索条（可拖动、抖动提示、内联错误）
       ├─ session_window.py 单次会话窗（展开动画、置顶、Esc 语义）
       ├─ error_window.py   W6 错误提示窗 + 栈式管理（合并计数、自动消失）
       ├─ float_ball.py     圆形悬浮球
-      └─ dialogs.py        Provider / 模板 / 确认 / 输入对话框
+      └─ dialogs.py        Provider / 确认 / 输入对话框
 ```
 
 ## 运行
@@ -93,7 +100,7 @@ python -m venv .venv
 
 ## 组件应用
 
-导航分两段：**应用**（问答 / 笔记 / 备忘录，由注册表生成）与 **系统**（收藏 / 模型 / 模板 / 设置）。
+导航分两段：**应用**（问答 / 笔记 / 备忘录，由注册表生成）与 **系统**（收藏 / 模型 / 应用 / 设置）。
 应用页面首次进入时才构造；某个应用插件损坏只会被跳过（写 `app.log`），不影响启动。
 
 | 应用 | 数据文件 | 导入 / 导出 |
@@ -112,6 +119,57 @@ python -m venv .venv
 ```
 
 生成 `app/apps/reading/` 后重启即出现在导航；契约与规则见 [`docs/APP-PLATFORM.md`](../../docs/APP-PLATFORM.md)。
+
+### 应用的提示词（`prompts.py`）
+
+每个应用自己声明提示词，不再共享一套。两类：
+
+| 类型 | 谁来决定 | 能否增删 | 用在哪 |
+|---|---|---|---|
+| `action`（动作） | 应用 `DEFAULTS` 声明 | **不能**（按钮是写死的，删了就是死按钮） | 笔记 / 备忘录的 AI 按钮 |
+| `template`（模板） | 出厂预置 + 用户新增 | 能（出厂项只能改，不能删） | 问答的角色下拉 |
+
+页面里不要写 system 常量，改成：
+
+```python
+p = self.ctx.prompts.prompt("polish", body)   # 取「润色」这条，并把正文填进 {{input}}
+self.ai.run(p["system"], p["user"])           # 交给 AI 网关
+```
+
+`prompt(pid, body)` 返回 `{"system": ..., "user": ...}`，正文永远会被带上：用户改过 → 用改过的；
+没改过 → 出厂默认；提示词被删 / 文件损坏 → 仍返回可用的 `user`（正文原样 + 输出规范）；
+用户把 `{{input}}` 删了 → 正文自动追加到末尾。**所以 AI 按钮不会因为提示词被删而失效。**
+
+用户改动只存**差异**到 `data/apps/<id>/prompts.json`，出厂更新后未被改动的项自动跟上；面板里有「恢复默认」。
+
+### 应用的设置（`settings.py`）
+
+应用声明 schema，宿主只负责渲染和校验（`app/apps/<id>/settings.py`，与 `prompts.py::DEFAULTS` 同款列表）：
+
+```python
+DEFAULTS = [
+    {"key": "autosave_ms", "label": "自动保存延迟", "type": "int", "default": 800,
+     "min": 300, "max": 5000, "step": 100, "unit": "毫秒",
+     "hint": "停止输入多久后落盘"},
+    {"key": "export_frontmatter", "label": "导出带元信息", "type": "bool", "default": True},
+    {"key": "default_filter", "label": "默认筛选", "type": "choice", "default": "all",
+     "choices": [("all", "全部"), ("open", "未完成")]},
+]
+```
+
+支持 `bool` / `int` / `choice` / `text`。读取时逐项校验：类型不对就退回默认、数值越界就裁到边界、未知 key 直接忽略；文件坏了备份成 `.corrupt` 再重建。**新增设置项不需要动宿主一行代码。**
+
+页面里：`self.ctx.settings.get("autosave_ms")`；改了立即持久化，并在 `apply_settings()` 里让界面生效。
+
+### 入口只有一个：应用面板
+
+「应用内 ⚙」与「平台导航 → 应用 → 卡片」打开的是**同一个** `AppHubDialog`，三个分区：
+
+- **设置**：按 `settings.py` 渲染表单，底部「全部恢复默认」
+- **提示词**：列表 + 编辑区，输入即自动保存（800 ms 防抖），动作类不可删除
+- **数据**：文件路径、条目数、大小，以及「打开所在目录」
+
+「提示词」页已经从平台一级导航移除——**主人是谁，入口就在谁那**。平台导航现在只剩「应用」页，用来总览和进入各应用面板。
 
 ## 快捷键
 
@@ -133,7 +191,7 @@ python -m venv .venv
 
 ## 自检
 
-组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索）：
+组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验，共 23 项）：
 
 ```bat
 .venv\Scripts\python.exe tests\check_apps.py

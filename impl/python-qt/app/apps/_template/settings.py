@@ -1,0 +1,25 @@
+"""本应用的设置项（PRD §18.7）。
+
+声明在这里，界面自动生成（平台设置页「应用设置」+ 应用内 ⚙ 入口），
+不需要自己写表单。字段类型：bool / int / choice / text。
+
+    key       代码里用 ctx.settings.get("key") 读取
+    label     设置界面显示的名称
+    default   出厂默认（也是「恢复默认」的目标值）
+    type      bool（勾选）/ int（数字）/ choice（下拉）/ text（单行）
+    hint      一行说明，讲清「改了会怎样」
+"""
+
+DEFAULTS = [
+    {
+        "key": "autosave_ms",
+        "label": "自动保存延迟",
+        "type": "int",
+        "default": 800,
+        "min": 300,
+        "max": 5000,
+        "step": 100,
+        "unit": "毫秒",
+        "hint": "停止输入多久后落盘；切页与关闭前仍会立即保存",
+    },
+]

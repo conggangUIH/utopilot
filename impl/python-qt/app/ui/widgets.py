@@ -887,7 +887,10 @@ class TemplateCard(QFrame):
         top.addWidget(self.name, 1)
         if item.get("default"):
             top.addWidget(QLabel("★ 默认", self, objectName="TplBadgeDefault"), 0, Qt.AlignVCenter)
-        if item.get("builtin"):
+        if item.get("changed"):
+            # 用户改过出厂文案：比「内置」更值得标出来（可一键恢复默认）
+            top.addWidget(QLabel("已改", self, objectName="TplBadgeChanged"), 0, Qt.AlignVCenter)
+        elif item.get("builtin"):
             badge = QLabel("内置", self, objectName="TplBadge")
             top.addWidget(badge, 0, Qt.AlignVCenter)
         v.addLayout(top)

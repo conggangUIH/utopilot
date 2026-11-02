@@ -79,8 +79,17 @@ def _iso(ms):
     return datetime.fromtimestamp(_ms(ms) / 1000).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def to_markdown(note):
-    """导出为带 front-matter 的 Markdown（可被本应用再次导入）。"""
+def to_markdown(note, front_matter=True):
+    """导出为 Markdown。
+
+    `front_matter=False` 时只输出正文（设置项「导出带元信息」关掉的情况），
+    适合直接贴到别处；带 front-matter 的版本可被本应用完整再导入。
+    """
+    body = (note.get("body") or "").rstrip() + "\n"
+    if not front_matter:
+        title = display_title(note).replace("\n", " ").strip()
+        head = f"# {title}\n\n" if title and not body.lstrip().startswith("# ") else ""
+        return head + body
     title = display_title(note).replace("\n", " ").strip()
     meta = [
         "---",
@@ -92,8 +101,7 @@ def to_markdown(note):
     if tags:
         meta.append("tags: " + ", ".join(tags))
     meta.append("---")
-    body = note.get("body") or ""
-    return "\n".join(meta) + "\n\n" + body.rstrip() + "\n"
+    return "\n".join(meta) + "\n\n" + body
 
 
 def from_markdown(text, filename=""):

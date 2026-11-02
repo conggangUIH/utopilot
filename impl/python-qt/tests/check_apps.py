@@ -254,7 +254,7 @@ def test_main_window_nav_and_search():
     w = MainWindow(_Ctl())
     nav = list(w.nav_btns.keys())
     assert nav[:3] == ["chat", "notes", "memo"], nav
-    assert nav[3:] == ["fav", "models", "tpl", "set"], nav
+    assert nav[3:] == ["fav", "models", "apps", "set"], nav
     assert all(w.nav_btns[k].text().strip() for k in nav)
 
     w.goto("notes")
@@ -300,6 +300,191 @@ def test_data_isolation():
     assert not (config.DATA_DIR / "notes.json").exists(), "笔记不应写入全局数据目录"
 
 
+# ---------------------------------------------------------------- 提示词（§18.6）
+def test_prompt_scope_isolation():
+    from app.core.prompts import KIND_ACTION, PromptStore
+    notes, memo, chat = PromptStore("notes"), PromptStore("memo"), PromptStore("chat")
+    n_ids = [x["id"] for x in notes.items()]
+    m_ids = [x["id"] for x in memo.items()]
+    c_ids = [x["id"] for x in chat.items()]
+    assert set(n_ids) == {"polish", "summary", "continue"}, n_ids
+    assert set(m_ids) == {"extract", "tidy"}, m_ids
+    assert not (set(n_ids) | set(m_ids)) & set(c_ids), "应用提示词与问答模板串了"
+    for st in (notes, memo):
+        assert all(x["kind"] == KIND_ACTION for x in st.items()), "应用提示词类型不对"
+        assert all(x["app"] == st.app_id for x in st.items())
+    assert all(x["kind"] == "template" for x in chat.items())
+
+
+def test_prompt_override_restore():
+    from app.core.prompts import PromptStore
+    st = PromptStore("notes")
+    base = st.get("polish")
+    item = dict(base)
+    item["system_prompt"] = "你是我的私人编辑，只输出结果。"
+    st.save(item)
+    cur = st.get("polish")
+    assert cur["overridden"], "改写后未标记已改"
+    p = st.prompt("polish", "原文")
+    assert p["system"] == "你是我的私人编辑，只输出结果。", p["system"]
+    assert "原文" in p["user"], "正文未填进用户模板"
+    st.restore("polish")
+    back = st.get("polish")
+    assert not back["overridden"] and back["system_prompt"] == base["system_prompt"], back
+
+
+def test_prompt_action_protected():
+    from app.core.prompts import PromptStore
+    st = PromptStore("memo")
+    try:
+        st.save({"id": "custom_action", "kind": "action", "name": "凭空多一个",
+                 "system_prompt": "x"})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("动作类提示词被凭空新增（会变成死按钮）")
+    assert not st.remove("extract"), "动作类提示词不应被删除"
+    # 提示词彻底缺失时也不能变成死按钮：正文原样进 user
+    assert st.prompt("不存在", "正文")["user"] == "正文"
+
+
+def test_prompt_file_isolated():
+    from app import store
+    st_path = app_data_dir("notes") / "prompts.json"
+    assert st_path.exists(), "笔记提示词未落在应用私有目录"
+    ids = [x["id"] for x in store.get_templates()]
+    assert "polish" not in ids, "应用动作提示词污染了问答模板文件"
+    assert (config.DATA_DIR / "prompt_templates.json").exists(), "问答模板未落盘"
+
+
+def test_prompt_default_and_delete():
+    """默认模板（W1-T5）与删除（W1-T2）在应用面板里必须还能做到。
+
+    平台「模板页」并入问答应用面板后，这两条设置入口一度丢失 ——
+    `store.set_default_template()` 没有调用方，等于「默认模板永远设不了」。
+    """
+    from app import store
+    from app.core.prompts import PromptStore
+    chat = PromptStore("chat")
+    ids = [x["id"] for x in chat.items()]
+    assert chat.set_default(ids[1]), "问答模板应支持设为默认"
+    assert (store.get_default_template() or {}).get("id") == ids[1]
+    assert [x["id"] for x in chat.items() if x.get("is_default")] == [ids[1]], \
+        "默认模板必须唯一"
+    # 换一个：旧的自动取消
+    chat.set_default(ids[2])
+    assert [x["id"] for x in chat.items() if x.get("is_default")] == [ids[2]]
+    # 取消
+    chat.set_default("")
+    assert store.get_default_template() is None
+    # 动作类应用没有「默认」概念
+    assert PromptStore("notes").set_default("polish") is False
+
+    # 新建副本 → 可删除；内置项不可删
+    before = len(chat.items())
+    made = chat.save({"id": "", "name": "副本模板", "system_prompt": "只要结论",
+                      "user_template": "{{input}}"})
+    assert made.get("id") and len(chat.items()) == before + 1, "新建模板失败"
+    assert chat.remove(made["id"]), "自定义模板应可删除"
+    assert len(chat.items()) == before
+    assert not chat.remove(ids[0]), "内置模板应改为「恢复默认」，不该被删除"
+    assert len(store.get_templates()) == before
+
+
+def test_apps_page_and_hub():
+    """平台「应用」页 + 应用面板：一个应用一个面板，分区覆盖 设置 / 提示词 / 数据。"""
+    from app.ui.main_window import MainWindow
+    from app.ui.app_hub import AppHubDialog
+    w = MainWindow(_Ctl())
+    w.goto("apps")
+    assert w.page_title.text() == "应用管理", w.page_title.text()
+    names = [c._name_raw for c in w.apps_view._cards]
+    assert names == ["问答", "笔记", "备忘录"], names
+
+    hub = AppHubDialog("笔记", "📝", w.prompt_hub.store("notes"),
+                       w._app_settings("notes"), w._app_data_dir("notes"), parent=w)
+    assert hub.list.count() == 3, f"笔记面板提示词应只含 3 条动作，实际 {hub.list.count()}"
+    assert len(hub.part_btns) == 3 and hub.stack.count() == 3
+    assert set(hub.settings_form._widgets) == {"autosave_ms", "export_frontmatter",
+                                               "default_preview"}, "设置分区未按声明渲染"
+    hub.set_part(1)
+    assert hub.btn_save.isVisibleTo(hub)
+    hub.close()
+
+    # 问答没有配置项：设置分区不渲染表单，但仍能管理 7 条模板
+    chat_hub = AppHubDialog("问答", "💬", w.prompt_hub.store("chat"),
+                            w._app_settings("chat"), w._app_data_dir("chat"),
+                            parent=w, is_chat=True)
+    assert chat_hub.settings_form is None, "无声明却渲染了设置表单"
+    assert chat_hub.list.count() == 7, chat_hub.list.count()
+    chat_hub.close()
+
+
+# ---------------------------------------------------------------- 应用设置（§18.7）
+def test_settings_schema():
+    from app.core.settings import AppSettings
+    notes, memo = AppSettings("notes"), AppSettings("memo")
+    assert [f["key"] for f in notes.schema()] == ["autosave_ms", "export_frontmatter",
+                                                 "default_preview"]
+    assert [f["key"] for f in memo.schema()] == ["default_filter", "autosave_ms",
+                                                 "confirm_replace"]
+    assert notes.get("autosave_ms") == 800 and memo.get("default_filter") == "all"
+    assert AppSettings("chat").schema() == [], "未声明设置的应用不应凭空有配置项"
+
+
+def test_settings_validation():
+    from app.core.settings import AppSettings, SettingsError
+    st = AppSettings("notes")
+    st.set("autosave_ms", 10 ** 9)
+    assert st.get("autosave_ms") == 5000, "超上限未裁剪"
+    st.set("autosave_ms", "不是数字")
+    assert st.get("autosave_ms") == 800, "非法值未退回默认"
+    st.update({"no_such_key": 1, "default_preview": True})
+    vals = st.values()
+    assert "no_such_key" not in vals and vals["default_preview"] is True
+    try:
+        st.set("no_such_key", 1)
+    except SettingsError:
+        pass
+    else:
+        raise AssertionError("未知设置项被静默接受")
+    st.reset()
+    assert st.get("autosave_ms") == 800 and not st.get("default_preview")
+
+
+def test_settings_take_effect():
+    from app.apps.notes.page import NotesPage
+    from app.apps.notes.data import to_markdown
+    ctx = make_ctx("notes")
+    ctx.settings.update({"autosave_ms": 1200, "export_frontmatter": False})
+    page = NotesPage(ctx)
+    assert page._save_timer.interval() == 1200, "自动保存间隔没跟随设置"
+    note = page.repo.create(title="设置自检", body="正文")
+    assert not to_markdown(note, page._with_meta()).startswith("---"), "关掉元信息仍在导出 front-matter"
+    ctx.settings.update({"export_frontmatter": True})
+    assert to_markdown(note, page._with_meta()).startswith("---"), "打开元信息后未导出 front-matter"
+
+    # 设置按应用隔离：改了笔记的自动保存延迟，不会影响备忘录
+    from app.core.settings import AppSettings
+    assert AppSettings("memo").get("autosave_ms") == 800
+
+    from app.apps.memo.page import MemoPage
+    mctx = make_ctx("memo")
+    mctx.settings.update({"default_filter": "open", "autosave_ms": 600})
+    mp = MemoPage(mctx)
+    assert mp._filter == "open", mp._filter
+    assert mp._save_timer.interval() == 600
+
+
+def test_settings_ui_renders():
+    from app.core.settings import AppSettings
+    from app.ui.app_settings import SettingsForm
+    st = AppSettings("notes")
+    f = SettingsForm(st)
+    assert set(f._widgets) == {"autosave_ms", "export_frontmatter", "default_preview"}
+    assert f.values()["autosave_ms"] == int(st.get("autosave_ms")), "表单未回填已保存的值"
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -321,6 +506,18 @@ def main():
     check("导航 / 搜索 / 主题", test_main_window_nav_and_search)
     check("应用反向依赖禁令", test_apps_do_not_depend_on_host)
     check("数据目录隔离", test_data_isolation)
+    print("[6] 提示词")
+    check("按应用隔离", test_prompt_scope_isolation)
+    check("改写与恢复默认", test_prompt_override_restore)
+    check("动作类保护与兜底", test_prompt_action_protected)
+    check("落盘位置隔离", test_prompt_file_isolated)
+    check("默认模板与删除", test_prompt_default_and_delete)
+    check("应用页与应用面板", test_apps_page_and_hub)
+    print("[7] 应用设置")
+    check("声明与默认值", test_settings_schema)
+    check("越界/非法/未知键", test_settings_validation)
+    check("设置真正生效且互相隔离", test_settings_take_effect)
+    check("设置界面按声明渲染", test_settings_ui_renders)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

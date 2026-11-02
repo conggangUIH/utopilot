@@ -1,0 +1,455 @@
+"""应用面板：一个应用的设置 / 提示词 / 数据都在这一个窗口里（PRD §18.7）。
+
+入口只有两个（避免同一功能四处入口）：
+- 应用内 `⚙` —— 就近调整本应用；
+- 平台「应用」页点开应用卡 —— 同一面板，scope 锁定该应用。
+
+分区用一排可选中的幽灵按钮（QTabWidget 没有主题化样式，会退回系统原生外观，
+违反 TH-6），与提示词页的应用筛选保持同一套视觉语言。
+"""
+from pathlib import Path
+
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
+    QPushButton, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from .app_settings import SettingsForm
+from .chrome import FramelessDialog
+from .dialogs import ConfirmDialog
+from .prompt_dialog import PromptForm
+from .widgets import safe_icon
+
+PARTS = ("设置", "提示词", "数据")
+
+
+class AppHubDialog(FramelessDialog):
+    """应用级管理窗口。`on_saved` 由宿主传入，用于刷新与平台层相关的缓存。"""
+
+    def __init__(self, name, icon, prompts, settings, data_dir,
+                 parent=None, part=0, is_chat=False, on_saved=None):
+        super().__init__(parent, f"{name} · 设置", min_size=(760, 560))
+        self.resize(800, 620)
+        self.app_name = name
+        self.prompts = prompts
+        self.settings = settings
+        self.data_dir = Path(data_dir)
+        self.is_chat = is_chat
+        self.on_saved = on_saved
+
+        self._cur = ""
+        self._new = False
+        self._loading = False
+        self._saving = False      # 保存期间屏蔽列表回填，避免在信号处理中重建条目
+
+        root = QVBoxLayout(self.content)
+        root.setContentsMargins(16, 6, 16, 14)
+        root.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        ic = QLabel(safe_icon(icon, name), self.content, objectName="TplIcon")
+        ic.setFixedSize(30, 30)
+        ic.setAlignment(Qt.AlignCenter)
+        head.addWidget(ic)
+        head.addWidget(QLabel(name, self.content, objectName="SectionTitle"))
+        head.addSpacing(14)
+        self.part_btns = {}
+        for i, label in enumerate(PARTS):
+            b = QPushButton(label, self.content, objectName="GhostMini")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _c=False, k=i: self.set_part(k))
+            self.part_btns[i] = b
+            head.addWidget(b)
+        head.addStretch(1)
+        root.addLayout(head)
+
+        line = QFrame(self.content, objectName="NavDivider")
+        line.setFixedHeight(1)
+        root.addWidget(line)
+
+        self.stack = QStackedWidget(self.content)
+        self.stack.addWidget(self._build_settings_part())
+        self.stack.addWidget(self._build_prompts_part())
+        self.stack.addWidget(self._build_data_part())
+        root.addWidget(self.stack, 1)
+
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        self.state = QLabel("", self.content, objectName="Tiny")
+        foot.addWidget(self.state, 1)
+        self.btn_restore = QPushButton("恢复默认", self.content, objectName="GhostMini")
+        self.btn_restore.clicked.connect(lambda: self._restore())
+        self.btn_save = QPushButton("保存", self.content, objectName="Primary")
+        self.btn_save.clicked.connect(self._save)
+        close = QPushButton("关闭", self.content, objectName="Ghost")
+        close.clicked.connect(self.accept)
+        foot.addWidget(self.btn_restore)
+        foot.addWidget(self.btn_save)
+        foot.addWidget(close)
+        root.addLayout(foot)
+
+        self.set_part(part)
+
+    # ================= 分区 =================
+    def set_part(self, i):
+        if i != 1:
+            self._flush_prompt()          # 切走前落盘提示词，避免丢改动
+        self._part = i
+        self.stack.setCurrentIndex(i)
+        for k, b in self.part_btns.items():
+            b.setChecked(k == i)
+        self.btn_save.setVisible(i in (0, 1))
+        self.btn_restore.setVisible(i in (0, 1) and (
+            bool(self.prompts.items()) if i == 1 else bool(self.settings.schema())))
+        if i == 0:
+            self.state.setText("改完点「保存」生效")
+        elif i == 1:
+            self.state.setText("提示词改完自动保存")
+            if not self._cur and not self._new and self.list.count():
+                self.list.setCurrentRow(0)     # 首次进入才选中，避免构造期触发回填
+        else:
+            self.state.setText("")
+
+    # ---------- 设置 ----------
+    def _build_settings_part(self):
+        page = QWidget(self.content)
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 6, 0, 0)
+        v.setSpacing(8)
+        if self.settings.schema():
+            v.addWidget(QLabel("这些设置只影响本应用。", page, objectName="Tiny"))
+            self.settings_form = SettingsForm(self.settings, page)
+            v.addWidget(self.settings_form, 1)
+        else:
+            self.settings_form = None
+            v.addWidget(QLabel("本应用没有可配置项。", page, objectName="Tiny"))
+            v.addStretch(1)
+        return page
+
+    # ---------- 提示词 ----------
+    def _build_prompts_part(self):
+        page = QWidget(self.content)
+        h = QHBoxLayout(page)
+        h.setContentsMargins(0, 6, 0, 0)
+        h.setSpacing(14)
+
+        left = QWidget(page)
+        left.setFixedWidth(210)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(8)
+        self.list = QListWidget(left)
+        self.list.currentRowChanged.connect(self._on_prompt_row)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._prompt_menu)
+        lv.addWidget(self.list, 1)
+        if self.is_chat:
+            b_new = QPushButton("＋ 新建模板", left, objectName="GhostMini")
+            b_new.clicked.connect(self._new_prompt)
+            lv.addWidget(b_new)
+        tip = QLabel("右键可设为默认 / 复制 / 删除。" if self.is_chat
+                     else "页面上的每个 AI 动作各用一条提示词。", left, objectName="Tiny")
+        tip.setWordWrap(True)
+        lv.addWidget(tip)
+        h.addWidget(left)
+
+        right = QWidget(page)
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(8)
+        self.prompt_title = QLabel("", right, objectName="SectionTitle")
+        rv.addWidget(self.prompt_title)
+        self.prompt_form = PromptForm(right)
+        rv.addWidget(self.prompt_form, 1)
+        for w in (self.prompt_form.name, self.prompt_form.icon):
+            w.textEdited.connect(self._touch_prompt)
+        for w in (self.prompt_form.sys, self.prompt_form.user, self.prompt_form.out):
+            w.textChanged.connect(self._touch_prompt)
+        h.addWidget(right, 1)
+
+        self._prompt_timer = QTimer(self)
+        self._prompt_timer.setSingleShot(True)
+        self._prompt_timer.setInterval(800)
+        self._prompt_timer.timeout.connect(lambda: self._save_prompt(manual=False))
+
+        self._reload_prompts()
+        return page
+
+    def _reload_prompts(self):
+        """只重建列表，不选中 —— 选中由 set_part / 保存后显式触发。"""
+        self._loading = True
+        self.list.clear()
+        items = self.prompts.items()
+        for it in items:
+            star = "★ " if it.get("is_default") else ""
+            row = QListWidgetItem(f"{star}{it.get('icon') or '✨'}  {it.get('name')}"
+                                  + ("  ·  已改" if it.get("overridden") else ""))
+            row.setData(Qt.UserRole, it["id"])
+            self.list.addItem(row)
+        self._loading = False
+        if not items:
+            self.prompt_title.setText("未声明提示词")
+            self.prompt_form.setEnabled(False)
+        else:
+            self.prompt_form.setEnabled(True)
+        return items
+
+    # ---------- 提示词右键菜单（W1-T1/T2/T5） ----------
+    def _prompt_menu(self, pos):
+        row = self.list.itemAt(pos)
+        if row is None:
+            return
+        pid = row.data(Qt.UserRole)
+        item = self.prompts.get(pid) or {}
+        is_builtin = bool(item.get("isBuiltin"))
+        is_action = item.get("kind") == "action"
+
+        menu = QMenu(self)
+        if self.is_chat:
+            if item.get("is_default"):
+                menu.addAction("取消默认", lambda: self._set_default(""))
+            else:
+                menu.addAction("★ 设为默认", lambda: self._set_default(pid))
+            menu.addSeparator()
+            menu.addAction("复制为新模板", lambda: self._copy_prompt(pid))
+        act_del = menu.addAction("删除", lambda: self._delete_prompt(pid))
+        # 「内置不可删」「动作不可删」都禁用而不是消失，避免用户以为功能没了
+        act_del.setEnabled(not is_builtin and not is_action)
+        if not act_del.isEnabled():
+            act_del.setToolTip("动作类提示词由应用声明，内置项只能改不能删（W1-T2 / PR-5）")
+        menu.addSeparator()
+        act_restore = menu.addAction("恢复默认文案", lambda: self._restore(pid))
+        act_restore.setEnabled(is_builtin or bool(item.get("overridden")))
+        menu.exec_(self.list.viewport().mapToGlobal(pos))
+
+    def _set_default(self, pid):
+        self._flush_prompt()
+        self.prompts.set_default(pid)
+        self._reload_prompts()
+        if pid:
+            self._select_prompt(pid)
+            self.state.setText("已设为默认：新会话自动采用")
+        else:
+            self.state.setText("已取消默认模板")
+
+    def _copy_prompt(self, pid):
+        base = self.prompts.get(pid) or {}
+        if not base:
+            return
+        self._new = True
+        self._cur = ""
+        self._loading = True
+        self.list.setCurrentRow(-1)
+        self.prompt_form.load({
+            "name": f"{base.get('name') or '模板'} 副本",
+            "icon": base.get("icon") or "✏️",
+            "system_prompt": base.get("system_prompt") or "",
+            "user_template": base.get("user_template") or "{{input}}",
+            "output_schema_hint": base.get("output_schema_hint") or "",
+        })
+        self._loading = False
+        self.prompt_title.setText("复制为新模板")
+        self.state.setText("改好名称后点「保存」")
+
+    def _delete_prompt(self, pid):
+        it = self.prompts.get(pid) or {}
+        name = it.get("name") or "这条提示词"
+        if ConfirmDialog("删除提示词", f"确认删除「{name}」？删除后无法恢复。",
+                         ok_text="删除", parent=self).exec_() != 1:
+            return
+        if self.prompts.remove(pid):
+            if self._cur == pid:
+                self._cur = ""
+            self._reload_prompts()
+            if self.list.count():
+                self.list.setCurrentRow(0)
+            self.state.setText("已删除")
+        else:
+            self.state.setText("⚠ 该提示词不可删除")
+
+    def _select_prompt(self, pid):
+        """按 id 选中列表项。
+
+        选中会触发 currentRowChanged；如果此时表单内容就是该条目（保存 / 恢复后），
+        不需要再回填一次 —— 用 _loading 屏蔽，避免在信号处理里 clear 列表（会崩）。
+        """
+        for i in range(self.list.count()):
+            if self.list.item(i).data(Qt.UserRole) == pid:
+                self._loading = True
+                self.list.setCurrentRow(i)
+                self._loading = False
+                return True
+        return False
+
+    def _on_prompt_row(self, row):
+        if self._loading or self._saving or row < 0:
+            return
+        it = self.list.item(row)
+        if it is None:
+            return
+        self._flush_prompt()
+        pid = it.data(Qt.UserRole)
+        item = self.prompts.get(pid)
+        if item is None:
+            return
+        self._cur = pid
+        self._new = False
+        self._loading = True
+        self.prompt_form.load(item)
+        self._loading = False
+        self.prompt_title.setText(f"{item.get('icon') or '✨'}  {item.get('name')}")
+        self.state.setText("已改动" if item.get("overridden") else "出厂文案")
+
+    def _new_prompt(self):
+        self._flush_prompt()
+        self._new = True
+        self._cur = ""
+        self._loading = True
+        self.list.setCurrentRow(-1)
+        self.prompt_form.load({"name": "", "icon": "✏️", "system_prompt": "",
+                               "user_template": "{{input}}", "output_schema_hint": ""})
+        self._loading = False
+        self.prompt_title.setText("新建问答模板")
+        self.state.setText("填好后点「保存」")
+
+    def _touch_prompt(self):
+        if self._loading or (not self._cur and not self._new):
+            return
+        self.state.setText("正在编辑…")
+        self._prompt_timer.start()
+
+    def _flush_prompt(self):
+        if self._prompt_timer.isActive():
+            self._prompt_timer.stop()
+            self._save_prompt(manual=False)
+
+    def _save_prompt(self, manual=True):
+        if self._saving or (not self._cur and not self._new):
+            return
+        self._saving = True
+        try:
+            base = self.prompts.get(self._cur) if self._cur else {}
+            try:
+                saved = self.prompts.save(self.prompt_form.collect(base))
+            except ValueError as e:
+                self.state.setText(f"⚠ {e}")
+                return
+            self._new = False
+            self._cur = saved.get("id", self._cur)
+            self._reload_prompts()
+            self._select_prompt(self._cur)
+            if manual:
+                self.state.setText("已保存，立即生效")
+        finally:
+            self._saving = False
+
+    # ---------- 数据 ----------
+    def _build_data_part(self):
+        page = QWidget(self.content)
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 6, 0, 0)
+        v.setSpacing(10)
+        v.addWidget(QLabel("本应用的数据独立存放：删除本目录不影响问答历史与其他应用。",
+                           page, objectName="Tiny"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.path_edit = QLineEdit(str(self.data_dir), page)
+        self.path_edit.setReadOnly(True)
+        self.path_edit.setFixedHeight(32)
+        row.addWidget(self.path_edit, 1)
+        b_copy = QPushButton("复制路径", page, objectName="GhostMini")
+        b_copy.clicked.connect(self._copy_path)
+        row.addWidget(b_copy)
+        b_open = QPushButton("打开目录", page, objectName="GhostMini")
+        b_open.clicked.connect(self._open_dir)
+        row.addWidget(b_open)
+        v.addLayout(row)
+
+        self.data_info = QLabel("", page, objectName="Tiny")
+        self.data_info.setWordWrap(True)
+        v.addWidget(self.data_info)
+        v.addSpacing(6)
+        note = QLabel("这些都是纯文本 JSON：可直接复制备份，换机时把整个目录拷到同一位置即可。"
+                      "删除前请先在应用内导出，删掉不可恢复。", page, objectName="Tiny")
+        note.setWordWrap(True)
+        v.addWidget(note)
+        v.addStretch(1)
+        self._refresh_data_info()
+        return page
+
+    def _refresh_data_info(self):
+        files, total = [], 0
+        try:
+            for f in sorted(self.data_dir.glob("*.json")):
+                size = f.stat().st_size
+                total += size
+                files.append(f"{f.name}（{size / 1024:.1f} KB）")
+        except OSError:
+            pass
+        body = "、".join(files) if files else "尚无数据文件"
+        self.data_info.setText(f"当前文件：{body}\n合计 {total / 1024:.1f} KB")
+
+    def _copy_path(self):
+        from PyQt5.QtWidgets import QApplication
+        QApplication.clipboard().setText(str(self.data_dir))
+        self.state.setText("路径已复制")
+
+    def _open_dir(self):
+        import os
+        try:
+            os.startfile(str(self.data_dir))          # noqa: S606 - Windows 打开资源管理器
+        except Exception:                             # noqa: BLE001
+            self.state.setText("无法打开目录，请手动复制路径")
+
+    # ================= 底部动作 =================
+    def _restore(self, pid=None):
+        """恢复默认：设置分区 = 全部恢复；提示词分区 = 当前（或指定）这一条。"""
+        if self._part == 0:
+            if ConfirmDialog("恢复默认", "把所有设置恢复为出厂默认值。",
+                             ok_text="恢复", parent=self).exec_() != 1:
+                return
+            self.settings_form.load(self.settings.reset())
+            self.state.setText("已恢复默认，点「保存」生效")
+            return
+        pid = pid or self._cur
+        if not pid:
+            return
+        item = self.prompts.get(pid) or {}
+        if not item.get("isBuiltin"):
+            self.state.setText("自定义条目没有出厂文案")
+            return
+        if ConfirmDialog("恢复默认", f"用出厂文案覆盖「{item.get('name')}」。",
+                         ok_text="恢复", parent=self).exec_() != 1:
+            return
+        back = self.prompts.restore(pid)
+        self._loading = True
+        self.prompt_form.load(back)
+        self._loading = False
+        self._reload_prompts()
+        self._select_prompt(pid)
+        self.state.setText("已恢复出厂文案")
+
+    def _save(self):
+        if self._part == 0 and self.settings_form is not None:
+            self.settings.update(self.settings_form.values())
+            self.state.setText("设置已保存")
+        elif self._part == 1:
+            self._save_prompt(manual=True)
+        self._notify()
+
+    def _notify(self):
+        if self.on_saved:
+            try:
+                self.on_saved()
+            except Exception:                         # noqa: BLE001 - 回调失败不影响保存结果
+                pass
+
+    def accept(self):
+        self._flush_prompt()
+        if self.settings_form is not None:
+            self.settings.update(self.settings_form.values())
+        self._notify()
+        super().accept()

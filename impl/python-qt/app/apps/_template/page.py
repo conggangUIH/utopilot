@@ -18,8 +18,6 @@ from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
 from ...ui.dialogs import ConfirmDialog
 from ...ui.widgets import EmptyState, TwoLineDelegate
 
-AI_SYSTEM = "你是信息整理助手。用 3 条以内的要点总结下面的内容，不要解释。"
-
 
 class AppPage(ListDetailPage):
     def __init__(self, ctx):
@@ -39,6 +37,12 @@ class AppPage(ListDetailPage):
         self._save_timer.setInterval(800)
         self._save_timer.timeout.connect(lambda: self._flush())
         self.refresh()
+        self.apply_settings()
+
+    # ---------- 应用设置（§18.7） ----------
+    def apply_settings(self):
+        """设置改完后宿主会调这里，让新值立刻生效（不必重启）。"""
+        self._save_timer.setInterval(max(300, int(self.ctx.settings.get("autosave_ms", 800) or 800)))
 
     # ---------- 界面 ----------
     def _build_ui(self):
@@ -72,6 +76,10 @@ class AppPage(ListDetailPage):
         self.ai_btn = QPushButton("✨ AI 摘要", pane, objectName="GhostMini")
         self.ai_btn.clicked.connect(self.run_ai)
         head.addWidget(self.ai_btn)
+        btn_set = QPushButton("⚙", pane, objectName="GhostMini")
+        btn_set.setToolTip("应用设置与提示词")
+        btn_set.clicked.connect(self.open_settings)
+        head.addWidget(btn_set)
         btn_del = QPushButton("删除", pane, objectName="Danger")
         btn_del.clicked.connect(self.delete_current)
         head.addWidget(btn_del)
@@ -221,7 +229,15 @@ class AppPage(ListDetailPage):
         if not text:
             self.ctx.toast("先写点内容", "warn")
             return
-        self.ai.run(AI_SYSTEM, text)
+        # 提示词来自本应用的 prompts.py，用户可在「提示词设置」里改写
+        p = self.ctx.prompts.prompt("summarize", text)
+        self.ai.run(p["system"], p["user"])
+
+    def open_settings(self):
+        from ...ui.app_hub import AppHubDialog
+        d = AppHubDialog("示例应用", "🧩", self.ctx.prompts, self.ctx.settings,
+                         self.ctx.data_dir, parent=self, on_saved=self.apply_settings)
+        d.exec_()
 
     def _apply_replace(self, text):
         self.editor.setPlainText(text)

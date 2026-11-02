@@ -21,12 +21,7 @@ from .data import (
     MemoRepo, display_title, from_checklist, plain_preview, sub_line, to_checklist,
 )
 
-AI_SYSTEM = {
-    "extract": "你是任务整理助手。把给定文字拆成可执行待办，用 Markdown 复选清单"
-               "（- [ ] 每条）输出，每条不超过 20 字，不要解释、不要前后缀。",
-    "tidy": "你是任务整理助手。合并重复项、按重要性排序，输出 Markdown 复选清单"
-            "（- [ ] 每条），不要解释。",
-}
+AI_TITLE = {"extract": "提取待办", "tidy": "整理归类"}
 FILTERS = [("all", "全部"), ("open", "未完成"), ("done", "已完成")]
 
 
@@ -103,8 +98,26 @@ class MemoPage(ListDetailPage):
 
         hint = self.repo.corrupt_backup()
         self.refresh()
+        self.apply_settings()
         if hint:
             self.ctx.toast(f"备忘录数据损坏，已备份为 {hint.name}", "warn")
+
+    # ================= 应用设置（§18.7） =================
+    def apply_settings(self):
+        st = self.ctx.settings
+        self._save_timer.setInterval(max(300, int(st.get("autosave_ms", 800) or 800)))
+        key = str(st.get("default_filter", "all") or "all")
+        btn = self._filter_btns.get(key)
+        if btn is not None:
+            btn.setChecked(True)
+        self.set_filter(key)
+
+    def open_settings(self):
+        """本应用的全部可调项（设置 / 提示词 / 数据）在这一个面板里。"""
+        from ...ui.app_hub import AppHubDialog
+        d = AppHubDialog("备忘录", "☑️", self.ctx.prompts, self.ctx.settings,
+                         self.ctx.data_dir, parent=self, on_saved=self.apply_settings)
+        d.exec_()
 
     # ================= 左栏 =================
     def _build_left(self):
@@ -127,14 +140,21 @@ class MemoPage(ListDetailPage):
         rh.setSpacing(4)
         self.filter_group = QButtonGroup(self)
         self.filter_group.setExclusive(True)
+        self._filter_btns = {}
         for i, (key, label) in enumerate(FILTERS):
             b = QPushButton(label, row, objectName="GhostMini")
             b.setCheckable(True)
             b.setChecked(key == "all")
             b.clicked.connect(lambda _, k=key: self.set_filter(k))
             self.filter_group.addButton(b)
+            self._filter_btns[key] = b
             rh.addWidget(b)
         rh.addStretch(1)
+        btn_set = QPushButton("⚙", row, objectName="GhostMini")
+        btn_set.setFixedWidth(28)
+        btn_set.setToolTip("备忘录应用设置")
+        btn_set.clicked.connect(self.open_settings)
+        rh.addWidget(btn_set)
         self.left_layout.insertWidget(1, row)
 
         self.list.itemSelectionChanged.connect(self._on_select)
@@ -447,9 +467,12 @@ class MemoPage(ListDetailPage):
         if not content:
             self.ctx.toast("先写点内容，AI 才知道要整理什么", "warn")
             return
-        self.ai.title.setText("AI 助手 · " + ("提取待办" if kind == "extract" else "整理归类"))
         self.ai.set_actions(apply_text="追加到正文", second_text="替换正文")
-        self.ai.run(AI_SYSTEM[kind], content)
+        # 提示词属于本应用（app/apps/memo/prompts.py），可逐条改写或恢复默认
+        item = self.ctx.prompts.get(kind) or {}
+        p = self.ctx.prompts.prompt(kind, content)
+        self.ai.title.setText(f"AI 助手 · {item.get('name') or AI_TITLE.get(kind, '')}")
+        self.ai.run(p["system"], p["user"])
 
     def _insert_ai(self, text):
         if not self._cur_id:
@@ -464,10 +487,11 @@ class MemoPage(ListDetailPage):
     def _replace_ai(self, text):
         if not self._cur_id:
             return
-        dlg = ConfirmDialog("替换正文", "将用 AI 生成的内容替换当前正文，原内容会被覆盖。",
-                            ok_text="替换", parent=self)
-        if dlg.exec_() != QDialog.Accepted:
-            return
+        if self.ctx.settings.get("confirm_replace", True):
+            dlg = ConfirmDialog("替换正文", "将用 AI 生成的内容替换当前正文，原内容会被覆盖。",
+                                ok_text="替换", parent=self)
+            if dlg.exec_() != QDialog.Accepted:
+                return
         self.editor.setPlainText(text)
         self._touch()
         self._flush()
