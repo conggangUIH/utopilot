@@ -1,10 +1,10 @@
 """通用 UI 组件：进度圈 / 阶段条 / 进度条 / 空态 / 结果卡片 / 会话记录视图。"""
 from PyQt5.QtCore import QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PyQt5.QtWidgets import (
     QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-    QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate,
-    QTextBrowser, QVBoxLayout, QWidget,
+    QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle, QStyleOptionComboBox,
+    QStylePainter, QStyledItemDelegate, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .. import mdrender, theme
@@ -28,13 +28,40 @@ class RowHeightDelegate(QStyledItemDelegate):
 
 
 class ComboBox(QComboBox):
-    """统一下拉框：弹出项行高舒适，避免密集小字（TH-13）。"""
+    """统一下拉框：弹出项行高舒适，避免密集小字（TH-13）。
+
+    另外负责**当前项的省略**：Qt 非可编辑 QComboBox 用 drawItemText 画当前文本，
+    不带 elide，名称一长就在文本框右缘被硬切——半个字留在那儿，也看不出后面还有
+    内容（v3.32 实测 150px 宽的下拉里「长提示词名称…」被切成半截）。这里让样式
+    只画背景/边框/箭头，文字自己按可用宽度画，超长以「…」收尾。
+    下拉弹出列表不受影响（仍是完整名称）。
+    """
 
     ROW_H = 34
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setItemDelegate(RowHeightDelegate(self, self.ROW_H))
+
+    def paintEvent(self, _e):
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        text = opt.currentText
+        has_icon = not opt.currentIcon.isNull()
+        p = QStylePainter(self)
+        if not has_icon:
+            opt.currentText = ""        # 文字自己画，避免样式把它硬切
+        p.drawComplexControl(QStyle.CC_ComboBox, opt)
+        # 带图标的下拉本工程还没有：那种情况交回样式画（省略也没意义，
+        # 自己画反而要重复算图标位置）
+        if has_icon or not text or self.isEditable():
+            return
+        rect = self.style().subControlRect(QStyle.CC_ComboBox, opt,
+                                           QStyle.SC_ComboBoxEditField, self)
+        rect.adjust(0, 0, -2, 0)        # 右边留 2px，省略号不贴边
+        elided = self.fontMetrics().elidedText(text, Qt.ElideRight, max(0, rect.width()))
+        p.drawItemText(rect, Qt.AlignLeft | Qt.AlignVCenter, opt.palette,
+                       self.isEnabled(), elided, QPalette.ButtonText)
 
 
 class Spinner(QWidget):
@@ -239,12 +266,43 @@ class ProgressLine(QWidget):
 
 
 class ElideLabel(QLabel):
-    """单行标题标签：宽度不足时以「…」收尾，且不撑宽父布局（TH-1）。"""
+    """单行标签：宽度不足时以「…」收尾，且不撑宽父布局（TH-1）。
 
-    def __init__(self, text="", parent=None, **kw):
+    `mode` 选省略位置：标题用 `ElideRight`（保留开头），路径用 `ElideMiddle`
+    （保留盘符与末级目录，中间省略）——路径从右往左硬切会把最有信息量的末段
+    目录名切掉，只剩一长串没用的前缀。
+
+    省略一旦发生就自动挂全文 tooltip（TH-20）：省略号只是「告诉你后面还有」，
+    真的被省掉的内容必须能回看，否则就是把信息藏起来了。
+
+    `natural=True` 用于「按文字自然宽、空间不够才省略」的场景（计数、状态行）。
+    默认的 `Ignored` 策略在 `QHBoxLayout` 里 sizeHint 被无视，stretch=0 时会分到
+    0 宽，文字直接消失——比硬切还糟。
+    """
+
+    def __init__(self, text="", parent=None, mode=Qt.ElideRight, natural=False, **kw):
         super().__init__(text, parent, **kw)
         self._full = text or ""
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._mode = mode
+        self._natural = natural
+        if natural:
+            self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        else:
+            self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._apply()
+
+    def sizeHint(self):
+        # 省略后 text() 变短，默认 sizeHint 会跟着缩水 → 布局越给越少 → 永久锁死在
+        # 「未完成 …」。sizeHint 必须按全文算，宽度变化只由布局决定。
+        if self._natural and self._full:
+            fm = self.fontMetrics()
+            return QSize(fm.horizontalAdvance(self._full) + 2, super().sizeHint().height())
+        return super().sizeHint()
+
+    def minimumSizeHint(self):
+        if self._natural:
+            return QSize(0, super().minimumSizeHint().height())
+        return super().minimumSizeHint()
 
     def setText(self, text):
         self._full = text or ""
@@ -262,9 +320,10 @@ class ElideLabel(QLabel):
         w = self.width() - 2
         if w <= 0 or not self._full:
             return
-        out = self.fontMetrics().elidedText(self._full, Qt.ElideRight, w)
+        out = self.fontMetrics().elidedText(self._full, self._mode, w)
         if out != super().text():
             super().setText(out)
+        self.setToolTip(self._full if out != self._full else "")
 
 
 class EmptyState(QWidget):
@@ -631,6 +690,8 @@ class TwoLineDelegate(QStyledItemDelegate):
     ICON_GAP = 10     # 图标与文本间距
     STAR_W = 26       # 右侧星标占位宽
     STAR = 16         # 星标字形边长
+    SUB_SLACK = 6     # sizeHint 量宽余量：paint 拿到的宽度可能比 sizeHint 时略窄，
+                      # 差几像素就会多折一行、行高不足把文字裁掉（实测 276 vs 272）
 
     def __init__(self, parent=None, sub_size=11.5, show_icon=True, show_star=False):
         super().__init__(parent)
@@ -683,7 +744,7 @@ class TwoLineDelegate(QStyledItemDelegate):
         sub = index.data(Qt.UserRole + 1) or ""
         h = self.PAD_TOP + self.TITLE_H + self.PAD_BOT
         if sub:
-            doc = self._sub_doc(sub, self._content_width(option))
+            doc = self._sub_doc(sub, self._content_width(option) - self.SUB_SLACK)
             h += self.GAP + int(round(doc.size().height()))
         width = w if w > 0 else self._content_width(option) + 2 * self.PAD_X
         return QSize(width, max(self.MIN_H, h))
@@ -802,8 +863,12 @@ def initial_of(text, fallback="·"):
 
 
 # ================= 模板卡片（PRD W1-T3） =================
-def safe_icon(icon, name):
-    """图标字体缺字形时退回首字，避免卡片上出现方框（🩻 等新 emoji 常缺）。"""
+def safe_icon(icon, name, blank=False):
+    """图标字体缺字形时退回首字，避免卡片上出现方框（🩻 等新 emoji 常缺）。
+
+    `blank=True` 时缺字形返回空串：用于「图标 + 名称」并排展示的纯文本场景
+    （列表项、编辑区标题），那里退回首字会变成「医 医学影像」，宁可不显示图标。
+    """
     from PyQt5.QtGui import QFont, QFontMetrics
 
     ch = (icon or "").strip()[:1]
@@ -811,6 +876,8 @@ def safe_icon(icon, name):
         fm = QFontMetrics(QFont("Segoe UI Emoji"))
         if fm.inFontUcs4(ord(ch)):
             return icon.strip()
+    if blank:
+        return ""
     return (name or "模").strip()[:1]
 
 
@@ -885,7 +952,10 @@ class TemplateCard(QFrame):
         top.addWidget(self.name, 1)
         if item.get("default"):
             top.addWidget(QLabel("★ 默认", self, objectName="TplBadgeDefault"), 0, Qt.AlignVCenter)
-        if item.get("builtin"):
+        if item.get("changed"):
+            # 用户改过出厂文案：比「内置」更值得标出来（可一键恢复默认）
+            top.addWidget(QLabel("自定义", self, objectName="TplBadgeChanged"), 0, Qt.AlignVCenter)
+        elif item.get("builtin"):
             badge = QLabel("内置", self, objectName="TplBadge")
             top.addWidget(badge, 0, Qt.AlignVCenter)
         v.addLayout(top)

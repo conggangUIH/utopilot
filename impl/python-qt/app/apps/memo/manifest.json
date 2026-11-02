@@ -1,0 +1,10 @@
+{
+  "id": "memo",
+  "name": "备忘录",
+  "icon": "🗒️",
+  "description": "Markdown 待办清单：快速记下、勾选完成、交给 AI 提取待办",
+  "version": "1.0.0",
+  "order": 30,
+  "searchable": true,
+  "placeholder": "搜索备忘录标题与正文"
+}

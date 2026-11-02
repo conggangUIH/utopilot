@@ -1,0 +1,350 @@
+"""提示词按应用隔离（PRD §18.6 / docs/APP-PLATFORM.md §6）。
+
+一条提示词 = **某个应用的一项能力**，不是平台的全局配置：
+
+| 应用 | 提示词 | 用途 |
+|---|---|---|
+| 问答 `chat` | `kind="template"`（7 条内置 + 用户自定义） | 用户可切换的角色模板 |
+| 笔记 `notes` | `kind="action"`（润色 / 摘要 / 续写） | 页面上的 AI 按钮各用各的 |
+| 备忘录 `memo` | `kind="action"`（提取待办 / 整理归类） | 同上 |
+
+因此提示词的**归属**是应用，存储也放在应用私有目录：
+
+    data/apps/<app_id>/prompts.json     {"overrides": {...}, "custom": [...]}
+
+问答是历史包袱：模板早就存在 `data/templates.json`，且用户可能已经改过，
+本模块对 `chat` 走委托，保持原文件不变（不迁移、不重写用户数据）。
+
+设计约束：
+- 出厂默认由应用在 `app/apps/<id>/prompts.py::DEFAULTS` 声明，本模块只读取；
+- 用户改动只存**差异**（overrides），升级出厂文案后未被改过的项自动跟着升级；
+- 动作类提示词（`kind="action"`）不允许删除或新增 —— 页面上的 AI 按钮是代码
+  写死的，凭空多一条会变成「点了没用的死条目」；只允许编辑与恢复默认。
+"""
+import importlib
+from typing import Any, Dict, List, Optional
+
+CHAT = "chat"
+KIND_TEMPLATE = "template"
+KIND_ACTION = "action"
+
+# 合并后对外的统一字段（store.templates 的字段名保持一致，避免双份结构）
+FIELDS = ("system_prompt", "user_template", "output_schema_hint")
+
+
+# ---------------------------------------------------------------- 工具
+def fill(text: str, body: str, token: str = "{{input}}") -> str:
+    """把正文填进模板。
+
+    用户手改提示词时很容易把 `{{input}}` 删掉；此时不能静默丢正文，
+    一律退化为「模板 + 空行 + 正文」（与 llm.build_messages 同一兜底）。
+    """
+    t = (text or "").strip()
+    if not t:
+        return body or ""
+    if token in t:
+        return t.replace(token, body or "")
+    return f"{t}\n\n{body}" if body else t
+
+
+def _blank(item: Dict[str, Any]) -> bool:
+    return not any((item.get(k) or "").strip() for k in FIELDS)
+
+
+def _norm(raw: Dict[str, Any], app_id: str, builtin: bool, overridden: bool = False) -> Dict[str, Any]:
+    return {
+        "id": str(raw.get("id") or "").strip(),
+        "app": app_id,
+        "kind": raw.get("kind") or KIND_TEMPLATE,
+        "name": str(raw.get("name") or "未命名提示词"),
+        "icon": str(raw.get("icon") or "✨"),
+        "system_prompt": raw.get("system_prompt") or "",
+        "user_template": raw.get("user_template") or "{{input}}",
+        "output_schema_hint": raw.get("output_schema_hint") or "",
+        "isBuiltin": bool(builtin),
+        "overridden": bool(overridden),
+    }
+
+
+def load_defaults(app_id: str) -> List[Dict[str, Any]]:
+    """读取应用的出厂默认提示词；应用没声明 / 声明有误时返回空表（不抛异常）。"""
+    if app_id == CHAT:
+        from ..templates import builtins
+        raw = builtins()
+    else:
+        try:
+            mod = importlib.import_module(f"app.apps.{app_id}.prompts")
+        except ModuleNotFoundError:
+            return []
+        except Exception:                       # noqa: BLE001 - 应用声明损坏不得影响宿主
+            return []
+        raw = getattr(mod, "DEFAULTS", None)
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out = []
+    for item in raw:
+        if not isinstance(item, dict) or not str(item.get("id") or "").strip():
+            continue
+        out.append(dict(item))
+    return out
+
+
+# ---------------------------------------------------------------- 应用视图
+class PromptStore:
+    """单个应用的提示词仓库。应用经 `ctx.prompts` 使用，宿主经它做管理界面。"""
+
+    def __init__(self, app_id: str):
+        self.app_id = app_id
+        self._doc = None
+
+    # ---------- 存储 ----------
+    @property
+    def doc(self):
+        if self._doc is None:
+            from .storage import JsonDoc, app_data_dir
+            self._doc = JsonDoc(app_data_dir(self.app_id) / "prompts.json",
+                                {"overrides": {}, "custom": []})
+        return self._doc
+
+    def _raw(self) -> Dict[str, Any]:
+        data = self.doc.load()
+        if not isinstance(data, dict):
+            return {"overrides": {}, "custom": []}
+        ov = data.get("overrides")
+        cu = data.get("custom")
+        return {
+            "overrides": ov if isinstance(ov, dict) else {},
+            "custom": [x for x in cu if isinstance(x, dict)] if isinstance(cu, list) else [],
+        }
+
+    def _write(self, data):
+        self.doc.save(data)
+
+    # ---------- 读 ----------
+    def builtins(self) -> List[Dict[str, Any]]:
+        return [_norm(x, self.app_id, True) for x in load_defaults(self.app_id)]
+
+    def items(self, kind: Optional[str] = None) -> List[Dict[str, Any]]:
+        """出厂默认 + 用户覆盖 + 用户新增（仅问答模板允许新增）。"""
+        if self.app_id == CHAT:
+            items = self._chat_items()
+        else:
+            raw = self._raw()
+            items = []
+            for base in self.builtins():
+                ov = raw["overrides"].get(base["id"]) or {}
+                if isinstance(ov, dict) and ov:
+                    merged = dict(base)
+                    for k in FIELDS + ("name", "icon"):
+                        if k in ov:
+                            merged[k] = ov[k]
+                    merged["overridden"] = any(
+                        (ov.get(k) or "") != (base.get(k) or "") for k in FIELDS)
+                    items.append(merged)
+                else:
+                    items.append(base)
+            seen = {x["id"] for x in items}
+            for cu in raw["custom"]:
+                if str(cu.get("id") or "") in seen:
+                    continue
+                items.append(_norm(cu, self.app_id, False))
+        if kind:
+            items = [x for x in items if x.get("kind") == kind]
+        return items
+
+    def _chat_items(self) -> List[Dict[str, Any]]:
+        """问答模板存于 templates.json：这里只做字段映射与「是否改过」判定。"""
+        from .. import store
+        factory = {x["id"]: x for x in load_defaults(CHAT)}
+        out = []
+        for t in store.get_templates():
+            if not isinstance(t, dict) or not t.get("id"):
+                continue
+            base = factory.get(t["id"])
+            changed = bool(base) and any(
+                (t.get(k) or "") != (base.get(k) or "") for k in FIELDS)
+            item = _norm(t, CHAT, bool(t.get("isBuiltin")), changed)
+            item["is_default"] = bool(t.get("is_default"))
+            out.append(item)
+        return out
+
+    def get(self, pid: str) -> Optional[Dict[str, Any]]:
+        return next((x for x in self.items() if x["id"] == pid), None)
+
+    def system(self, pid: str, fallback: str = "") -> str:
+        it = self.get(pid)
+        return (it or {}).get("system_prompt") or fallback
+
+    def prompt(self, pid: str, body: str) -> Dict[str, str]:
+        """取一条提示词并填好正文：`{"system": ..., "user": ...}`。
+
+        提示词被删 / 文件损坏时退回出厂默认；连出厂都没有才用内联兜底，
+        保证 AI 按钮永远不会因为提示词缺失而变成死按钮。
+        """
+        it = self.get(pid)
+        if it is None:
+            it = next((x for x in self.builtins() if x["id"] == pid), None)
+        if it is None:
+            return {"system": "", "user": body or ""}
+        user = fill(it.get("user_template"), body)
+        hint = (it.get("output_schema_hint") or "").strip()
+        if hint:
+            user = f"{user}\n\n{hint}"
+        return {"system": (it.get("system_prompt") or "").strip(), "user": user}
+
+    # ---------- 写 ----------
+    def save(self, item: Dict[str, Any]) -> Dict[str, Any]:
+        """保存一条提示词。
+
+        - 出厂项：只把与出厂不同的字段写入 overrides（改回原样即等同恢复默认）；
+        - 动作类：只能改已有项，不允许新增（避免死条目）；
+        - 问答模板：走 `store.upsert_template`，与旧数据结构保持一致。
+        """
+        pid = str(item.get("id") or "").strip()
+        if self.app_id == CHAT:
+            # 问答模板允许新建：id 由 store.upsert_template 生成
+            return self._chat_save(pid, item)
+        if not pid:
+            raise ValueError("提示词 id 不能为空")
+
+        raw = self._raw()
+        base = next((x for x in self.builtins() if x["id"] == pid), None)
+        if base is None:
+            if str(item.get("kind") or KIND_TEMPLATE) == KIND_ACTION:
+                raise ValueError("动作类提示词由应用声明，不支持新增")
+            entry = {
+                "id": pid, "kind": item.get("kind") or KIND_TEMPLATE,
+                "name": item.get("name") or "未命名提示词",
+                "icon": item.get("icon") or "✨",
+            }
+            for k in FIELDS:
+                entry[k] = item.get(k) or ("" if k != "user_template" else "{{input}}")
+            raw["custom"] = [x for x in raw["custom"] if x.get("id") != pid] + [entry]
+        else:
+            diff = {}
+            for k in FIELDS:
+                if k in item and (item.get(k) or "") != (base.get(k) or ""):
+                    diff[k] = item.get(k) or ""
+            for k in ("name", "icon"):
+                if k in item and (item.get(k) or "") != (base.get(k) or ""):
+                    diff[k] = item.get(k) or ""
+            if diff:
+                raw["overrides"][pid] = diff
+            else:
+                raw["overrides"].pop(pid, None)
+        self._write(raw)
+        return self.get(pid) or {}
+
+    def _chat_save(self, pid: str, item: Dict[str, Any]) -> Dict[str, Any]:
+        from .. import store
+        cur = next((x for x in store.get_templates() if pid and x.get("id") == pid), None)
+        if not pid:
+            pid = store.uid()                   # 新建问答模板：宿主生成 id
+        tpl = dict(cur or {})
+        tpl.update({
+            "id": pid,
+            "kind": KIND_TEMPLATE,
+            "name": item.get("name") or tpl.get("name") or "未命名模板",
+            "icon": item.get("icon") or tpl.get("icon") or "✏️",
+        })
+        for k in FIELDS:
+            if k in item:
+                tpl[k] = item.get(k) or ""
+        tpl.setdefault("user_template", "{{input}}")
+        if cur is None:
+            tpl["isBuiltin"] = False
+        store.upsert_template(tpl)
+        return self.get(pid) or {}
+
+    def remove(self, pid: str) -> bool:
+        """删除。出厂项不删（改回默认请用 `restore`），动作类一律不删。"""
+        it = self.get(pid)
+        if it is None or it.get("isBuiltin") or it.get("kind") == KIND_ACTION:
+            return False
+        if self.app_id == CHAT:
+            from .. import store
+            store.delete_template(pid)
+            return True
+        raw = self._raw()
+        rest = [x for x in raw["custom"] if x.get("id") != pid]
+        if len(rest) == len(raw["custom"]):
+            return False
+        raw["custom"] = rest
+        raw["overrides"].pop(pid, None)
+        self._write(raw)
+        return True
+
+    def set_default(self, pid: str) -> bool:
+        """设为默认模板（W1-T5）：同时最多一个，`pid` 为空 = 取消默认。
+
+        只对问答模板有意义 —— 动作类提示词没有「新会话」概念，谈不上默认。
+        """
+        if self.app_id != CHAT:
+            return False
+        from .. import store
+        store.set_default_template(pid or None)
+        return True
+
+    def restore(self, pid: str) -> Dict[str, Any]:
+        """恢复出厂文案（只对出厂项有意义）。"""
+        if self.app_id == CHAT:
+            from .. import store
+            base = next((x for x in load_defaults(CHAT) if x["id"] == pid), None)
+            if base is None:
+                return {}
+            cur = next((x for x in store.get_templates() if x.get("id") == pid), {})
+            tpl = dict(cur)
+            for k in FIELDS + ("name", "icon"):
+                tpl[k] = base.get(k, "")
+            store.upsert_template(tpl)
+            return self.get(pid) or {}
+        raw = self._raw()
+        diff = raw["overrides"].pop(pid, None)
+        if diff is not None:
+            # 顺带清掉可能残留的自定义同名项（历史文件手动编辑才会出现）
+            raw["custom"] = [x for x in raw["custom"] if x.get("id") != pid]
+            self._write(raw)
+        return self.get(pid) or {}
+
+    def signature(self) -> str:
+        """提示词指纹：页面用它判断「用户改过提示词后要不要重跑」。"""
+        return "|".join(
+            f"{x['id']}:{hash((x.get('system_prompt'), x.get('user_template'), x.get('output_schema_hint')))}"
+            for x in self.items())
+
+
+class PromptHub:
+    """跨应用汇总（宿主管理界面用）。"""
+
+    def __init__(self, apps):
+        # apps: [(app_id, name, icon)]，顺序即界面分组顺序
+        self.apps = list(apps)
+        self._stores: Dict[str, PromptStore] = {}
+
+    def store(self, app_id: str) -> PromptStore:
+        if app_id not in self._stores:
+            self._stores[app_id] = PromptStore(app_id)
+        return self._stores[app_id]
+
+    def label(self, app_id: str) -> str:
+        for aid, name, _icon in self.apps:
+            if aid == app_id:
+                return name
+        return app_id
+
+    def icon(self, app_id: str) -> str:
+        for aid, _name, icon in self.apps:
+            if aid == app_id:
+                return icon or "🧩"
+        return "🧩"
+
+    def all(self) -> List[Dict[str, Any]]:
+        out = []
+        for aid, _name, _icon in self.apps:
+            for it in self.store(aid).items():
+                it["app_name"] = self.label(aid)
+                out.append(it)
+        return out
+
+    def count(self) -> int:
+        return sum(len(self.store(aid).items()) for aid, _n, _i in self.apps)

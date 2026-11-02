@@ -67,11 +67,10 @@ def _read(key, fallback):
 
 
 def _write(key, data):
-    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    p = _path(key)
-    tmp = p.with_suffix(p.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
-    os.replace(str(tmp), str(p))
+    # 原子写 + 短暂占用重试：Windows 上目标文件可能被杀软 / 透明加密瞬时占用，
+    # 直接在 os.replace 上抛 PermissionError 会表现为「偶发保存失败」
+    from .core.storage import atomic_write
+    atomic_write(_path(key), json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def uid() -> str:
@@ -198,15 +197,19 @@ def get_templates():
         t = list(t) + missing
         _write("templates", t)
     # 出厂提示词升级迁移（W1-T6 / v3.27）：已存内置模板的 system_prompt 与
-    # 任一历史出厂文案一致 → 未被用户改过，自动升级到新版；不一致视为用户
-    # 定制，原样保留（TP-4「不覆盖用户模板」的补充约定）
-    from .templates import LEGACY_PROMPTS
+    # 任一历史出厂文案**完全相等** → 未被用户改过，自动升级到新版；否则视为
+    # 用户定制，原样保留（TP-4「不覆盖用户模板」的补充约定）。
+    #
+    # v3.31 修：这里原是 `text in LEGACY_PROMPTS[bid]`（裸字符串子串判断），
+    # 用户把系统提示词清空后 `"" in "..."` 恒为真，下次启动就被静默还原成出厂，
+    # 清空操作被吞掉且无任何提示。改成精确相等（见 templates.is_legacy_prompt）。
+    from .templates import is_legacy_prompt
     changed = False
     for i, x in enumerate(t):
         bid = x.get("id")
-        if not x.get("isBuiltin") or bid not in LEGACY_PROMPTS:
+        if not x.get("isBuiltin"):
             continue
-        if x.get("system_prompt") in LEGACY_PROMPTS[bid]:
+        if is_legacy_prompt(bid, x.get("system_prompt")):
             nb = next((y for y in b if y["id"] == bid), None)
             if nb is None:
                 continue
@@ -214,6 +217,13 @@ def get_templates():
                 if x.get(k) != nb.get(k):
                     x[k] = nb[k]
                     changed = True
+    # 图标自愈：字体缺字形的历史图标（如 🩻）换成替身，否则界面上是空方块
+    from .templates import LEGACY_ICONS
+    for x in t:
+        ic = x.get("icon")
+        if ic in LEGACY_ICONS:
+            x["icon"] = LEGACY_ICONS[ic]
+            changed = True
     if changed:
         _write("templates", t)
     return t

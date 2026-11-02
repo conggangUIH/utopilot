@@ -1,0 +1,871 @@
+"""组件化平台自检（PRD §16.8）。
+
+不依赖 pytest：
+
+    cd impl/python-qt
+    python tests/check_apps.py
+
+覆盖：应用发现 / 契约校验 / 笔记与备忘录的持久化与导入导出 /
+AI 网关降级 / 主窗口导航与搜索转发 / 应用层反向依赖禁令。
+"""
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["UTOPILOT_DATA_DIR"] = tempfile.mkdtemp(prefix="utopilot-check-")
+
+from PyQt5.QtCore import QEventLoop, QTimer          # noqa: E402
+from PyQt5.QtWidgets import QApplication             # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+
+from app import config, theme                        # noqa: E402
+from app.core import registry                        # noqa: E402
+from app.core.ai import AIGateway                    # noqa: E402
+from app.core.plugin import AppContext, Manifest, ManifestError  # noqa: E402
+from app.core.storage import app_data_dir            # noqa: E402
+
+theme.apply(app, "light")
+
+RESULTS = []
+
+
+def check(name, fn):
+    try:
+        fn()
+        RESULTS.append((True, name, ""))
+        print(f"  ✓ {name}")
+    except Exception as e:                           # noqa: BLE001 - 自检需要继续跑完
+        RESULTS.append((False, name, f"{type(e).__name__}: {e}"))
+        print(f"  ✗ {name}  →  {type(e).__name__}: {e}")
+
+
+def make_ctx(app_id):
+    return AppContext(
+        app_id=app_id,
+        app_dir=registry.APPS_DIR / app_id,
+        data_dir=app_data_dir(app_id),
+        ai=AIGateway(),
+        _toast=lambda *a, **k: None,
+        _open_page=lambda *a, **k: None,
+        _log=lambda *a, **k: None,
+    )
+
+
+# ---------------------------------------------------------------- 发现与契约
+def test_discovery():
+    reg = registry.discover()
+    ids = [e.id for e in reg.entries]
+    assert "notes" in ids and "memo" in ids, ids
+    assert not reg.problems, reg.problems
+    assert ids.index("notes") < ids.index("memo"), "order 未生效"
+    for e in reg.entries:
+        assert e.manifest.id == e.id and e.manifest.name
+        assert e.plugin is not None
+
+
+def test_manifest_validation():
+    for bad in ({"id": "Bad-Id", "name": "x"}, {"id": "ok_id"}, {"id": "ok", "name": ""}):
+        try:
+            Manifest.from_dict(bad)
+        except ManifestError:
+            continue
+        raise AssertionError(f"非法 manifest 未被拒绝：{bad}")
+    m = Manifest.from_dict({"id": "ok_id", "name": "好"})
+    assert m.searchable and m.placeholder == "搜索好"
+
+
+def test_discovery_degrades(tmp=None):
+    """坏 manifest / 缺 plugin 的目录被跳过，不抛异常。"""
+    root = Path(tempfile.mkdtemp(prefix="utopilot-apps-")) / "apps"
+    (root / "broken").mkdir(parents=True)
+    (root / "broken" / "manifest.json").write_text("{ not json", "utf-8")
+    (root / "empty").mkdir()
+    (root / "empty" / "manifest.json").write_text('{"id":"empty","name":"空"}', "utf-8")
+    reg = registry.discover(root)
+    assert not reg.entries, [e.id for e in reg.entries]
+    assert len(reg.problems) == 2, reg.problems
+
+
+# ---------------------------------------------------------------- 笔记
+def test_notes_persist_and_roundtrip():
+    from app.apps.notes.data import (
+        NoteRepo, display_title, from_json, from_markdown, to_markdown,
+    )
+    ctx = make_ctx("notes")
+    repo = NoteRepo(ctx)
+    n = repo.create(title="", body="# 从标题回退\n\n正文")
+    assert display_title(n) == "从标题回退", display_title(n)
+    repo.update(n["id"], title="会议纪要", tags=["项目"])
+
+    fresh = NoteRepo(make_ctx("notes"))          # 模拟重启：重新读盘
+    got = fresh.get(n["id"])
+    assert got and got["title"] == "会议纪要" and got["tags"] == ["项目"], got
+
+    md = to_markdown(got)
+    assert md.startswith("---\ntitle: 会议纪要"), md[:40]
+    back = from_markdown(md, "x.md")
+    assert back["title"] == "会议纪要" and "正文" in back["body"], back
+
+    js = from_json('[{"title":"导入1","body":"b"},{"title":"导入2"}]')
+    assert [x["title"] for x in js] == ["导入1", "导入2"], js
+    assert js[0]["id"] != js[1]["id"]
+
+
+def test_notes_page_flow():
+    from app.apps.notes.page import NotesPage
+    page = NotesPage(make_ctx("notes"))
+    page.new_note()
+    page.editor.setPlainText("# 标题\n\n正文内容")
+    page._flush(manual=True)
+    assert page.list.count() >= 1
+    assert page.on_search("正文内容") == 1, "搜索未命中"
+    assert page.on_search("不存在的词") == 0
+    page.on_search("")
+    page.apply_theme()
+
+
+# ---------------------------------------------------------------- 备忘录
+def test_memo_persist_and_roundtrip():
+    from app.apps.memo.data import MemoRepo, from_checklist, to_checklist
+    ctx = make_ctx("memo")
+    repo = MemoRepo(ctx)
+    m = repo.create(title="买牛奶", body="- 全脂\n- 半脂", priority="high")
+    repo.update(m["id"], done=True)
+
+    fresh = MemoRepo(make_ctx("memo"))
+    got = fresh.get(m["id"])
+    assert got and got["done"] and got["priority"] == "high", got
+
+    md = to_checklist(fresh.ordered())
+    assert "- [x] ⭐ 买牛奶" in md, md
+    back = from_checklist(md)
+    assert back and back[0]["title"] == "买牛奶" and back[0]["done"], back
+    assert back[0]["priority"] == "high", back[0]
+
+    single = from_checklist("随手记一段没有清单的文字")
+    assert len(single) == 1 and single[0]["title"].startswith("随手记"), single
+
+
+def test_memo_page_flow():
+    from app.apps.memo.page import MemoPage
+    page = MemoPage(make_ctx("memo"))
+    page.quick.setText("写周报")
+    page.quick_add()
+    assert page.list.count() >= 1
+    page.done_chk.setChecked(True)
+    assert page.repo.get(page._cur_id)["done"] is True
+    page.set_filter("open")
+    assert page._rows == [] or all(not x["done"] for x in page._rows)
+    page.set_filter("all")
+    assert page.on_search("周报") >= 1
+    page.on_search("")
+
+
+# ---------------------------------------------------------------- AI 网关
+def wait_until(pred, timeout=8.0):
+    """跑主线程事件循环直到条件成立（离屏自检用，避免依赖窗口显示）。"""
+    import time as _t
+    end = _t.time() + timeout
+    while _t.time() < end:
+        app.processEvents()
+        if pred():
+            return True
+        _t.sleep(0.02)
+    app.processEvents()
+    return pred()
+
+
+def test_ai_gateway_parent_tolerance():
+    """宿主把普通 Controller 当 parent 传进来时不能启动即崩（真实启动路径）。"""
+    from PyQt5.QtCore import QObject
+    gw = AIGateway(object())
+    assert isinstance(gw, QObject)
+    assert gw.parent() is None
+
+
+def test_ai_gateway_no_model():
+    from app import store
+    store.save_models([])
+    gw = AIGateway()
+    seen = {}
+    task = gw.run([{"role": "user", "content": "hi"}], app_id="check")
+    task.failed.connect(lambda e: seen.update(e))
+    task.done.connect(lambda t, m: seen.update({"done": True}))
+    task.start()
+    ok = wait_until(lambda: bool(seen) and not task.is_running, 8)
+    assert ok, "请求未在 8s 内结束"
+    assert seen.get("code") == "no_model", seen
+    assert not gw.available()
+
+
+def test_ai_panel_no_model_guidance():
+    from app.apps.notes.page import NotesPage
+    page = NotesPage(make_ctx("notes"))
+    page.new_note()
+    page.editor.setPlainText("一段待润色的文字")
+    page.run_ai("polish")
+    task = page.ai._task
+    assert task is not None
+    ok = wait_until(lambda: not task.is_running, 8)
+    assert ok, "AI 面板未在 8s 内结束"
+    wait_until(lambda: not page.ai.config_btn.isHidden(), 2)
+    assert not page.ai.config_btn.isHidden(), "无模型时未给出「去配置模型」入口"
+    page.ai.stop()
+
+
+# ---------------------------------------------------------------- 主窗口
+class _Err:
+    def show(self, *a, **k):
+        pass
+
+
+class _Ctl:
+    def __init__(self):
+        self.ai = AIGateway()
+        self.error_center = _Err()
+
+    def on_main_hidden(self):
+        pass
+
+    def open_data_dir(self):
+        pass
+
+    def apply_theme(self, name):
+        pass
+
+    def set_autostart(self, on):
+        pass
+
+    def register_hotkeys(self, hk):
+        return hk, ""
+
+    def show_main(self, **k):
+        pass
+
+
+def test_main_window_nav_and_search():
+    from app.ui.main_window import MainWindow
+    w = MainWindow(_Ctl())
+    nav = list(w.nav_btns.keys())
+    assert nav[:3] == ["chat", "notes", "memo"], nav
+    assert nav[3:] == ["fav", "models", "apps", "set"], nav
+    assert all(w.nav_btns[k].text().strip() for k in nav)
+
+    w.goto("notes")
+    assert w._page == "notes"
+    assert w.page_title.text() == "笔记"
+    assert w.search.placeholderText() == "搜索笔记标题与正文"
+    notes = w._pages["notes"]
+    notes.new_note()
+    notes.editor.setPlainText("组件化自检关键字")
+    notes._flush(manual=True)
+
+    w.search.setText("组件化自检")
+    assert notes.list.count() == 1, notes.list.count()
+    assert "匹配 1 项" in w.status.text(), w.status.text()
+    w.search.clear()
+
+    w.goto("set")
+    assert not w.search.isVisibleTo(w), "设置页不应显示搜索框"
+    w.goto("memo")
+    assert w._page == "memo" and w._pages["memo"].list.count() >= 0
+    w.refresh_theme()
+    w.goto("chat")
+
+
+def test_apps_do_not_depend_on_host():
+    banned = ("main_window", "app.worker", "app.llm", "app.router",
+              "app.store", "Controller")
+    offenders = []
+    for f in sorted((registry.APPS_DIR).rglob("*.py")):
+        if f.name == "__init__.py":
+            continue
+        text = f.read_text("utf-8")
+        for word in banned:
+            if re.search(rf"(^|\W){re.escape(word)}(\W|$)", text):
+                offenders.append(f"{f.relative_to(ROOT)} 含 {word}")
+    assert not offenders, offenders
+
+
+def test_data_isolation():
+    notes_dir = app_data_dir("notes")
+    assert notes_dir == config.DATA_DIR / "apps" / "notes", notes_dir
+    assert (notes_dir / "notes.json").exists(), "笔记未按约定落盘"
+    assert not (config.DATA_DIR / "notes.json").exists(), "笔记不应写入全局数据目录"
+
+
+# ---------------------------------------------------------------- 提示词（§18.6）
+def test_prompt_scope_isolation():
+    from app.core.prompts import KIND_ACTION, PromptStore
+    notes, memo, chat = PromptStore("notes"), PromptStore("memo"), PromptStore("chat")
+    n_ids = [x["id"] for x in notes.items()]
+    m_ids = [x["id"] for x in memo.items()]
+    c_ids = [x["id"] for x in chat.items()]
+    assert set(n_ids) == {"polish", "summary", "continue"}, n_ids
+    assert set(m_ids) == {"extract", "tidy"}, m_ids
+    assert not (set(n_ids) | set(m_ids)) & set(c_ids), "应用提示词与问答模板串了"
+    for st in (notes, memo):
+        assert all(x["kind"] == KIND_ACTION for x in st.items()), "应用提示词类型不对"
+        assert all(x["app"] == st.app_id for x in st.items())
+    assert all(x["kind"] == "template" for x in chat.items())
+
+
+def test_prompt_override_restore():
+    from app.core.prompts import PromptStore
+    st = PromptStore("notes")
+    base = st.get("polish")
+    item = dict(base)
+    item["system_prompt"] = "你是我的私人编辑，只输出结果。"
+    st.save(item)
+    cur = st.get("polish")
+    assert cur["overridden"], "改写后未标记已改"
+    p = st.prompt("polish", "原文")
+    assert p["system"] == "你是我的私人编辑，只输出结果。", p["system"]
+    assert "原文" in p["user"], "正文未填进用户模板"
+    st.restore("polish")
+    back = st.get("polish")
+    assert not back["overridden"] and back["system_prompt"] == base["system_prompt"], back
+
+
+def test_prompt_action_protected():
+    from app.core.prompts import PromptStore
+    st = PromptStore("memo")
+    try:
+        st.save({"id": "custom_action", "kind": "action", "name": "凭空多一个",
+                 "system_prompt": "x"})
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("动作类提示词被凭空新增（会变成死按钮）")
+    assert not st.remove("extract"), "动作类提示词不应被删除"
+    # 提示词彻底缺失时也不能变成死按钮：正文原样进 user
+    assert st.prompt("不存在", "正文")["user"] == "正文"
+
+
+def test_prompt_file_isolated():
+    from app import store
+    st_path = app_data_dir("notes") / "prompts.json"
+    assert st_path.exists(), "笔记提示词未落在应用私有目录"
+    ids = [x["id"] for x in store.get_templates()]
+    assert "polish" not in ids, "应用动作提示词污染了问答模板文件"
+    assert (config.DATA_DIR / "prompt_templates.json").exists(), "问答模板未落盘"
+
+
+def test_prompt_legacy_migration():
+    """出厂文案升级迁移：只认「完全等于某一版历史文案」，且绝不误伤用户改动。
+
+    v3.31 修的两个 bug：
+    - `LEGACY_PROMPTS` 值曾是裸字符串 + `in` 做**子串**判断 → 跨版本升级的老数据
+      （文案是更早一版）永远命中不了，被当成「用户自定义」，于是用户在面板里看到
+      自己没改过的模板被标成「已改」；
+    - 用户把系统提示词清空后 `"" in "任意文案"` 恒为真 → 下次启动被静默还原成
+      出厂，清空操作被吞掉且没有任何提示。
+    """
+    from app import store
+    from app.core.prompts import PromptStore
+    from app.templates import LEGACY_PROMPTS, builtins
+
+    factory = {x["id"]: x for x in builtins()}
+
+    def patch(**fields):
+        lst = store.get_templates()
+        for x in lst:
+            if x["id"] == "tpl_general":
+                x.update(fields)
+        store.save_templates(lst)
+        return next(x for x in store.get_templates() if x["id"] == "tpl_general")
+
+    # 1) 存的是某一版历史出厂文案 → 视为未改，自动升级到当前出厂
+    cur = patch(system_prompt=LEGACY_PROMPTS["tpl_general"][0],
+                output_schema_hint="旧版输出规范")
+    assert cur["system_prompt"] == factory["tpl_general"]["system_prompt"], "历史文案未升级"
+    assert cur["output_schema_hint"] == factory["tpl_general"]["output_schema_hint"], \
+        "历史文案升级时输出规范没跟上"
+
+    # 2) 清空系统提示词 → 原样保留（不得静默还原）
+    assert patch(system_prompt="")["system_prompt"] == "", "用户清空的提示词被静默还原成出厂"
+
+    # 3) 历史文案的子串不算历史文案（防子串误判）
+    assert patch(system_prompt="你是")["system_prompt"] == "你是", "子串被误判成历史出厂文案"
+
+    # 4) 面板上的标记与真实状态一致：改过 = 自定义，恢复后不再标
+    st = PromptStore("chat")
+    assert st.get("tpl_general")["overridden"], "改动后未标记为自定义"
+    st.restore("tpl_general")
+    assert not st.get("tpl_general")["overridden"], "恢复出厂后仍标记为自定义"
+    assert st.get("tpl_general")["system_prompt"] == factory["tpl_general"]["system_prompt"]
+
+    # 5) 缺字形的历史图标自愈：🩻 在 Windows 的 Segoe UI Emoji 里没有字形（画成空方块）
+    lst = store.get_templates()
+    for x in lst:
+        if x["id"] == "tpl_medical":
+            x["icon"] = "🩻"
+    store.save_templates(lst)
+    cur = next(x for x in store.get_templates() if x["id"] == "tpl_medical")
+    assert cur["icon"] == "🩺", f"缺字形图标未自愈：{cur['icon']}"
+
+
+def test_prompt_default_and_delete():
+    """默认模板（W1-T5）与删除（W1-T2）在应用面板里必须还能做到。
+
+    平台「模板页」并入问答应用面板后，这两条设置入口一度丢失 ——
+    `store.set_default_template()` 没有调用方，等于「默认模板永远设不了」。
+    """
+    from app import store
+    from app.core.prompts import PromptStore
+    chat = PromptStore("chat")
+    ids = [x["id"] for x in chat.items()]
+    assert chat.set_default(ids[1]), "问答模板应支持设为默认"
+    assert (store.get_default_template() or {}).get("id") == ids[1]
+    assert [x["id"] for x in chat.items() if x.get("is_default")] == [ids[1]], \
+        "默认模板必须唯一"
+    # 换一个：旧的自动取消
+    chat.set_default(ids[2])
+    assert [x["id"] for x in chat.items() if x.get("is_default")] == [ids[2]]
+    # 取消
+    chat.set_default("")
+    assert store.get_default_template() is None
+    # 动作类应用没有「默认」概念
+    assert PromptStore("notes").set_default("polish") is False
+
+    # 新建副本 → 可删除；内置项不可删
+    before = len(chat.items())
+    made = chat.save({"id": "", "name": "副本模板", "system_prompt": "只要结论",
+                      "user_template": "{{input}}"})
+    assert made.get("id") and len(chat.items()) == before + 1, "新建模板失败"
+    assert chat.remove(made["id"]), "自定义模板应可删除"
+    assert len(chat.items()) == before
+    assert not chat.remove(ids[0]), "内置模板应改为「恢复默认」，不该被删除"
+    assert len(store.get_templates()) == before
+
+
+def test_apps_page_and_hub():
+    """平台「应用」页的内嵌面板：分区覆盖 设置 / 提示词 / 数据（AL-2 / AL-7）。"""
+    from app.ui.main_window import MainWindow
+    w = MainWindow(_Ctl())
+    w.goto("apps")
+    assert w.page_title.text() == "应用管理", w.page_title.text()
+    names = [c._name_raw for c in w.apps_view._cards]
+    assert names == ["问答", "笔记", "备忘录"], names
+    assert w.apps_panel is None and w.apps_stack.currentIndex() == 0, "默认应停在卡片总览"
+
+    # 打开笔记面板 —— 内嵌在内容区，不是新窗口
+    w.open_app_hub("notes", 0)
+    panel = w.apps_panel
+    assert panel is not None, "面板未挂载"
+    assert w.apps_stack.currentIndex() == 1, "面板没有切到应用页的第二张视图"
+    assert panel.isVisibleTo(w) and panel.parent() is w.apps_panel_holder
+    assert not w.search.isVisibleTo(w), "面板态应隐藏顶部搜索框（AL-7）"
+    assert w.page_title.text() == "应用管理 · 笔记", w.page_title.text()
+    assert panel.btn_back.text() == "← 所有应用", panel.btn_back.text()
+    assert len(panel.part_btns) == 3 and panel.stack.count() == 3
+    assert panel.list.count() == 3, f"笔记面板提示词应只含 3 条动作，实际 {panel.list.count()}"
+    assert set(panel.settings_form._widgets) == {"autosave_ms", "export_frontmatter",
+                                                 "default_preview"}, "设置分区未按声明渲染"
+    panel.set_part(1)
+    assert panel.btn_save.isVisibleTo(panel)
+
+    # 没有第二个顶层窗口（弹窗会被 topLevelWidgets 抓到）
+    titles = [x.windowTitle() for x in QApplication.topLevelWidgets()]
+    assert not any(t.endswith("· 设置") for t in titles), titles
+
+    # 换应用只留一张面板
+    w.open_app_hub("memo", 2)
+    assert w.apps_panel is not panel, "换应用应重建面板"
+    assert w.apps_panel_holder_layout.count() == 1, w.apps_panel_holder_layout.count()
+    assert w.apps_panel.stack.currentIndex() == 2
+
+    # 返回 = 回卡片总览，搜索框回来，标题从「应用管理 · 笔记」改回去（实测踩过的坑）
+    w.close_app_hub()
+    assert w.apps_panel is None and w.apps_stack.currentIndex() == 0
+    assert w.search.isVisibleTo(w)
+    assert w.page_title.text() == "应用管理", w.page_title.text()
+
+    # 从应用内 ⚙ 进来：返回按钮指回来源，返回后回到该应用
+    w.goto("notes")
+    w._pages["notes"].open_settings()
+    assert w._page == "apps" and w.apps_panel is not None
+    assert w.apps_panel.btn_back.text() == "← 返回笔记", w.apps_panel.btn_back.text()
+    w.apps_panel.btn_back.click()
+    assert w._page == "notes", f"返回后应在笔记页，实际 {w._page}"
+    assert w.apps_panel is None
+
+    # 问答没有配置项：设置分区不渲染表单，但仍能管理 7 条模板
+    w.open_app_hub("chat", 1)
+    assert w.apps_panel.settings_form is None, "无声明却渲染了设置表单"
+    assert w.apps_panel.list.count() == 7, w.apps_panel.list.count()
+    assert w.apps_panel.stack.currentIndex() == 1
+    w.close_app_hub()
+
+    # 列表标签的说法：改过的标「自定义」（描述它的属性），不写「已改」（归因到
+    # 用户身上，用户没亲手改过时会被问住 —— v3.31 用户反馈「表达很奇怪」）
+    from app.core.prompts import PromptStore
+    st = PromptStore("chat")
+    it = dict(st.get("tpl_ai"))
+    it["system_prompt"] = it["system_prompt"] + "\n补充一条。"
+    st.save(it)
+    w.open_app_hub("chat", 1)
+    texts = [w.apps_panel.list.item(i).text() for i in range(w.apps_panel.list.count())]
+    assert any("自定义" in t for t in texts), texts
+    assert not any("已改" in t for t in texts), texts
+    assert w.apps_panel.state.text() != "", "编辑区没给出状态说明"
+
+    # 「恢复默认」只在真改过时可用：未改动的条目点它没有任何变化，却会提示
+    # 「已恢复出厂文案」——假的成功反馈
+    panel = w.apps_panel
+    panel.list.setCurrentRow(0)
+    assert not panel.btn_restore.isEnabled(), "未改动的条目不该能「恢复默认」"
+    changed_row = next(i for i in range(panel.list.count())
+                       if "自定义" in panel.list.item(i).text())
+    panel.list.setCurrentRow(changed_row)
+    assert panel.btn_restore.isEnabled(), "改过的条目应能恢复默认"
+    w.close_app_hub()
+    st.restore("tpl_ai")
+
+
+# ---------------------------------------------------------------- 应用设置（§18.7）
+def test_settings_schema():
+    from app.core.settings import AppSettings
+    notes, memo = AppSettings("notes"), AppSettings("memo")
+    assert [f["key"] for f in notes.schema()] == ["autosave_ms", "export_frontmatter",
+                                                 "default_preview"]
+    assert [f["key"] for f in memo.schema()] == ["default_filter", "autosave_ms",
+                                                 "confirm_replace"]
+    assert notes.get("autosave_ms") == 800 and memo.get("default_filter") == "all"
+    assert AppSettings("chat").schema() == [], "未声明设置的应用不应凭空有配置项"
+
+
+def test_settings_validation():
+    from app.core.settings import AppSettings, SettingsError
+    st = AppSettings("notes")
+    st.set("autosave_ms", 10 ** 9)
+    assert st.get("autosave_ms") == 5000, "超上限未裁剪"
+    st.set("autosave_ms", "不是数字")
+    assert st.get("autosave_ms") == 800, "非法值未退回默认"
+    st.update({"no_such_key": 1, "default_preview": True})
+    vals = st.values()
+    assert "no_such_key" not in vals and vals["default_preview"] is True
+    try:
+        st.set("no_such_key", 1)
+    except SettingsError:
+        pass
+    else:
+        raise AssertionError("未知设置项被静默接受")
+    st.reset()
+    assert st.get("autosave_ms") == 800 and not st.get("default_preview")
+
+
+def test_settings_take_effect():
+    from app.apps.notes.page import NotesPage
+    from app.apps.notes.data import to_markdown
+    ctx = make_ctx("notes")
+    ctx.settings.update({"autosave_ms": 1200, "export_frontmatter": False})
+    page = NotesPage(ctx)
+    assert page._save_timer.interval() == 1200, "自动保存间隔没跟随设置"
+    note = page.repo.create(title="设置自检", body="正文")
+    assert not to_markdown(note, page._with_meta()).startswith("---"), "关掉元信息仍在导出 front-matter"
+    ctx.settings.update({"export_frontmatter": True})
+    assert to_markdown(note, page._with_meta()).startswith("---"), "打开元信息后未导出 front-matter"
+
+    # 设置按应用隔离：改了笔记的自动保存延迟，不会影响备忘录
+    from app.core.settings import AppSettings
+    assert AppSettings("memo").get("autosave_ms") == 800
+
+    from app.apps.memo.page import MemoPage
+    mctx = make_ctx("memo")
+    mctx.settings.update({"default_filter": "open", "autosave_ms": 600})
+    mp = MemoPage(mctx)
+    assert mp._filter == "open", mp._filter
+    assert mp._save_timer.interval() == 600
+
+
+def test_settings_ui_renders():
+    from app.core.settings import AppSettings
+    from app.ui.app_settings import SettingsForm
+    st = AppSettings("notes")
+    f = SettingsForm(st)
+    assert set(f._widgets) == {"autosave_ms", "export_frontmatter", "default_preview"}
+    assert f.values()["autosave_ms"] == int(st.get("autosave_ms")), "表单未回填已保存的值"
+
+
+def test_no_clipped_text():
+    """界面文字不得被硬切：这些是 v3.32 实测踩到的四处。
+
+    QLabel 不做省略，宽度不够就直接裁掉（末字只剩半个）；非可编辑 QComboBox
+    同样不省略（Qt 用 drawItemText 画当前项）；列表一旦出现横向滚动条，条目就按
+    全文宽度排版，文字在视口边缘被切且没有「…」。
+    """
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QLabel
+    from app.core.settings import AppSettings
+    from app.ui.app_settings import SettingsForm
+    from app.ui.main_window import MainWindow
+    from app.ui.widgets import ComboBox, ElideLabel
+
+    # 1) 设置表单：标签列宽必须容得下每一条声明的 label（曾写死 76px，
+    #    而「自动保存延迟」需要 78px，末字被切）
+    for aid in ("notes", "memo"):
+        st = AppSettings(aid)
+        form = SettingsForm(st)
+        form.show()
+        app.processEvents()
+        col = form._label_w
+        for f in st.schema():
+            need = form.fontMetrics().horizontalAdvance(f["label"])
+            assert need <= col, f"{aid} 的「{f['label']}」需要 {need}px，列宽只有 {col}px"
+        form.close()
+
+    # 2) 声明更长的文案时列宽跟着长，不靠人肉调常量
+    class _Long:
+        def schema(self):
+            return [{"key": "k", "label": "自动保存延迟毫秒数", "type": "bool",
+                     "default": False}]
+        def values(self):
+            return {"k": False}
+    long_form = SettingsForm(_Long())
+    long_form.show()
+    app.processEvents()
+    need = long_form.fontMetrics().horizontalAdvance("自动保存延迟毫秒数")
+    assert long_form._label_w >= need, f"列宽没跟着文案长：{long_form._label_w} < {need}"
+    long_form.close()
+
+    # 文案长到超过列宽上限时折行，绝不允许裁掉半个字
+    class _TooLong:
+        def schema(self):
+            return [{"key": "k", "label": "这是一个远超列宽上限所以必须折行的设置项名称",
+                     "type": "bool", "default": False}]
+        def values(self):
+            return {"k": False}
+    f2 = SettingsForm(_TooLong())
+    f2.show()
+    app.processEvents()
+    lb = [x for x in f2.findChildren(QLabel) if x.objectName() == "FieldLabel"][0]
+    assert f2._label_w <= 132, f"列宽无上限：{f2._label_w}"
+    assert lb.wordWrap(), "超长标签没折行，会被硬切"
+    assert lb.toolTip() == lb.text() or lb.toolTip(), "超长标签缺全文 tooltip"
+    f2.close()
+
+    # 3) 侧栏导航：宽度写死 220px，任何应用名都不得超宽（超了就是硬切）
+    w = MainWindow(_Ctl())
+    w.resize(1120, 742)
+    w.show()
+    app.processEvents()
+    for pid, b in w.nav_btns.items():
+        need = b.fontMetrics().horizontalAdvance(b.text()) + 28   # #NavItem 左右内边距
+        assert need <= b.width(), f"导航「{b.text()}」需要 {need}px，按钮只有 {b.width()}px"
+        assert b.toolTip(), f"导航「{b.text()}」没有全名 tooltip"
+
+    # 4) 提示词列表：关横向滚动、按 ElideRight 省略（否则长名在边缘被切）
+    w.goto("apps")
+    w.open_app_hub("chat", 1)
+    app.processEvents()
+    lst = w.apps_panel.list
+    assert lst.horizontalScrollBarPolicy() == Qt.ScrollBarAlwaysOff, "列表仍可能出横向滚动条"
+    assert lst.textElideMode() == Qt.ElideRight, "列表未按省略号收尾"
+    long_name = "这是一个非常长的提示词名称用来测试列表项在窄列里会不会被硬切"
+    w.apps_panel.prompts.save({"id": "", "kind": "template", "name": long_name,
+                               "icon": "🧪", "system_prompt": "x", "user_template": "{{input}}"})
+    w.apps_panel._reload_prompts()
+    tipped = [lst.item(i).toolTip() for i in range(lst.count())]
+    assert any(long_name in t for t in tipped), "长名条目没有全文 tooltip"
+    w.close_app_hub()
+
+    # 5) 设置页数据路径：中间省略（保留盘符与末级目录）+ 全文 tooltip + 复制按钮，
+    #    不再靠「选中复制」——那会静默复制半条路径
+    w.goto("set")
+    app.processEvents()
+    assert isinstance(w.data_path, ElideLabel), type(w.data_path).__name__
+    assert w.data_path._mode == Qt.ElideMiddle, "路径应按中间省略"
+    assert w.data_path.toolTip() == str(config.DATA_DIR), "路径 tooltip 不是全文"
+    assert w.data_path.width() < 10 ** 6
+    w.close()
+
+    # 6) 下拉框：长项在 150px 里也必须带省略号（Qt 原生不省略）
+    cb = ComboBox()
+    cb.resize(150, 32)
+    cb.addItem(long_name)
+    cb.show()
+    app.processEvents()
+    from PyQt5.QtWidgets import QStyle, QStyleOptionComboBox
+    opt = QStyleOptionComboBox()
+    cb.initStyleOption(opt)
+    rect = cb.style().subControlRect(QStyle.CC_ComboBox, opt, QStyle.SC_ComboBoxEditField, cb)
+    out = cb.fontMetrics().elidedText(opt.currentText, Qt.ElideRight, max(0, rect.width() - 2))
+    assert out.endswith("…"), f"下拉长文本没有省略号：{out!r}"
+    assert cb.width() < cb.fontMetrics().horizontalAdvance(opt.currentText)
+    cb.close()
+
+    # 7) 左栏计数条：底栏只剩一百多像素，文案得自己短到放得下——写成
+    #    「0 条未完成 · 共 0 条」实测 182px，1120 宽下仍被省略成「3 条未…」。
+    #    ElideLabel 只是兜底，不能当成「文案可以随便长」的许可证。
+    w = MainWindow(_Ctl())
+    w.resize(1120, 742)
+    w.show()
+    w.goto("memo")
+    app.processEvents()
+    pg = w._pages["memo"]
+    for i in range(3):
+        pg.repo.create("买菜 %d" % i)
+    pg.refresh()
+    app.processEvents()
+    for label, text in (("常规", ""), ("搜索", "菜")):
+        pg.on_search(text)
+        app.processEvents()
+        assert pg.count.text() == pg.count.full_text(), (
+            f"备忘录{label}态计数被省略：{pg.count.text()!r}"
+            f"（全文 {pg.count.full_text()!r}）")
+    w.close()
+
+
+def test_text_fits_after_layout():
+    """全量扫描：任意页、任意面板分区、三档窗口宽度下，可见控件的文字都不得超框。
+
+    上一项是「已知四处」的定点断言；这一项不预设位置，把整棵树走一遍，将来新加
+    控件也逃不掉。会自己省略的控件（ElideLabel / ComboBox）与可滚动的文本控件
+    （QLineEdit 等）跳过宽度检查——但它们必须满足各自的可回看条件：
+    ElideLabel 真的省略了却拿不到全文，就是把信息藏起来，同样算失败。
+    """
+    import math
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import (QAbstractButton, QComboBox, QLabel, QLineEdit,
+                                 QPlainTextEdit, QPushButton, QStyle, QStyleOptionButton,
+                                 QTextEdit, QWidget)
+    from app.ui.main_window import MainWindow
+    from app.ui.widgets import ComboBox, ElideLabel
+
+    SCROLLABLE = (QLineEdit, QPlainTextEdit, QTextEdit)   # 内部可滚动，文字不丢
+    bad = []
+
+    def text_of(x):
+        if isinstance(x, SCROLLABLE) or isinstance(x, QComboBox):
+            return ""
+        if isinstance(x, (QLabel, QAbstractButton)):
+            return x.text()
+        return ""
+
+    def scan(where):
+        for x in w.findChildren(QWidget):
+            if not x.isVisibleTo(w):
+                continue
+            if isinstance(x, ElideLabel):
+                full, shown = x.full_text(), x.text()
+                if full and shown != full and not x.toolTip():
+                    bad.append(f"{where} 「{full[:24]}」省略了却没有全文 tooltip")
+                continue
+            t = text_of(x)
+            if not t:
+                continue
+            t = re.sub(r"<[^>]+>", "", t)
+            if isinstance(x, QLabel) and x.wordWrap():
+                continue          # 折行标签：宽度不够就换行，高度由布局给足
+            fm = x.fontMetrics()
+            need = fm.horizontalAdvance(t)
+            if isinstance(x, QPushButton):
+                # QSS 的 padding 不体现在 contentsRect 上，必须问样式要
+                # 「文字区」——否则 GhostMini 左右各 9px 被算漏，写死 28px 的
+                # ⚙ 按钮（可用区只剩 10px、字形 13px）会被判成合格。
+                opt = QStyleOptionButton()
+                x.initStyleOption(opt)
+                avail = x.style().subElementRect(QStyle.SE_PushButtonContents, opt, x).width()
+            else:
+                avail = x.contentsRect().width()
+            if need > avail + 1:
+                bad.append(f"{where} {type(x).__name__}#{x.objectName()} "
+                           f"「{t[:24]}」需 {need}px，只有 {avail}px")
+
+    w = MainWindow(_Ctl())
+    w.setAttribute(Qt.WA_DontShowOnScreen, True)
+    w.show()
+    pages = list(w.nav_btns.keys())
+    assert len(pages) >= 7, pages
+    for size in ((1120, 742), (980, 660), (900, 600)):
+        w.resize(*size)
+        app.processEvents()
+        tag = f"{w.width()}x{w.height()}"
+        for p in pages:
+            w.goto(p)
+            app.processEvents()
+            scan(f"{tag}:{p}")
+        for aid in ("chat", "notes", "memo"):
+            for part in (0, 1, 2):
+                w.open_app_hub(aid, part)
+                app.processEvents()
+                scan(f"{tag}:panel:{aid}:{part}")
+            w.close_app_hub()
+        app.processEvents()
+
+    w.close()
+    assert not bad, "文字被硬切 %d 处：\n    " % len(bad) + "\n    ".join(bad[:8])
+
+
+def test_elide_label_keeps_full_text():
+    """省略必须可回看：ElideLabel 省略后 tooltip 是全文，放得下时不留 tooltip。"""
+    from app.ui.widgets import ElideLabel
+    long = "这是一个足够长到必须在窄控件里被省略的文本内容，用来验证 tooltip 行为"
+    lb = ElideLabel(long)
+    lb.resize(120, 24)
+    lb.show()
+    app.processEvents()
+    assert lb.text().endswith("…"), f"没有省略：{lb.text()!r}"
+    assert lb.toolTip() == long, "省略后 tooltip 不是全文"
+    lb.resize(2000, 24)
+    app.processEvents()
+    assert lb.text() == long, "放得下却没还原全文"
+    assert not lb.toolTip(), "没省略还挂着 tooltip，会打扰"
+    lb.close()
+
+
+def main():
+    print("组件化平台自检")
+    print(f"数据目录：{config.DATA_DIR}")
+    print("[1] 内核")
+    check("应用发现与排序", test_discovery)
+    check("manifest 校验", test_manifest_validation)
+    check("坏应用降级", test_discovery_degrades)
+    print("[2] 笔记")
+    check("持久化与导入导出", test_notes_persist_and_roundtrip)
+    check("页面交互与搜索", test_notes_page_flow)
+    print("[3] 备忘录")
+    check("持久化与 checklist 往返", test_memo_persist_and_roundtrip)
+    check("页面交互与筛选", test_memo_page_flow)
+    print("[4] AI 网关")
+    check("网关 parent 容错", test_ai_gateway_parent_tolerance)
+    check("无模型降级", test_ai_gateway_no_model)
+    check("无模型引导入口", test_ai_panel_no_model_guidance)
+    print("[5] 宿主")
+    check("导航 / 搜索 / 主题", test_main_window_nav_and_search)
+    check("应用反向依赖禁令", test_apps_do_not_depend_on_host)
+    check("数据目录隔离", test_data_isolation)
+    print("[6] 提示词")
+    check("按应用隔离", test_prompt_scope_isolation)
+    check("改写与恢复默认", test_prompt_override_restore)
+    check("出厂文案升级迁移", test_prompt_legacy_migration)
+    check("动作类保护与兜底", test_prompt_action_protected)
+    check("落盘位置隔离", test_prompt_file_isolated)
+    check("默认模板与删除", test_prompt_default_and_delete)
+    check("应用页与内嵌面板", test_apps_page_and_hub)
+    print("[7] 应用设置")
+    check("声明与默认值", test_settings_schema)
+    check("越界/非法/未知键", test_settings_validation)
+    check("设置真正生效且互相隔离", test_settings_take_effect)
+    check("设置界面按声明渲染", test_settings_ui_renders)
+    print("[8] 文字与图标")
+    check("文字不被硬切", test_no_clipped_text)
+    check("全量扫描无文字超框", test_text_fits_after_layout)
+    check("省略可回看", test_elide_label_keeps_full_text)
+
+    failed = [r for r in RESULTS if not r[0]]
+    print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
+    for _, name, err in failed:
+        print(f"  ✗ {name}: {err}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

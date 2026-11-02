@@ -182,7 +182,8 @@ class ChatPanel(QWidget):
         self.tpl.blockSignals(True)
         self.tpl.clear()
         for t in store.get_templates():
-            self.tpl.addItem(f"{t.get('icon', '💬')} {t.get('name', '')}", t.get("id"))
+            star = "★ " if t.get("is_default") else ""
+            self.tpl.addItem(f"{star}{t.get('icon', '💬')} {t.get('name', '')}", t.get("id"))
         i = self.tpl.findData(cur)
         self.tpl.setCurrentIndex(max(0, i))
         self.tpl.blockSignals(False)

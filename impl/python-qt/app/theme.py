@@ -66,7 +66,7 @@ QToolTip { background: $card; color: $text; border: 1px solid $border; padding: 
 #TitleSub { color: $sub; font-size: 12px; }
 QPushButton#WinBtn, QPushButton#WinBtnClose {
     background: transparent; border: none; color: $sub; font-size: 13px;
-    border-radius: 6px;
+    border-radius: 6px; padding: 0;
 }
 QPushButton#WinBtn:hover { background: $hover; color: $text; }
 QPushButton#WinBtnClose:hover { background: $danger; color: #ffffff; }
@@ -75,6 +75,10 @@ QPushButton#GhostMini {
 }
 QPushButton#GhostMini:hover { background: $hover; color: $primary; }
 QPushButton#GhostMini:checked { background: $activebg; color: $primary; }
+/* 不可用的幽灵按钮必须「看得出不可用」，否则用户会一直点它 */
+QPushButton#GhostMini:disabled { color: $sub; background: transparent; }
+/* 带下拉菜单的幽灵按钮（✨ AI）：不画系统菜单指示箭头 */
+QPushButton#GhostMini::menu-indicator { image: none; width: 0px; }
 
 /* ---------- 导航 ---------- */
 #Nav { background: $card; border-right: 1px solid $border;
@@ -367,6 +371,8 @@ QLineEdit#HomeInput:focus { border: 1px solid $primary; background: $inputbg; }
 #TplBadge { color: $sub; font-size: 11px; background: $tablehead; border-radius: 4px; padding: 1px 6px; }
 #TplCard[selected="true"] #TplBadge { background: $card; color: $primary; }
 #TplBadgeDefault { font-size: 11px; font-weight: 600; color: $primary; background: $activebg; border-radius: 4px; padding: 1px 6px; }
+#TplBadgeChanged { font-size: 11px; color: $warn; background: $tablehead; border-radius: 4px; padding: 1px 6px; }
+#TplCard[selected="true"] #TplBadgeChanged { background: $card; }
 
 /* ---------- 模型卡片（W6-M3） ---------- */
 #ModelCard { background: $card; border: 1px solid $border; border-radius: 10px; }
@@ -407,6 +413,32 @@ QLineEdit#HomeInput:focus { border: 1px solid $primary; background: $inputbg; }
     padding: 5px 14px; font-size: 12px;
 }
 #JumpBtn:hover { background: $primaryh; }
+
+/* ---------- 组件应用通用（PRD §18 / v3.28） ---------- */
+/* 导航分段标题：不可点击，只做视觉分组 */
+#NavSection { color: $sub; font-size: 11px; padding: 10px 14px 2px 14px; }
+/* 应用左栏：与问答会话列表同一套「白底 + 一条分隔线」减层原则 */
+#AppPanel { background: $card; border-right: 1px solid $border; }
+#AppTitle {
+    background: transparent; border: none; border-bottom: 1px solid transparent;
+    font-size: 16px; font-weight: 600; color: $text; padding: 2px 0;
+}
+#AppTitle:focus { border-bottom: 1px solid $primary; }
+#AppMeta { color: $sub; font-size: 12px; }
+#AppCount { color: $sub; font-size: 11.5px; }
+QPlainTextEdit#MdEditor {
+    background: $card; border: 1px solid $border; border-radius: 10px;
+    padding: 10px 12px; color: $text;
+    font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px;
+}
+QPlainTextEdit#MdEditor:focus { border: 1px solid $primary; }
+#AIPanel { background: $cardbg; border: 1px solid $border; border-radius: 10px; }
+#AIPanelTitle { color: $primary; font-size: 13px; font-weight: 600; }
+QTextBrowser#AIText { background: transparent; border: none; padding: 2px; }
+#EmptyHint { color: $sub; font-size: 13px; }
+/* 备忘录行：完成项置灰 + 删除线（MM-1） */
+#MemoTitle { color: $text; font-size: 13px; font-weight: 600; }
+#MemoTitle[done="true"] { color: $sub; font-weight: 400; text-decoration: line-through; }
 """)
 
 

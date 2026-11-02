@@ -11,6 +11,7 @@ uTopilot/
 ├─ README.md                # 项目总览（版本导航）
 ├─ docs/                    # 【共享】需求文档、架构、契约
 │  ├─ PRD-uTopilot.md       #   唯一有效需求源
+│  ├─ APP-PLATFORM.md       #   组件化应用平台契约（插件 / AI 网关 / 脚手架）
 │  ├─ ARCHITECTURE.md       #   本文件
 │  ├─ SHARED-CONTRACT.md    #   运行契约
 │  └─ INTERACTION.md        #   交互细则（已并入 PRD）
@@ -21,6 +22,20 @@ uTopilot/
 └─ archive/
    └─ electron/             # 已归档实现（只读参考）
 ```
+
+## 运行时分层（v3.28 组件化）
+
+```
+宿主（main.py / app/ui）──依赖──> 内核（app/core）<──依赖── 应用（app/apps/<id>）
+```
+
+- **内核**：AI 网关（唯一大模型入口）、插件契约、注册表、应用私有存储、复用控件。
+  内核不得依赖 `app/ui`，因此可被任意宿主（主窗 / 会话窗 / 未来新窗口）复用。
+- **应用**：一个目录 = 一个应用（`manifest.json` + `plugin.py` + 页面），只经 `AppContext`
+  使用宿主能力，不持有 `Controller`。
+- **宿主**：通过注册表发现应用，导航 / 搜索 / 托盘 / 主题全部自动接入；**新增应用不改宿主**。
+
+契约细节见 `docs/APP-PLATFORM.md`，产品需求见 PRD §18。
 
 ## 分层原则
 
