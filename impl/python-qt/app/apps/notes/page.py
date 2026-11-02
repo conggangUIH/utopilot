@@ -123,7 +123,7 @@ class NotesPage(ListDetailPage):
         head.setSpacing(8)
         self.title_edit = QLineEdit(editor, objectName="AppTitle")
         self.title_edit.setPlaceholderText("未命名笔记")
-        self.title_edit.textEdited.connect(self._touch)
+        self.title_edit.textEdited.connect(self._on_title_edited)
         head.addWidget(self.title_edit, 1)
         self.meta = QLabel("", editor, objectName="AppMeta")
         head.addWidget(self.meta)
@@ -189,24 +189,22 @@ class NotesPage(ListDetailPage):
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.manual_save)
 
     # ================= 列表 =================
-    def refresh(self, select=None):
+    def _visible(self):
+        """当前检索下的展示序列（顺序即列表顺序，refresh / 重排共用）。"""
         q = (self._query or "").strip().lower()
         notes = self.repo.ordered()
-        if q:
-            notes = [n for n in notes if q in self._hit_text(n)]
+        return [n for n in notes if q in self._hit_text(n)] if q else notes
+
+    def refresh(self, select=None, reload=True):
+        q = (self._query or "").strip().lower()
+        notes = self._visible()
         self._rows = notes
 
         self._loading = True
         self.list.clear()
         for n in notes:
-            item_text = display_title(n)
-            sub = sub_line(n)
-            if n.get("pinned"):
-                sub = "📌 " + sub
-            it = _list_item(item_text, sub, n["id"],
-                            tip=item_text + ("\n" + plain_preview(n.get("body", ""), 160)
-                                             if n.get("body") else ""))
-            self.list.addItem(it)
+            title, sub, tip = self._row_texts(n)
+            self.list.addItem(_list_item(title, sub, n["id"], tip=tip))
         self._loading = False
 
         self.count.setText(f"命中 {len(notes)} / 共 {len(self.repo.all())} 条" if q
@@ -214,9 +212,9 @@ class NotesPage(ListDetailPage):
         target = select or self._cur_id
         ids = [n["id"] for n in notes]
         if target in ids:
-            self._select_row(target)
+            self._select_row(target, reload=reload)
         elif ids:
-            self._select_row(ids[0])
+            self._select_row(ids[0], reload=reload)
         else:
             self._load(None)
             if q:
@@ -229,14 +227,15 @@ class NotesPage(ListDetailPage):
     def _hit_text(n):
         return f"{n.get('title','')} {n.get('body','')} {' '.join(n.get('tags') or [])}".lower()
 
-    def _select_row(self, nid):
+    def _select_row(self, nid, reload=True):
         self._loading = True
         for i in range(self.list.count()):
             if self.list.item(i).data(Qt.UserRole + 2) == nid:
                 self.list.setCurrentRow(i)
                 break
         self._loading = False
-        self._load(self.repo.get(nid))
+        if reload:
+            self._load(self.repo.get(nid))
 
     def _on_select(self):
         if self._loading:
@@ -244,6 +243,12 @@ class NotesPage(ListDetailPage):
         self._flush()
         it = self.list.currentItem()
         nid = it.data(Qt.UserRole + 2) if it is not None else ""
+        self._resort(keep=nid)
+        if nid and self._row_of(nid) < 0:
+            # 改完标题后不再命中当前检索词：这条已被移出列表，右栏跟着列表走，
+            # 不能留一份「列表没选中它、右栏却在显示它」的错位
+            it = self.list.currentItem()
+            nid = it.data(Qt.UserRole + 2) if it is not None else ""
         self._load(self.repo.get(nid) if nid else None)
 
     def _load(self, note):
@@ -296,14 +301,88 @@ class NotesPage(ListDetailPage):
     def manual_save(self):
         self._flush(manual=True)
 
-    def _refresh_row(self, note):
+    # ---------- 列表行同步（NS-11） ----------
+    def _row_of(self, nid):
+        """按业务 id 找列表行号（找不到返回 -1）。"""
         for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.UserRole + 2) == note["id"]:
-                sub = sub_line(note)
-                if note.get("pinned"):
-                    sub = "📌 " + sub
-                self.list.item(i).setData(Qt.UserRole + 1, sub)
-                return
+            if self.list.item(i).data(Qt.UserRole + 2) == nid:
+                return i
+        return -1
+
+    @staticmethod
+    def _row_texts(note):
+        """列表行三段文案：标题 / 副行 / tooltip。
+
+        refresh 建行与编辑后就地同步共用这一份，避免「重建时对、就地更新时少一段」
+        这种只有肉眼才能发现的分叉（NS-11）。
+        """
+        title = display_title(note)
+        sub = sub_line(note)
+        if note.get("pinned"):
+            sub = "📌 " + sub
+        body = note.get("body") or ""
+        tip = title + ("\n" + plain_preview(body, 160) if body else "")
+        return title, sub, tip
+
+    def _on_title_edited(self, _text):
+        """标题击键：立即同步列表标题，不等 800ms 防抖。
+
+        标题是列表的主展示文本，防抖是「什么时候落盘」的优化，不该顺带把
+        列表刷新也推迟——用户改完标题抬头看列表还是旧字，就是数据没保存。
+        """
+        self._touch()
+        self._sync_typing()
+
+    def _sync_typing(self):
+        """编辑中就地更新本行标题与 tooltip 首行（副行时间 / 字数等落盘后再更新）。"""
+        i = self._row_of(self._cur_id)
+        if i < 0:
+            return
+        text = self.title_edit.text()
+        # 只有标题为空、需要回退到正文一级标题时才去取正文
+        body = "" if text.strip() else self.editor.toPlainText()
+        title = display_title({"title": text, "body": body})
+        it = self.list.item(i)
+        it.setData(Qt.DisplayRole, title)
+        # tooltip 的正文预览不跟着每次击键重算（正则扫全文，长笔记会掉字感），
+        # 只换首行标题，落盘后整体刷新
+        head, sep, rest = it.toolTip().partition("\n")
+        it.setToolTip(title + (sep + rest if sep else ""))
+
+    def _refresh_row(self, note):
+        """保存后全量同步该行：标题 + 副行 + tooltip（NS-11）。"""
+        i = self._row_of(note["id"])
+        if i < 0:
+            return
+        title, sub, tip = self._row_texts(note)
+        it = self.list.item(i)
+        it.setData(Qt.DisplayRole, title)
+        it.setData(Qt.UserRole + 1, sub)
+        it.setToolTip(tip)
+        # 副行字数变化可能改变折行数 → 行高要重算；延迟布局不动滚动位置（TH-20）
+        self.list.scheduleDelayedItemsLayout()
+
+    def _order_ids(self):
+        return [n["id"] for n in self._visible()]
+
+    def _order_stale(self):
+        return self._order_ids() != [
+            self.list.item(i).data(Qt.UserRole + 2) for i in range(self.list.count())]
+
+    def _resort(self, keep=None):
+        """按真实排序重排列表（NS-12）。
+
+        排序键是 `updated_at`，一保存当前条目就该排到最前；但**编辑过程中不重排**，
+        否则正在写的那一行会突然跳到顶上，光标准心一起被夺走。只在「离开这条」
+        （切换条目 / 切页）时才补上这次重排。
+
+        走 `refresh(reload=False)` 而不是搬行：改标题可能让这条不再命中当前检索词，
+        搬行只会把它留在原地，列表就多出一条不该显示的条目。
+        """
+        if not self._order_stale():
+            return False
+        self.refresh(select=keep or self._cur_id, reload=False)
+        return True
 
     def _set_mode(self, preview):
         if preview:
@@ -512,6 +591,7 @@ class NotesPage(ListDetailPage):
 
     def on_deactivate(self):
         self._flush()
+        self._resort()
 
     def apply_theme(self):
         self.preview.apply_theme()

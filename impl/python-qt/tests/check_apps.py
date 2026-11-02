@@ -182,6 +182,110 @@ def test_memo_page_flow():
     page.on_search("")
 
 
+def test_row_sync_after_edit():
+    """编辑标题 / 正文后列表行必须同步：即时标题、落盘副行、离开时重排。
+
+    对应 NS-11（编辑即同步）/ NS-12（离开时按 updated_at 重排）/ MM-9。
+    这三条都在「用户改完抬头看列表」这一步被肉眼判生死，只看数据对不对是测不出来的。
+    """
+    from PyQt5.QtCore import Qt
+    from app.apps.notes.page import NotesPage
+    from app.apps.memo.page import MemoPage
+
+    def ctx_at(app_id):
+        """本用例用独立数据目录：共享目录里已有前序用例创建的条目，
+        直接断言「恰好两条」会被别人的数据绊倒。"""
+        d = Path(tempfile.mkdtemp(prefix=f"utopilot-rowsync-{app_id}-"))
+        d.mkdir(parents=True, exist_ok=True)
+        return AppContext(app_id=app_id, app_dir=registry.APPS_DIR / app_id, data_dir=d,
+                          ai=AIGateway(), _toast=lambda *a, **k: None,
+                          _open_page=lambda *a, **k: None, _log=lambda *a, **k: None)
+
+    def ids(widget):
+        return [widget.list.item(i).data(Qt.UserRole + 2) for i in range(widget.list.count())]
+
+    # ---------------- 笔记 ----------------
+    page = NotesPage(ctx_at("notes"))
+    old = page.repo.create(title="旧标题", body="正文甲")
+    other = page.repo.create(title="另一条", body="正文乙")
+    page.refresh(select=old["id"])
+    assert ids(page) == [other["id"], old["id"]], ids(page)
+
+    row = page._row_of(old["id"])
+    assert page.list.item(row).text() == "旧标题", page.list.item(row).text()
+
+    # 真实击键路径（QLineEdit.insert 会发 textEdited，setText 不会）
+    page.title_edit.end(False)
+    page.title_edit.insert("（新）")
+    assert page.list.item(row).text() == "旧标题（新）", "标题击键后列表未同步"
+    assert page.list.item(row).toolTip().startswith("旧标题（新）"), "tooltip 首行也该跟着变"
+    assert page._save_timer.isActive(), "标题同步不该绕过 800ms 防抖落盘"
+    assert ids(page)[0] == other["id"], "编辑过程中不该重排（行会突然跳走）"
+
+    # 正文改动 + 落盘：副行（字数）与 tooltip 一起更新
+    page.editor.setPlainText("# 正文甲\n\n" + "内容" * 30)
+    page._flush()
+    it = page.list.item(page._row_of(old["id"]))
+    assert "字" in it.data(Qt.UserRole + 1), it.data(Qt.UserRole + 1)
+    assert "正文甲" in it.toolTip(), it.toolTip()
+
+    # 清空标题按 NS-5 回退到正文一级标题，不显示空白行
+    page.title_edit.selectAll()
+    page.title_edit.del_()
+    assert page.list.item(page._row_of(old["id"])).text() == "正文甲", \
+        page.list.item(page._row_of(old["id"])).text()
+
+    # 离开这条（点列表首行 = 另一条）→ 刚编辑的按 updated_at 排到最前
+    page.list.setCurrentRow(0)
+    assert ids(page)[0] == old["id"], ids(page)
+    assert page._cur_id == other["id"], page._cur_id
+
+    # 检索中把标题改成不再命中：切走时列表移除它，右栏跟着列表走（不留错位）
+    p2 = NotesPage(ctx_at("notes"))
+    p2.repo.create(title="甲笔记", body="alpha")
+    p2.repo.create(title="乙笔记", body="beta")
+    p2.on_search("甲")
+    assert len(ids(p2)) == 1, ids(p2)
+    p2.title_edit.selectAll()
+    p2.title_edit.insert("丙笔记")
+    assert len(ids(p2)) == 1, "编辑中不该把它从列表里抽走"
+    p2._on_select()                            # 模拟切走（列表只有一条，点不出新选中）
+    assert ids(p2) == [], ids(p2)
+    assert p2.stack.currentWidget() is p2.empty_page, "右栏应回到空态，而不是留着已过滤的条目"
+
+    # ---------------- 备忘录 ----------------
+    mp = MemoPage(ctx_at("memo"))
+    m1 = mp.repo.create(title="买菜")
+    m2 = mp.repo.create(title="写周报")
+    mp.refresh(select=m1["id"])
+    assert ids(mp) == [m2["id"], m1["id"]], ids(mp)
+
+    def row_widget(mid):
+        for i in range(mp.list.count()):
+            if mp.list.item(i).data(Qt.UserRole + 2) == mid:
+                return mp.list.itemWidget(mp.list.item(i))
+        return None
+
+    w = row_widget(m1["id"])
+    assert w is not None and w.title.full_text() == "买菜", w
+
+    mp.title_edit.end(False)
+    mp.title_edit.insert("（改）")
+    assert w.title.full_text() == "买菜（改）", "备忘录标题击键后列表未同步"
+    assert w.toolTip().startswith("买菜（改）"), w.toolTip()
+    assert ids(mp)[0] == m2["id"], "编辑过程中不该重排"
+
+    mp._flush()
+    assert mp.repo.get(m1["id"])["title"] == "买菜（改）", mp.repo.get(m1["id"])
+
+    mp.list.setCurrentRow(0)                   # 切到「写周报」
+    assert ids(mp)[0] == m1["id"], ids(mp)
+    assert mp._cur_id == m2["id"], mp._cur_id
+    # 重排走 reload=False，不能把编辑器内容重置成别的条目
+    assert mp.editor.toPlainText() == (mp.repo.get(m2["id"]) or {}).get("body", ""), \
+        mp.editor.toPlainText()
+
+
 # ---------------------------------------------------------------- AI 网关
 def wait_until(pred, timeout=8.0):
     """跑主线程事件循环直到条件成立（离屏自检用，避免依赖窗口显示）。"""
@@ -1114,6 +1218,7 @@ def main():
     print("[3] 备忘录")
     check("持久化与 checklist 往返", test_memo_persist_and_roundtrip)
     check("页面交互与筛选", test_memo_page_flow)
+    check("编辑后列表行同步", test_row_sync_after_edit)
     print("[4] AI 网关")
     check("网关 parent 容错", test_ai_gateway_parent_tolerance)
     check("无模型降级", test_ai_gateway_no_model)
