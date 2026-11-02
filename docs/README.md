@@ -6,7 +6,8 @@
 
 | 文档 | 说明 | 状态 |
 |---|---|---|
-| [PRD-uTopilot.md](PRD-uTopilot.md) | **产品需求文档 v3.7**：五窗体 + W6 错误窗、交接流程与队列、智能探测与路由、失败换模型重试、进度反馈、关键字检索（记录/收藏）、数据契约、验收清单 | ✅ **唯一有效需求源** |
+| [PRD-uTopilot.md](PRD-uTopilot.md) | **产品需求文档 v3.28**：五窗体 + W6 错误窗、交接流程与队列、智能探测与路由、失败换模型重试、进度反馈、关键字检索（记录/收藏）、数据契约、**组件化应用平台（§18）**、验收清单 | ✅ **唯一有效需求源** |
+| [APP-PLATFORM.md](APP-PLATFORM.md) | **组件化应用平台契约**：AI 网关、插件契约、注册表、应用存储、导入导出格式、脚手架 | ✅ 有效 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | 工程架构、目录分层、单实现（PyQt5）决策 | ✅ 有效 |
 | [SHARED-CONTRACT.md](SHARED-CONTRACT.md) | 运行契约（Provider 协议 / 模板 / 主题 / 热键 / 存储路径） | ✅ 有效 |
 | [INTERACTION.md](INTERACTION.md) | 交互细则补充（已并入 PRD 第 3–7、10 章） | ⚠️ 历史参考 |

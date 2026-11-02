@@ -631,6 +631,8 @@ class TwoLineDelegate(QStyledItemDelegate):
     ICON_GAP = 10     # 图标与文本间距
     STAR_W = 26       # 右侧星标占位宽
     STAR = 16         # 星标字形边长
+    SUB_SLACK = 6     # sizeHint 量宽余量：paint 拿到的宽度可能比 sizeHint 时略窄，
+                      # 差几像素就会多折一行、行高不足把文字裁掉（实测 276 vs 272）
 
     def __init__(self, parent=None, sub_size=11.5, show_icon=True, show_star=False):
         super().__init__(parent)
@@ -683,7 +685,7 @@ class TwoLineDelegate(QStyledItemDelegate):
         sub = index.data(Qt.UserRole + 1) or ""
         h = self.PAD_TOP + self.TITLE_H + self.PAD_BOT
         if sub:
-            doc = self._sub_doc(sub, self._content_width(option))
+            doc = self._sub_doc(sub, self._content_width(option) - self.SUB_SLACK)
             h += self.GAP + int(round(doc.size().height()))
         width = w if w > 0 else self._content_width(option) + 2 * self.PAD_X
         return QSize(width, max(self.MIN_H, h))

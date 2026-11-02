@@ -1,10 +1,14 @@
 """W1 主窗口（PRD 3.3）。
 
 左导航 220px + 右内容区（顶栏 56px + 页签 + 状态栏）。
-五个页签：问答 / 收藏 / 模型 / 模板 / 设置。
-会话记录与收藏夹都支持关键字检索（§10.1）。
+导航分两段（v3.28）：
+- **应用**段由应用注册表生成（内置问答 + `app/apps/*` 组件应用）；
+- **系统**段固定为 收藏 / 模型 / 模板 / 设置。
+
+宿主不认识任何具体应用：新增应用只需新增目录，本文件无需改动（PRD APP-R5）。
 """
 import os
+import sys
 import time
 
 from PyQt5.QtCore import QSize, Qt, QTimer
@@ -17,6 +21,9 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import brand, config, errors, probe, router, search, store, theme
+from ..core import registry
+from ..core.ai import AIGateway
+from ..core.plugin import AppContext
 from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, InputDialog, ProviderDialog, TemplateDialog
@@ -25,13 +32,47 @@ from .widgets import (
     StarListWidget, TranscriptView, TwoLineDelegate,
 )
 
-PAGES = [("chat", "💬", "问答"), ("fav", "⭐", "收藏"),
-         ("models", "🤖", "模型"), ("tpl", "✏️", "模板"), ("set", "⚙", "设置")]
-PLACEHOLDER = {
-    "chat": "搜索问答内容", "fav": "搜索收藏",
-    "models": "搜索 Provider / 模型", "tpl": "搜索模板", "set": "",
-}
-TITLE = {"chat": "问答", "fav": "收藏", "models": "模型管理", "tpl": "提示词模板", "set": "设置"}
+
+class SystemPage:
+    """系统页（不属于应用平台）：导航条目接口与 AppEntry 对齐。"""
+
+    kind = "system"
+
+    def __init__(self, pid, icon, name, title, placeholder="", searchable=True):
+        self.id = pid
+        self.icon = icon
+        self.name = name
+        self.title = title
+        self.placeholder = placeholder
+        self.searchable = searchable
+        self.plugin = None
+
+    @property
+    def label(self):
+        return f"{self.icon}  {self.name}"
+
+
+SYSTEM_PAGES = [
+    SystemPage("fav", "⭐", "收藏", "收藏", "搜索收藏"),
+    SystemPage("models", "🤖", "模型", "模型管理", "搜索 Provider / 模型"),
+    SystemPage("tpl", "✏️", "模板", "提示词模板", "搜索模板"),
+    SystemPage("set", "⚙", "设置", "设置", "", searchable=False),
+]
+
+
+def _log_app_lines(lines):
+    """应用加载问题写 app.log（不弹窗），同时打到 stderr 便于排错。"""
+    if not lines:
+        return
+    try:
+        config.APP_DIR.mkdir(parents=True, exist_ok=True)
+        with open(config.APP_DIR / "app.log", "a", encoding="utf-8") as f:
+            for ln in lines:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [apps] {ln}\n")
+    except Exception:
+        pass
+    for ln in lines:
+        print(f"[apps] {ln}", file=sys.stderr)
 
 
 class MainWindow(FramelessWindow):
@@ -52,6 +93,23 @@ class MainWindow(FramelessWindow):
         self._expect_conv = False      # 首页态提交瞬间屏蔽 sid="" 弹回（W1-C0）
         self.probe_worker = None
 
+        # ---------- 应用注册表（PRD APP-R5） ----------
+        # 内置问答排最前；组件应用按 manifest.order 升序；系统页固定在后。
+        self.registry = registry.discover(logger=lambda t: _log_app_lines([t]))
+        self.ai = getattr(controller, "ai", None) or AIGateway(self)
+        chat_entry = registry.AppEntry(
+            manifest=registry.Manifest(
+                id="chat", name="问答", icon="💬", order=10,
+                description="与大模型对话，支持模板与多轮上下文",
+                placeholder="搜索问答内容"),
+            kind=registry.CORE, factory=self._build_chat_page)
+        self.app_entries = [chat_entry] + self.registry.components()
+        self.sys_entries = list(SYSTEM_PAGES)
+        self.page_entries = self.app_entries + self.sys_entries
+        self._entry_map = {e.id: e for e in self.page_entries}
+        self._pages = {}               # id -> 已构造的页面
+        self._page_index = {}          # id -> stack 索引
+
         root = QHBoxLayout(self.content)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -67,11 +125,21 @@ class MainWindow(FramelessWindow):
         rv.addWidget(self._build_status())
         root.addWidget(right, 1)
 
-        self.stack.addWidget(self._build_chat_page())
-        self.stack.addWidget(self._build_fav_page())
-        self.stack.addWidget(self._build_model_page())
-        self.stack.addWidget(self._build_tpl_page())
-        self.stack.addWidget(self._build_set_page_wrapped())
+        # 系统页与问答页随启动构造；组件应用先放占位页，首次进入才构造（APP-R3）
+        built = {
+            "chat": self._build_chat_page(),
+            "fav": self._build_fav_page(),
+            "models": self._build_model_page(),
+            "tpl": self._build_tpl_page(),
+            "set": self._build_set_page_wrapped(),
+        }
+        for entry in self.page_entries:
+            if entry.id in built:
+                page = built[entry.id]
+                self._pages[entry.id] = page
+            else:
+                page = QWidget(self.stack)
+            self._page_index[entry.id] = self.stack.addWidget(page)
 
         self.restore_geometry("mainWin", config.MAIN_SIZE)
         self._bind()
@@ -80,6 +148,72 @@ class MainWindow(FramelessWindow):
         self.load_favorites()
         self.load_templates()
         self.load_providers()
+        if self.registry.problems:
+            QTimer.singleShot(800, lambda: self.toast(
+                f"{len(self.registry.problems)} 个应用加载失败，详见 app.log", "warn"))
+
+    # ================= 应用页装配 =================
+    def _entry(self, page_id):
+        return self._entry_map.get(page_id)
+
+    def app_context(self, app_id):
+        """组件应用的运行期上下文：只暴露窄接口，不传窗口/控制器（APP-R10）。"""
+        from ..core import storage
+        return AppContext(
+            app_id=app_id,
+            app_dir=registry.APPS_DIR / app_id,
+            data_dir=storage.app_data_dir(app_id),
+            ai=self.ai,
+            _toast=self.toast,
+            _open_page=lambda p: self.goto(p),
+            _log=lambda t: _log_app_lines([t]),
+        )
+
+    def _ensure_page(self, page_id):
+        """懒构造组件应用页面，并把占位页替换掉。"""
+        if page_id in self._pages:
+            return self._pages[page_id]
+        entry = self._entry(page_id)
+        if entry is None:
+            return None
+        page = entry.page(self.app_context(page_id))
+        idx = self._page_index[page_id]
+        placeholder = self.stack.widget(idx)
+        self.stack.insertWidget(idx, page)
+        if placeholder is not None:
+            self.stack.removeWidget(placeholder)
+            placeholder.deleteLater()
+        self._pages[page_id] = page
+        return page
+
+    def _activate_page(self, page_id):
+        entry = self._entry(page_id)
+        page = self._pages.get(page_id)
+        if page is None:
+            return
+        if entry is not None and entry.plugin is not None:
+            entry.plugin.on_activate(page)
+        elif hasattr(page, "on_activate"):
+            page.on_activate()
+
+    def _deactivate_page(self, page_id):
+        entry = self._entry(page_id)
+        page = self._pages.get(page_id)
+        if page is None:
+            return
+        if entry is not None and entry.plugin is not None:
+            entry.plugin.on_deactivate(page)
+        elif hasattr(page, "on_deactivate"):
+            page.on_deactivate()
+
+    def refresh_theme(self):
+        """主题切换后让所有已构造页面重渲染（APP-R7）。"""
+        for page in self._pages.values():
+            if hasattr(page, "apply_theme"):
+                try:
+                    page.apply_theme()
+                except Exception:
+                    pass
 
     # ================= 骨架 =================
     def _build_nav(self):
@@ -103,14 +237,28 @@ class MainWindow(FramelessWindow):
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_btns = {}
-        for key, icon, label in PAGES:
-            b = QPushButton(f"{icon}  {label}", nav, objectName="NavItem")
+
+        def section(title):
+            lab = QLabel(title, nav, objectName="NavSection")
+            v.addWidget(lab)
+
+        def item(entry):
+            b = QPushButton(entry.label, nav, objectName="NavItem")
             b.setCheckable(True)
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedHeight(38)
+            b.setToolTip(getattr(getattr(entry, "manifest", None), "description", "") or "")
             self.nav_group.addButton(b)
-            self.nav_btns[key] = b
+            self.nav_btns[entry.id] = b
             v.addWidget(b)
+
+        section("应用")
+        for entry in self.app_entries:
+            item(entry)
+        v.addSpacing(8)
+        section("系统")
+        for entry in self.sys_entries:
+            item(entry)
         v.addStretch(1)
 
         div = QFrame(nav, objectName="NavDivider")
@@ -136,7 +284,7 @@ class MainWindow(FramelessWindow):
         self.search.setObjectName("Search")
         self.search.setFixedWidth(240)
         self.search.setClearButtonEnabled(True)
-        self.search.setPlaceholderText(PLACEHOLDER["chat"])
+        self.search.setPlaceholderText(self._entry("chat").placeholder)
         h.addWidget(self.search)
         # 主窗不画标题栏（品牌只在左侧导航出现一次），窗口按钮与拖动区落在顶栏
         self.win_controls = WindowControls(self, parent=bar)
@@ -155,29 +303,31 @@ class MainWindow(FramelessWindow):
         return self.status
 
     def _bind(self):
-        for key, _, _ in PAGES:
-            self.nav_btns[key].clicked.connect(lambda _, k=key: self.goto(k))
+        for entry in self.page_entries:
+            self.nav_btns[entry.id].clicked.connect(
+                lambda _, k=entry.id: self.goto(k))
         self.search.textChanged.connect(self._on_search)
         self.search.returnPressed.connect(lambda: None)
 
     # ================= 页签切换 =================
     def goto(self, page, session_id=None, provider_id=None):
-        if page not in self.nav_btns:
-            page = "chat"
-        self._page = page
+        entry = self._entry(page) or self._entry("chat")
+        page = entry.id
+        if page != self._page:
+            self._deactivate_page(self._page)      # 离开前让应用落盘（NS-4 / MM-3）
+            self._page = page
         self.nav_btns[page].setChecked(True)
-        self.stack.setCurrentIndex([p[0] for p in PAGES].index(page))
-        self.page_title.setText(TITLE[page])
-        is_set = page == "set"
-        self.search.setVisible(not is_set)
-        self.search.setPlaceholderText(PLACEHOLDER[page])
-        if not is_set:
-            self.search.setVisible(True)
+        self._ensure_page(page)
+        self.stack.setCurrentIndex(self._page_index[page])
+        self.page_title.setText(getattr(entry, "title", entry.name))
+        self.search.setVisible(entry.searchable)
+        if entry.searchable:
+            self.search.setPlaceholderText(entry.placeholder)
         if page == "chat" and session_id:
             self.select_session(session_id)
         if page == "models" and provider_id:
             self.select_provider(provider_id)
-        if page in ("chat", "fav", "models", "tpl"):
+        if entry.searchable:
             self._apply_search(self.search.text())
         if page == "chat":
             # 双态归位（W1-C0）：有会话或正在检索进会话态，否则回首页态
@@ -185,6 +335,7 @@ class MainWindow(FramelessWindow):
                 self._show_chat_conv()
             else:
                 self._show_chat_home()
+        self._activate_page(page)
 
     def select_provider(self, provider_id):
         """选中指定 Provider（W6-R17 定位）；找不到则退回第一行。"""
@@ -204,9 +355,9 @@ class MainWindow(FramelessWindow):
         if (self._page == "chat" and text
                 and self.chat_stack.currentWidget() is self.home_page):
             self._show_chat_conv()
-        self._apply_search(text)
+        self._apply_search(text, announce=True)
 
-    def _apply_search(self, q):
+    def _apply_search(self, q, announce=False):
         if self._page == "chat":
             self._render_sessions(q)
         elif self._page == "fav":
@@ -215,6 +366,13 @@ class MainWindow(FramelessWindow):
             self._filter_models(q)
         elif self._page == "tpl":
             self._filter_tpl(q)
+        else:
+            # 组件应用：宿主只转发关键词，过滤规则归应用自己（APP-R6）
+            page = self._pages.get(self._page)
+            hits = page.on_search(q) if page is not None and hasattr(page, "on_search") else None
+            if announce and q.strip() and isinstance(hits, int):
+                self.toast(f"匹配 {hits} 项" if hits else "无匹配结果",
+                           "info" if hits else "warn")
 
     def toast(self, text, kind="info"):
         # 走 QSS 的属性选择器，避免在这里硬编码主题色（暗色切换后不再残色）
@@ -226,6 +384,7 @@ class MainWindow(FramelessWindow):
 
     def closeEvent(self, e):
         self.save_geometry("mainWin")
+        self._deactivate_page(self._page)      # 隐藏前让当前应用落盘
         e.ignore()
         self.hide()                      # W1-R2：关闭 = 隐藏到托盘
         self.c.on_main_hidden()

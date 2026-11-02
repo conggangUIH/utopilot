@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from app import brand, config, llm, probe, router, store, theme
 from app.capture import capture_selection
+from app.core.ai import AIGateway
 from app.hotkeys import HotkeyManager
 from app.templates import DEFAULT_PROVIDER
 from app.ui.error_window import ErrorCenter
@@ -51,6 +52,8 @@ class Controller:
         self._seed_provider()
         theme.apply(self.app, store.get_settings().get("theme", "light"))
 
+        # AI 网关全局唯一：所有窗口与应用共用同一条路由/重试管线（APP-R1）
+        self.ai = AIGateway(self)
         self.error_center = ErrorCenter(self)
         self.main_win = MainWindow(self)
         self.quick_win = QuickWindow(self)
@@ -117,6 +120,13 @@ class Controller:
         m.addAction(f"💬 快速提问 ({hk.get('quick', 'Alt+Space')})").triggered.connect(self.show_quick)
         m.addAction(f"✂ 划词提问 ({hk.get('selection', 'Alt+Q')})").triggered.connect(self.capture_and_quick)
         m.addAction("🗂 打开主窗口").triggered.connect(self.show_main)
+        # 应用子菜单由注册表生成：导航里有的应用，托盘里也能直达（APP-R8）
+        apps = getattr(self.main_win, "app_entries", None) if getattr(self, "main_win", None) else None
+        if apps:
+            sub = m.addMenu("🧩 应用")
+            for entry in apps:
+                sub.addAction(entry.label).triggered.connect(
+                    lambda _, k=entry.id: self.show_main(page=k))
         m.addSeparator()
         m.addAction("⏻ 退出 uTopilot").triggered.connect(self.quit)
         self.tray.setContextMenu(m)
@@ -266,6 +276,7 @@ class Controller:
             if hasattr(w, "chat"):
                 w.chat._apply_style()
                 w.chat.transcript.refresh_layout()
+        self.main_win.refresh_theme()          # 组件应用（笔记/备忘录）重渲染预览（APP-R7）
         self.refresh_tray_menu()
 
     def reload_all(self):

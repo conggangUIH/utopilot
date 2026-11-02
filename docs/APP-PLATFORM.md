@@ -106,8 +106,17 @@ class NotesPlugin(AppPlugin):
 
 - `create_plugin(manifest)` 必须存在且返回 `AppPlugin` 实例。
 - `create_page(ctx)` 在**首次进入该应用时**才调用（懒加载），返回值必须是 `QWidget`。
-- 可选实现 `on_activate(page)` / `on_deactivate(page)`（切换页签时回调）。
-- 可选实现 `on_search(page, text)`——若页面自身提供 `on_search(text)`，宿主优先调页面方法。
+- 可选实现 `on_activate(page)` / `on_deactivate(page)`（切换页签时回调；`on_deactivate`
+  是「切走前落盘」的落点）。
+
+页面可选钩子（宿主优先调插件钩子；插件未实现时直接调页面同名方法）：
+
+| 页面方法 | 时机 | 约定 |
+|---|---|---|
+| `on_activate()` | 进入该页 | 刷新数据、聚焦输入 |
+| `on_deactivate()` | 离开该页 / 关闭主窗 | 必须落盘（防抖中的输入不能丢） |
+| `on_search(text) -> int` | 顶栏关键词变化 | 返回命中数供状态栏提示（0 显示「无匹配结果」） |
+| `apply_theme()` | 亮/暗切换后 | 重新渲染 Markdown，不能残留上一主题色 |
 
 ### 3.4 `AppContext`（应用能拿到的一切）
 
@@ -168,6 +177,10 @@ self._task.start()
 `app/core/uikit.py::AIPanel` 把「流式展示 + 停止 + 采用 / 复制 / 关闭 + 无模型引导」
 封装成一个面板，笔记与备忘录共用。新应用需要 AI 加工时优先用它，
 避免每个应用各写一套流式 UI。
+
+面板提供两个可回写按钮：`applied`（主操作，如「插入到光标 / 追加到正文」）与
+`second_applied`（次操作，如「替换正文」）；文案由 `set_actions(apply_text, second_text)`
+按动作改写。**任何回写都不自动发生**，必须用户点按钮（NS-6 / MM-4）。
 
 ## 5. 数据与持久化
 
