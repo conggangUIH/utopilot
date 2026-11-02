@@ -1,8 +1,10 @@
 # uTopilot 产品需求文档（PRD）
 
-> 版本：v3.37 ｜ 日期：2026-11-02 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
+> 版本：v3.38 ｜ 日期：2026-11-02 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
 > 产品名：**uTopilot**（工程名 / 数据目录名沿用 `uih.topilot`，不随产品名变更）
 > 目标实现：**Python + PyQt5**（Electron 版已归档至 `archive/electron/`，不再演进）
+>
+> v3.38 变更：**让桌面真正显示我们设计的 Logo**——`setWindowIcon` 早就调了，但 Windows 从不按窗口图标决定任务栏按钮：它按 AppUserModelID 归组，再从**分组的 exe 资源**取图标。从 `python.exe` 启动、又不声明身份时，任务栏与 Alt+Tab 显示的是 Python 的 Logo，我们 set 的那个只活在窗口标题栏。① 新增 W5-R7「应用身份」：启动时 `SetCurrentProcessExplicitAppUserModelID(config.APP_ID)`，把进程挂到 `UIH.uTopilot` 上；声明失败静默降级，图标不对不该拦住启动；② 新增 `tools/make_ico.py`：从 `logo.svg` 生成七档尺寸的 `app/assets/uTopilot.ico`（≤64px 用 32bpp BMP + AND mask，128/256 用 PNG），exe 文件图标与资源管理器都用它，从此不再有「SVG 一套、exe 一个默认图标」的分叉；③ W5-R1 与 TH-16 补：ico 是同源**派生物**，禁止手工编辑、也禁止当新真源，改 Logo 只改 SVG 再重新生成；④ README 打包命令补 `--icon` 与 `--add-data`（漏了 add-data 时运行期找不到 SVG，图标变空且不报错，属于「静默失败」那一类）；⑤ 自检 31→32：`test_app_icon_assets` 盯住 SVG 真源、QIcon 多尺寸、ICO 七档尺寸与 AppID。
 >
 > v3.37 变更：**悬浮球也有应用入口了**——托盘右键早就带「🧩 应用」子菜单，悬浮球右键却没有：同样常驻屏幕、同样是右键菜单，用户在一处学会的路径换个入口就断了。① W4-R7 增 `🧩 应用` 子菜单；② APP-R8 从「托盘由注册表生成」升级为「**托盘与悬浮球共用同一份构造**」——一致性不是两处各写一遍、恰好一样，而是同一份代码生成，条目顺序与落点不可能分叉；注册表为空时不摆空子菜单（不制造点进去也空的死入口）；③ §4.1 入口矩阵补「应用直达」一行，把四个入口的覆盖关系写成一张表，而不是散落在各窗口章节；④ 补自检 `test_quick_entries_have_apps`（30→31 项，含「两处条目一致 / 点击落点 / 空注册表不出菜单」）；⑤ 自检框架补 `_drop_visible_windows()`：离屏环境下可见 MainWindow 累积到第三个再 show 新窗时 Qt 层直接崩（无 traceback、rc=127），每条用例收尾统一隐藏遗留窗口。
 >
@@ -146,9 +148,10 @@ Windows 桌面端 AI 助手。核心价值是**最低摩擦地获得严谨答案
 impl/python-qt/
 ├─ main.py                      # 宿主：Controller（Boot / 托盘 / 热键 / 窗口编排 / 交接）
 ├─ tools/
-│  └─ scaffold_app.py           # 应用脚手架：一键生成新组件应用（APP-R9）
+│  ├─ scaffold_app.py           # 应用脚手架：一键生成新组件应用（APP-R9）
+│  └─ make_ico.py               # 从 logo.svg 生成多尺寸 uTopilot.ico（W5-R7：打包与外壳用）
 ├─ tests/
-│  └─ check_apps.py             # 离屏自检（27 项）：契约 / 持久化 / 导航 / 提示词 / 设置 / 文字完整性
+│  └─ check_apps.py             # 离屏自检（32 项）：契约 / 持久化 / 导航 / 提示词 / 设置 / 图标 / 文字完整性
 ├─ app/
 │  ├─ __init__.py
 │  ├─ config.py                 # 常量、路径、默认值、超时与重试参数、错误行为对照表
@@ -525,12 +528,13 @@ impl/python-qt/
 
 | 编号 | 需求 |
 |---|---|
-| W5-R1 | 托盘图标为 Logo 徽标（同一 SVG 渲染多尺寸 16 / 24 / 32 / 48 / 64 / 128 / 256，交给系统按 DPI 取用）；tooltip「uTopilot · 桌面 AI 助手」；任务栏/窗口图标使用同一图标 |
+| W5-R1 | 托盘图标为 Logo 徽标（同一 SVG 渲染多尺寸 16 / 24 / 32 / 48 / 64 / 128 / 256，交给系统按 DPI 取用）；tooltip「uTopilot · 桌面 AI 助手」；任务栏/窗口图标使用同一图标；打包用的 `app/assets/uTopilot.ico` 由 `tools/make_ico.py` 从同一 SVG 生成（7 档尺寸，≤64px 用 32bpp BMP、128/256 用 PNG），**禁止手工编辑 ico** |
 | W5-R2 | **单击** = 打开快速条 W2 |
 | W5-R3 | **双击** = 打开主窗口 W1 |
 | W5-R4 | 右键菜单：`💬 快速提问` / `✂ 划词提问` / `🗂 打开主窗口` / 分隔线 / `⏻ 退出` |
 | W5-R5 | 「退出」必须彻底结束进程：注销热键、关闭所有窗口、停止工作线程 |
 | W5-R6 | 关闭主窗口时若托盘不可用（极端环境），改为最小化而非隐藏，避免「窗口消失且无法找回」 |
+| W5-R7 | **应用身份**：启动时调用 `SetCurrentProcessExplicitAppUserModelID`（`config.APP_ID` = `UIH.uTopilot`），任务栏按钮才按自己的 AppID 归组、采用窗口图标；不声明时从 `python.exe` 启动，任务栏显示的是 Python 的 Logo 与名称，`setWindowIcon` 只改得了窗口标题栏。打包 exe 必须带 `--icon app\assets\uTopilot.ico`，且 `--add-data "app/assets;app/assets"`（漏了 add-data，运行期找不到 SVG，图标变空且不报错）。声明失败静默降级，不阻断启动 |
 
 ### 3.8 快速条 → 会话窗的交接流程
 
@@ -1084,7 +1088,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | TH-13 | **行高下限**：菜单项 ≥ 40px、下拉弹出项 37±2px、单行列表项 ≥ 38px、表格数据行 ≥ 36px、两行列表项 ≥ 58px。行高 = 字号 + 上下内边距，任何「文字几乎顶满整行」的密排都视为缺陷。`QComboBox` 弹出项的行高**必须由 item delegate 给下限**（QSS `::item` 的 `padding`/`min-height` 不参与 `sizeHint`，只写 QSS 仍会挤成 27px） |
 | TH-14 | **控件不得因尺寸策略截断内容**：设置项表单行里，输入框/下拉必须占满可用宽度（`fill`），不能只按 sizeHint 收缩成固定宽度；窗口变窄时应靠下拉折叠文案 + tooltip 兜底，而不是让文字被箭头压住或出现半截省略号 |
 | TH-15 | **列表项与卡片统一「图标 + 标题 + 描述」三段式**：图标块 24×24、圆角 7px、`activebg` 底 + 主色字（选中态改 `card` 底），内容取名称首个字母（大写）或首个汉字，中文自动跳过标点；模板卡片主图标可放大至 40×40。**缺图标时不得留空或用系统图标占位**，一律用色块 + 首字表达；图标字体缺字形（新 emoji 等）时同样回退首字，绝不允许出现方框。会话 / 收藏列表（W1-C2 / W1-F9）同样适用（v3.20 的例外自 v3.23 起取消：实际使用发现去掉图标后条目辨识度明显下降，识别价值大于减层收益） |
-| TH-16 | **品牌标识单一真源**：`design/logo/uTopilot-logo.svg`（主标）与 `design/logo/uTopilot-logo-outline.svg`（白色线稿）为唯一真源，运行时副本为 `app/assets/logo.svg` / `logo-outline.svg`；所有徽标（导航 24×24、标题栏 22×22、快速条 30×30）、悬浮球、托盘与任务栏图标一律由 `app/brand.py` 渲染 SVG 得到。**禁止**再用「渐变方块 + 文字 `U`」或程序绘制的近似图形，**禁止** PNG。深色界面用线稿版，≤32px 允许只取 U 主体（悬浮球即为此例）。 |
+| TH-16 | **品牌标识单一真源**：`design/logo/uTopilot-logo.svg`（主标）与 `design/logo/uTopilot-logo-outline.svg`（白色线稿）为唯一真源，运行时副本为 `app/assets/logo.svg` / `logo-outline.svg`；所有徽标（导航 24×24、标题栏 22×22、快速条 30×30）、悬浮球、托盘与任务栏图标一律由 `app/brand.py` 渲染 SVG 得到。**禁止**再用「渐变方块 + 文字 `U`」或程序绘制的近似图形，**禁止** 用 PNG 近似（界面图标一律现渲染 SVG；`uTopilot.ico` 只是给系统外壳与打包的派生物，不参与界面绘制）。深色界面用线稿版，≤32px 允许只取 U 主体（悬浮球即为此例）。 另：打包与桌面外壳用的 `app/assets/uTopilot.ico` 是由同一 SVG 派生的产物，由 `tools/make_ico.py` 生成（7 档尺寸），**禁止手工编辑 ico、也禁止把 ico 当成新的真源**——改 Logo 只改 `design/logo/*.svg` 与其运行期副本，再重新生成一次。 |
 | TH-17 | **行数型固定高度文本必须按字体度量计算**：凡是「限 N 行 + 固定像素高」的文本（卡片描述、副标题等），高度一律由真实字体度量推出（`N × fontMetrics().lineSpacing() + 余量`），**禁止**凭感觉写死像素——12.5px 字体一行实际占约 19px（含行距），写死 34px 装两行必然裁掉第二行下缘。验收手段：离屏遍历所有可见 QLabel，`heightForWidth(width)` 不得超过实际分配高度（v3.26） |
 | TH-18 | **文字不得被硬切**（v3.32）：任何展示用户文本的控件，宽度不够时必须**省略（…）**或折行，绝不允许把文字裁掉半个字。各控件落点：`QLabel` 单行走 `ElideLabel`（标题 `ElideRight`；路径 `ElideMiddle`，保留盘符与末级目录）；`QListView/QListWidget` 关闭横向滚动条并设 `ElideRight`（**开着 AsNeeded 横滚时条目按全文宽度排版，文字在视口边缘被切且没有省略号**），条目另给全文 tooltip；`QComboBox` **必须自绘省略**——Qt 非可编辑下拉用 `drawItemText` 画当前项、本身不省略，长文本会在文本框右缘断掉半截（`widgets.ComboBox.paintEvent`）；`QPushButton` 同样不省略，写死宽度的按钮（如侧栏 220px 的 `#NavItem`）必须实测文案宽度并有自检断言。**按钮的可用文字区不能看 `contentsRect()`**——QSS 的 `padding` 不改变它，必须问样式要 `SE_PushButtonContents`（实测备忘录 `⚙` 写死 28px，扣掉 `GhostMini` 左右各 9px 后只剩 10px，而字形要 13px，齿轮左右两排齿被切掉只剩中间一坨；改成 `setFixedSize(sizeHint())` 即 36px）。窗口控制按钮这类纯符号按钮一律显式 `padding: 0`，否则默认按钮边距会把 13px 的符号挤进 8px 文字区。省略后全文一律进 tooltip |
 | TH-19 | **标签列宽按声明实测，不写死**（v3.32）：设置项文案由各应用自己声明，宿主不能用固定像素列宽硬套——实测 `FIELD_LABEL_W = 76` 与「自动保存延迟」的 78px 差 2px，末字被切。列宽 = 最宽 label 实测宽度 + 6px，夹在 `[FIELD_LABEL_W, 132]`；超出上限的长文案**折行**并给 tooltip，既不裁字也不把控件挤到右边。自检须断言每条声明的 label 都装得下 |
@@ -1218,6 +1222,8 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 - [ ] 关闭主窗口后进程仍驻留托盘，重开位置尺寸保持
 - [ ] 快速条失焦 300ms 自动隐藏，`Esc` 隐藏但保留文本
 - [ ] 悬浮球单击/双击/拖动/贴边/右键菜单均符合 W4
+- [ ] 图标同源：托盘、悬浮球、窗口标题栏、任务栏（Alt+Tab）都显示设计 Logo，无 Python 默认图标；悬浮球右键菜单含「🧩 应用」子菜单（W4-R7）
+- [ ] 应用身份：任务栏按钮按 `config.APP_ID` 归组，不出现第二个 Python 分组；`app/assets/uTopilot.ico` 七档尺寸齐全，与 `logo.svg` 同源（`tests/check_apps.py` 的「图标链与任务栏身份」）
 - [ ] 会话窗置顶开关生效并持久化
 
 ### 16.2 问答

@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.37，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.38，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -41,9 +41,10 @@ python-qt/
 ├─ setup_deps.bat          自动创建 .venv 并安装依赖
 ├─ run.bat                 启动
 ├─ tools/
-│  └─ scaffold_app.py      应用脚手架（list / new）
+│  ├─ scaffold_app.py      应用脚手架（list / new）
+│  └─ make_ico.py          从 logo.svg 生成多尺寸 uTopilot.ico（打包与系统外壳用）
 ├─ tests/
-│  └─ check_apps.py        组件化平台离屏自检（27 项）
+│  └─ check_apps.py        组件化平台离屏自检（32 项）
 └─ app/
    ├─ config.py            路径、默认值与运行参数（超时 / 并发 / 重试）
    ├─ store.py             JSON 存储（原子写）+ Key 加密
@@ -198,7 +199,7 @@ DEFAULTS = [
 
 ## 自检
 
-组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描），共 27 项）：
+组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描），共 32 项）：
 
 ```bat
 .venv\Scripts\python.exe tests\check_apps.py
@@ -210,8 +211,27 @@ DEFAULTS = [
 
 ```bat
 .venv\Scripts\python.exe -m pip install pyinstaller
-.venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --name uTopilot main.py
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --name uTopilot ^
+  --icon "app\assets\uTopilot.ico" ^
+  --add-data "app\assets;app\assets" ^
+  main.py
 ```
+
+`--icon` 决定 exe 文件图标（资源管理器看到的）、`--add-data` 保证 `logo.svg` 等素材被打进包，否则运行时图标是空的（`brand.py` 找不到 SVG 时给透明图，不报错，所以这个问题只表现为「图标没了」）。
+
+图标本身只有一个真源：`design/logo/uTopilot-logo.svg` → `app/assets/logo.svg`。改了 Logo 要重新生成 ICO：
+
+```bat
+.venv\Scripts\python.exe tools\make_ico.py
+```
+
+本机（加密系统）必须让 shell 落盘，Python 直接写的文件系统读不到：
+
+```bash
+./.venv/Scripts/python tools/make_ico.py --stdout > app/assets/uTopilot.ico
+```
+
+任务栏图标为什么会显示 Python 的：Windows 按 AppUserModelID 给任务栏按钮归组、并取该组 exe 的图标。`main.py` 启动时已调用 `SetCurrentProcessExplicitAppUserModelID`（`config.APP_ID`）把进程挂到自己的身份上，所以从源码直接跑也显示 Logo；但「右键任务栏 → 属性」里的程序名仍是 `python.exe`，只有打包成 exe 才会变成 uTopilot。
 
 ## 说明
 

@@ -311,6 +311,27 @@ class Controller:
         self.app.quit()
 
 
+def _claim_taskbar_identity():
+    """把进程挂到自己的 AppUserModelID（PRD W5-R7）。
+
+    Windows 10 起任务栏按钮按 AppID 归组，并从 exe 资源取分组的图标与名称。
+    不声明这一条，从 python.exe 启动时任务栏显示的是 Python 的 Logo 和「Python」，
+    `setWindowIcon` 只改得了窗口标题栏，改不了外壳认知的「这个进程是谁」。
+    声明之后，任务栏用窗口图标（我们的 Logo）；打包成 exe 后再配上 `--icon`，
+    连资源管理器里的文件图标与右键「属性」都是同一枚。
+
+    非 Windows / 调用失败返回 False，静默放过——图标不对不该拦住启动。
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(config.APP_ID)
+        return True
+    except Exception:
+        return False
+
+
 def _audit_errors():
     """启动自检（ERR-R4）：错误目录与响应策略对齐，缺口写入 app.log 与 stderr。"""
     from app import errors
@@ -331,6 +352,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(config.APP_NAME)
     app.setApplicationDisplayName(config.APP_TITLE)
+    _claim_taskbar_identity()              # 先声明「我是谁」，再谈图标
     app.setWindowIcon(brand.icon())        # 任务栏 / Alt+Tab 图标（PRD W5-R1）
     app.setQuitOnLastWindowClosed(False)
     sys.excepthook = _log_exception

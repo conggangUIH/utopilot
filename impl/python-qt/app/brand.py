@@ -75,7 +75,16 @@ def ball_pixmap(size, dpr=None):
 
 
 def icon():
-    """托盘 / 任务栏 / 窗口图标：同一 SVG 的多尺寸集合。"""
+    """托盘 / 任务栏 / 窗口图标：同一 SVG 的多尺寸集合。
+
+    打包漏带 `--add-data` 时 SVG 会找不到（`_render` 只给透明图，不报错），
+    此时退到同源派生的 `uTopilot.ico`（W5-R7）—— 图标变空是那种「装完了才发现」
+    的静默失败，多一层兜底比事后排查便宜。
+    """
+    if not LOGO.exists():
+        ico = ASSETS / "uTopilot.ico"
+        if ico.exists():
+            return QIcon(str(ico))
     ic = QIcon()
     for s in ICON_SIZES:
         ic.addPixmap(_render(LOGO, s, 1.0))

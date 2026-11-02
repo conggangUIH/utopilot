@@ -456,6 +456,32 @@ def test_stale_stream_lands_on_its_own_session():
     assert len(store.get_session(b["id"])["rounds"]) == 1, "半截答案串进了 B"
 
 
+def test_app_icon_assets():
+    """图标链完整（W5-R1 / W5-R7 / TH-16）：SVG 真源 → 多尺寸 ICO → 任务栏身份。
+
+    这条用例防的是「图标悄悄没了」：`brand.py` 找不到 SVG 时给透明图不报错、
+    ICO 少尺寸时系统只是把小图标缩糊，都不会抛异常——只能靠断言盯住。
+    """
+    from PyQt5.QtGui import QIcon
+    import main as entry
+    from app import brand, config
+
+    assert brand.LOGO.exists(), f"Logo 真源缺失：{brand.LOGO}"
+    ic = brand.icon()
+    got = {(s.width(), s.height()) for s in ic.availableSizes()}
+    for s in (16, 32, 48, 256):
+        assert (s, s) in got, f"QIcon 缺 {s}px（实际 {sorted(got)}）"
+
+    ico = Path(brand.ASSETS) / "uTopilot.ico"
+    assert ico.exists(), "缺 uTopilot.ico（tools/make_ico.py 生成，打包与资源管理器要用）"
+    sizes = {(s.width(), s.height()) for s in QIcon(str(ico)).availableSizes()}
+    for s in (16, 24, 32, 48, 64, 128, 256):
+        assert (s, s) in sizes, f"ICO 缺 {s}px（实际 {sorted(sizes)}）"
+
+    assert config.APP_ID, "任务栏身份 AppID 不能为空"
+    assert entry._claim_taskbar_identity() in (True, False)   # 平台不支持时 False，不许抛
+
+
 def test_apps_do_not_depend_on_host():
     banned = ("main_window", "app.worker", "app.llm", "app.router",
               "app.store", "Controller")
@@ -1019,6 +1045,7 @@ def main():
     check("导航 / 搜索 / 主题", test_main_window_nav_and_search)
     check("首页有进列表的入口", test_home_history_entry)
     check("托盘与悬浮球应用入口同源", test_quick_entries_have_apps)
+    check("图标链与任务栏身份", test_app_icon_assets)
     check("删除会话后留在列表", test_session_delete_stays_in_list)
     check("停止生成的答案不串会话", test_stale_stream_lands_on_its_own_session)
     check("应用反向依赖禁令", test_apps_do_not_depend_on_host)
