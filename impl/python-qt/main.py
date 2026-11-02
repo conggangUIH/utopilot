@@ -114,19 +114,31 @@ class Controller:
         self.refresh_tray_menu()
         self.tray.show()
 
+    def app_menu(self, parent=None):
+        """「应用」子菜单：托盘与悬浮球共用同一份构造，两处入口不许分叉（APP-R8）。
+
+        由注册表生成——导航里有的应用，任何一个快捷入口都得能直达；否则用户
+        在托盘里学会的路径，换到悬浮球上就断了。注册表为空（构建早期）返回 None，
+        调用方按「没有应用段」处理，不摆一个空子菜单。
+        """
+        entries = list(getattr(getattr(self, "main_win", None), "app_entries", None) or [])
+        if not entries:
+            return None
+        m = QMenu("🧩 应用", parent)
+        for entry in entries:
+            m.addAction(entry.label).triggered.connect(
+                lambda _, k=entry.id: self.show_main(page=k))
+        return m
+
     def refresh_tray_menu(self):
         hk = store.get_settings().get("hotkeys") or config.DEFAULT_HOTKEYS
         m = QMenu()
         m.addAction(f"💬 快速提问 ({hk.get('quick', 'Alt+Space')})").triggered.connect(self.show_quick)
         m.addAction(f"✂ 划词提问 ({hk.get('selection', 'Alt+Q')})").triggered.connect(self.capture_and_quick)
         m.addAction("🗂 打开主窗口").triggered.connect(self.show_main)
-        # 应用子菜单由注册表生成：导航里有的应用，托盘里也能直达（APP-R8）
-        apps = getattr(self.main_win, "app_entries", None) if getattr(self, "main_win", None) else None
-        if apps:
-            sub = m.addMenu("🧩 应用")
-            for entry in apps:
-                sub.addAction(entry.label).triggered.connect(
-                    lambda _, k=entry.id: self.show_main(page=k))
+        sub = self.app_menu(m)
+        if sub:
+            m.addMenu(sub)
         m.addSeparator()
         m.addAction("⏻ 退出 uTopilot").triggered.connect(self.quit)
         self.tray.setContextMenu(m)

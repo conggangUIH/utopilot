@@ -100,15 +100,24 @@ class FloatBall(QWidget):
     def _single_click(self):
         self.c.show_quick()
 
-    def contextMenuEvent(self, e):
+    def _context_menu(self):
+        """右键菜单。抽成方法是为了自检能直接取菜单核对入口，不必真的弹窗阻塞。"""
         hk = store.get_settings().get("hotkeys") or config.DEFAULT_HOTKEYS
         m = QMenu(self)
         m.addAction(f"💬 快速提问 ({hk.get('quick', 'Alt+Space')})").triggered.connect(self.c.show_quick)
         m.addAction(f"✂ 划词提问 ({hk.get('selection', 'Alt+Q')})").triggered.connect(self.c.capture_and_quick)
         m.addAction("🗂 打开主窗口").triggered.connect(self.c.show_main)
+        # 应用入口与托盘同一份构造（APP-R8）：球上右键就能直达问答 / 笔记 / 备忘录，
+        # 不必先进主窗口再点导航。注册表为空时 app_menu 返回 None，不摆空子菜单。
+        sub = self.c.app_menu(m)
+        if sub:
+            m.addMenu(sub)
         m.addSeparator()
         m.addAction("⏻ 退出 uTopilot").triggered.connect(self.c.quit)
-        m.exec_(e.globalPos())
+        return m
+
+    def contextMenuEvent(self, e):
+        self._context_menu().exec_(e.globalPos())
 
     def enterEvent(self, e):
         super().enterEvent(e)

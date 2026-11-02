@@ -35,6 +35,19 @@ theme.apply(app, "light")
 RESULTS = []
 
 
+def _drop_visible_windows():
+    """每条用例结束后收起遗留窗口。
+
+    离屏环境下可见的 MainWindow 会一直累积（用例里的 w 都是局部变量，靠 GC 收），
+    攒到第三个再 show 新窗口时 Qt 层直接崩掉：没有 traceback，进程 rc=127，
+    stdout 停在上一行用例名（本次新增用例后稳定复现）。收掉可见窗口即稳定。
+    """
+    for w in list(app.topLevelWidgets()):
+        if w.isVisible():
+            w.hide()
+    app.processEvents()
+
+
 def check(name, fn):
     try:
         fn()
@@ -43,6 +56,8 @@ def check(name, fn):
     except Exception as e:                           # noqa: BLE001 - 自检需要继续跑完
         RESULTS.append((False, name, f"{type(e).__name__}: {e}"))
         print(f"  ✗ {name}  →  {type(e).__name__}: {e}")
+    finally:
+        _drop_visible_windows()
 
 
 def make_ctx(app_id):
@@ -248,6 +263,15 @@ class _Ctl:
     def show_main(self, **k):
         pass
 
+    def show_quick(self, *a, **k):
+        pass
+
+    def capture_and_quick(self):
+        pass
+
+    def quit(self):
+        pass
+
 
 def test_main_window_nav_and_search():
     from app.ui.main_window import MainWindow
@@ -313,6 +337,44 @@ def test_home_history_entry():
     wait_until(lambda: w.chat_stack.currentWidget() is w.conv_page)
     assert (w.chat.session or {}).get("id") == newer["id"], "进列表应打开最近一条"
     assert w.sess_list.count() == 2, w.sess_list.count()
+
+
+def test_quick_entries_have_apps():
+    """托盘与悬浮球共用同一份「应用」子菜单（APP-R8）：两处入口不许分叉。
+
+    托盘里有、球上没有，用户学会的路径换个入口就断——入口一致性不是「都有一份」，
+    是「同一份」：条目顺序、文案、点击落点都得由注册表一次生成。
+    """
+    from main import Controller
+    from app.ui.float_ball import FloatBall
+    from app.ui.main_window import MainWindow
+
+    ctl = _Ctl()
+    w = MainWindow(ctl)
+    ctl.main_win = w
+    ctl.opened = []
+    ctl.show_main = lambda page="chat", **kw: ctl.opened.append(page)
+    ctl.app_menu = lambda parent=None: Controller.app_menu(ctl, parent)
+
+    want = [e.label for e in w.app_entries]
+    assert len(want) >= 2, want                 # 至少有问答 + 一个组件应用
+
+    tray = Controller.app_menu(ctl, None)       # 托盘侧
+    assert tray is not None, "托盘应有一枚应用子菜单"
+    assert [a.text() for a in tray.actions()] == want, [a.text() for a in tray.actions()]
+
+    ball = FloatBall(ctl)                       # 悬浮球侧
+    menu = ball._context_menu()
+    subs = [a for a in menu.actions() if a.menu()]
+    assert len(subs) == 1, [a.text() for a in menu.actions()]
+    assert subs[0].menu().actions()[0].text() == want[0], "球上子菜单条目与注册表不一致"
+    assert [a.text() for a in subs[0].menu().actions()] == want
+
+    subs[0].menu().actions()[-1].trigger()
+    assert ctl.opened == [w.app_entries[-1].id], ctl.opened
+
+    ctl.main_win = None                         # 注册表为空：不摆空子菜单
+    assert Controller.app_menu(ctl, None) is None
 
 
 def test_session_delete_stays_in_list():
@@ -956,6 +1018,7 @@ def main():
     print("[5] 宿主")
     check("导航 / 搜索 / 主题", test_main_window_nav_and_search)
     check("首页有进列表的入口", test_home_history_entry)
+    check("托盘与悬浮球应用入口同源", test_quick_entries_have_apps)
     check("删除会话后留在列表", test_session_delete_stays_in_list)
     check("停止生成的答案不串会话", test_stale_stream_lands_on_its_own_session)
     check("应用反向依赖禁令", test_apps_do_not_depend_on_host)
