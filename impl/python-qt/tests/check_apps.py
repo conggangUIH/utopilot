@@ -182,6 +182,59 @@ def test_memo_page_flow():
     page.on_search("")
 
 
+def test_new_item_visible_under_search():
+    """搜索态 / 筛选态下新增的条目必须看得见（MM-9 / NS-11 的延伸）。
+
+    真实场景：顶栏关键词跨页保留（PRD §16.8），用户在「报告」的搜索结果里新增
+    「待机模式」——条目已落盘，但列表一行都不出现，用户只会以为没加上、再敲一遍，
+    于是数据里堆出重复条目。这里锁住两条：搜索词豁免自身、筛选不含它时自动切换。
+    """
+    from PyQt5.QtCore import Qt
+    from app.apps.memo.page import MemoPage
+    from app.apps.notes.page import NotesPage
+
+    def ctx_at(app_id):
+        d = Path(tempfile.mkdtemp(prefix=f"utopilot-reveal-{app_id}-"))
+        return AppContext(app_id=app_id, app_dir=registry.APPS_DIR / app_id, data_dir=d,
+                          ai=AIGateway(), _toast=lambda *a, **k: None,
+                          _open_page=lambda *a, **k: None, _log=lambda *a, **k: None)
+
+    # ---------------- 备忘录：搜索态 ----------------
+    page = MemoPage(ctx_at("memo"))
+    page.quick.setText("报告系统")
+    page.quick_add()
+    page.on_search("报告")                       # 宿主把关键词转发进来
+    page.quick.setText("待机模式")
+    page.quick_add()
+    titles = [page.list.itemWidget(page.list.item(i)).title.text()
+              for i in range(page.list.count())]
+    assert "待机模式" in titles, titles
+    assert page._cur_id == page.repo.all()[0]["id"], "新增的那条应被选中"
+
+    # ---------------- 备忘录：筛选态 ----------------
+    page.on_search("")
+    page.done_chk.setChecked(True)               # 当前条标记完成
+    page.set_filter("done")
+    page.quick.setText("还没做的新事")
+    page.quick_add()
+    assert page._filter == "open", page._filter
+    assert page._filter_btns["open"].isChecked()
+    new_id = page.repo.ordered()[0]["id"]
+    assert page._cur_id == new_id, page._cur_id
+    # 只比 id：行标题是 ElideLabel，窄宽度下会被省略（这里比文案会误判）
+    assert any(page.list.item(i).data(Qt.UserRole + 2) == new_id
+               for i in range(page.list.count()))
+
+    # ---------------- 笔记：搜索态 ----------------
+    np = NotesPage(ctx_at("notes"))
+    old = np.repo.create(title="报告草稿", body="甲")
+    np.refresh(select=old["id"])
+    np.on_search("报告")
+    np.new_note()
+    assert np._cur_id not in ("", old["id"]), np._cur_id
+    assert np.list.count() == 2, np.list.count()
+
+
 def test_row_sync_after_edit():
     """编辑标题 / 正文后列表行必须同步：即时标题、落盘副行、离开时重排。
 
@@ -1236,6 +1289,7 @@ def main():
     check("持久化与 checklist 往返", test_memo_persist_and_roundtrip)
     check("页面交互与筛选", test_memo_page_flow)
     check("编辑后列表行同步", test_row_sync_after_edit)
+    check("新增条目在搜索/筛选下可见", test_new_item_visible_under_search)
     print("[4] AI 网关")
     check("网关 parent 容错", test_ai_gateway_parent_tolerance)
     check("无模型降级", test_ai_gateway_no_model)

@@ -483,10 +483,29 @@ class MemoPage(ListDetailPage):
         self._flush()
         memo = self.repo.create(title=title)
         self.quick.clear()
-        self.refresh(select=memo["id"])
+        moved = self._reveal(memo)
+        # 新增必须「看得见」：搜索词归宿主（切页保留关键词，PRD §16.8），页面无权清空，
+        # 只能像 MM-9 那样让这条豁免；否则搜着「报告」新增「待机模式」，条目落盘了却
+        # 一行都不出现，用户只会以为没加上、再敲一遍（重复条目的来源）。
+        self.refresh(select=memo["id"], keep=memo["id"])
         self._set_mode(False)
         self.editor.setFocus()
-        self.ctx.toast("已添加备忘录", "ok")
+        self.ctx.toast(f"已添加备忘录 · 已切到「{moved}」" if moved else "已添加备忘录", "ok")
+
+    def _reveal(self, memo):
+        """让新条目落在当前筛选能看见的一档里，返回切换后的档名（没切返回空串）。
+
+        筛选取严格条件（MM-9）：在「已完成」里新增一条未完成待办，它不属于这个
+        筛选，硬塞进去等于篡改筛选语义。正确做法是把筛选切到能容纳它的一档。
+        """
+        if self._in_filter(memo):
+            return ""
+        key = "done" if memo.get("done") else "open"
+        btn = self._filter_btns.get(key)
+        if btn is not None:
+            btn.setChecked(True)          # setChecked 不发 clicked，不会递归回 set_filter
+        self._filter = key
+        return dict(FILTERS)[key]
 
     def _toggle_from_row(self, mid, done):
         self._loading = True                 # 刷新会重建行，避免触发选中回调
@@ -604,7 +623,7 @@ class MemoPage(ListDetailPage):
                 failed.append(f"{Path(p).name}（{e}）")
         if imported:
             self.repo.append_many(imported)
-            self.refresh(select=imported[0]["id"])
+            self.refresh(select=imported[0]["id"], keep=imported[0]["id"])
         if failed:
             self.ctx.toast(f"导入完成 {len(imported)} 条，{len(failed)} 个文件失败：{failed[0]}", "warn")
         elif imported:

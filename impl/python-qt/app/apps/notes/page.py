@@ -414,7 +414,9 @@ class NotesPage(ListDetailPage):
     def new_note(self):
         self._flush()
         note = self.repo.create()
-        self.refresh(select=note["id"])
+        # 同 MM-9：搜索词归宿主、切页保留关键词，页面无权清空，只能让新建的这条
+        # 豁免，否则搜索态下新建笔记会「消失」——列表里看不到，用户只能再建一条。
+        self.refresh(select=note["id"], keep=note["id"])
         self._set_mode(False)
         self.title_edit.setFocus()
         self.title_edit.selectAll()
