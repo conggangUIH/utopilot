@@ -213,14 +213,18 @@ def test_row_sync_after_edit():
 
     row = page._row_of(old["id"])
     assert page.list.item(row).text() == "旧标题", page.list.item(row).text()
+    caret = page.editor.textCursor().position()
 
     # 真实击键路径（QLineEdit.insert 会发 textEdited，setText 不会）
     page.title_edit.end(False)
     page.title_edit.insert("（新）")
+    row = page._row_of(old["id"])            # 置顶后行号会变，按 id 重新取
     assert page.list.item(row).text() == "旧标题（新）", "标题击键后列表未同步"
     assert page.list.item(row).toolTip().startswith("旧标题（新）"), "tooltip 首行也该跟着变"
     assert page._save_timer.isActive(), "标题同步不该绕过 800ms 防抖落盘"
-    assert ids(page)[0] == other["id"], "编辑过程中不该重排（行会突然跳走）"
+    assert ids(page)[0] == old["id"], "标题一改就该置顶（NS-12 实时重排）"
+    assert page._cur_id == old["id"], "重排不该把选中挪走"
+    assert page.editor.textCursor().position() == caret, "重排不该重置编辑器光标"
 
     # 正文改动 + 落盘：副行（字数）与 tooltip 一起更新
     page.editor.setPlainText("# 正文甲\n\n" + "内容" * 30)
@@ -235,23 +239,26 @@ def test_row_sync_after_edit():
     assert page.list.item(page._row_of(old["id"])).text() == "正文甲", \
         page.list.item(page._row_of(old["id"])).text()
 
-    # 离开这条（点列表首行 = 另一条）→ 刚编辑的按 updated_at 排到最前
-    page.list.setCurrentRow(0)
+    # 切到另一条：置顶不反弹（离开这条不再触发任何回退）
+    page.list.setCurrentRow(1)                 # 现在第 0 行是刚编辑的 old，第 1 行才是 other
     assert ids(page)[0] == old["id"], ids(page)
     assert page._cur_id == other["id"], page._cur_id
 
-    # 检索中把标题改成不再命中：切走时列表移除它，右栏跟着列表走（不留错位）
+    # 检索中把标题改成不再命中：编辑中它不该被抽走（右侧还开着它），切走后才消失
     p2 = NotesPage(ctx_at("notes"))
-    p2.repo.create(title="甲笔记", body="alpha")
-    p2.repo.create(title="乙笔记", body="beta")
+    x = p2.repo.create(title="甲笔记", body="alpha")
+    y = p2.repo.create(title="甲乙笔记", body="beta")
     p2.on_search("甲")
-    assert len(ids(p2)) == 1, ids(p2)
+    assert len(ids(p2)) == 2, ids(p2)
+    p2._select_row(x["id"])
     p2.title_edit.selectAll()
     p2.title_edit.insert("丙笔记")
-    assert len(ids(p2)) == 1, "编辑中不该把它从列表里抽走"
-    p2._on_select()                            # 模拟切走（列表只有一条，点不出新选中）
-    assert ids(p2) == [], ids(p2)
-    assert p2.stack.currentWidget() is p2.empty_page, "右栏应回到空态，而不是留着已过滤的条目"
+    assert len(ids(p2)) == 2, "编辑中不该把它从列表里抽走（右栏还在显示它）"
+    idx = next(i for i in range(p2.list.count())
+               if p2.list.item(i).data(Qt.UserRole + 2) == y["id"])
+    p2.list.setCurrentRow(idx)                 # 切到还命中的那条
+    assert ids(p2) == [y["id"]], ids(p2)
+    assert p2._cur_id == y["id"], p2._cur_id
 
     # ---------------- 备忘录 ----------------
     mp = MemoPage(ctx_at("memo"))
@@ -271,14 +278,16 @@ def test_row_sync_after_edit():
 
     mp.title_edit.end(False)
     mp.title_edit.insert("（改）")
-    assert w.title.full_text() == "买菜（改）", "备忘录标题击键后列表未同步"
+    w = row_widget(m1["id"])                   # 置顶会重建行，widget 要按 id 重新取
+    assert w is not None and w.title.full_text() == "买菜（改）", "备忘录标题击键后列表未同步"
     assert w.toolTip().startswith("买菜（改）"), w.toolTip()
-    assert ids(mp)[0] == m2["id"], "编辑过程中不该重排"
+    assert ids(mp)[0] == m1["id"], "标题一改就该置顶（MM-9 实时重排）"
+    assert mp._cur_id == m1["id"], "重排不该把选中挪走"
 
     mp._flush()
     assert mp.repo.get(m1["id"])["title"] == "买菜（改）", mp.repo.get(m1["id"])
 
-    mp.list.setCurrentRow(0)                   # 切到「写周报」
+    mp.list.setCurrentRow(1)                   # 切到「写周报」
     assert ids(mp)[0] == m1["id"], ids(mp)
     assert mp._cur_id == m2["id"], mp._cur_id
     # 重排走 reload=False，不能把编辑器内容重置成别的条目

@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
     QMenu, QPlainTextEdit, QPushButton, QShortcut, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from ...core.storage import now_ms
 from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
 from ...ui.dialogs import ConfirmDialog, InputDialog
 from ...ui.widgets import ElideLabel, EmptyState, TwoLineDelegate
@@ -189,15 +190,24 @@ class NotesPage(ListDetailPage):
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.manual_save)
 
     # ================= 列表 =================
-    def _visible(self):
-        """当前检索下的展示序列（顺序即列表顺序，refresh / 重排共用）。"""
+    def _visible(self, keep=None):
+        """当前检索下的展示序列（顺序即列表顺序，refresh / 重排共用）。
+
+        `keep` 指定「**不许被搜索词踢出去**」的那一条，只有重排路径会传：
+        正在编辑的笔记如果把标题改到不再命中搜索词，立刻把它从左栏抽走、
+        右栏编辑器却还开着它，就成了两栏各说各话。用户主动搜索时（不传 keep）
+        仍然严格过滤——搜索是「我在找东西」，不该被当前页兜住。
+        """
         q = (self._query or "").strip().lower()
         notes = self.repo.ordered()
-        return [n for n in notes if q in self._hit_text(n)] if q else notes
+        if not q:
+            return notes
+        return [n for n in notes
+                if q in self._hit_text(n) or (keep and n["id"] == keep)]
 
-    def refresh(self, select=None, reload=True):
+    def refresh(self, select=None, reload=True, keep=None):
         q = (self._query or "").strip().lower()
-        notes = self._visible()
+        notes = self._visible(keep)
         self._rows = notes
 
         self._loading = True
@@ -243,13 +253,10 @@ class NotesPage(ListDetailPage):
         self._flush()
         it = self.list.currentItem()
         nid = it.data(Qt.UserRole + 2) if it is not None else ""
-        self._resort(keep=nid)
-        if nid and self._row_of(nid) < 0:
-            # 改完标题后不再命中当前检索词：这条已被移出列表，右栏跟着列表走，
-            # 不能留一份「列表没选中它、右栏却在显示它」的错位
-            it = self.list.currentItem()
-            nid = it.data(Qt.UserRole + 2) if it is not None else ""
+        # 先切过去再重排：`_cur_id` 换人之后，上一条的「搜索豁免」才到期，
+        # 该被过滤掉的才会真正从列表消失
         self._load(self.repo.get(nid) if nid else None)
+        self._resort(keep=nid)
 
     def _load(self, note):
         self._loading = True
@@ -291,6 +298,8 @@ class NotesPage(ListDetailPage):
             return
         self._update_meta(note)
         self._refresh_row(note)
+        # 正文改动走防抖（不在击键路径重排），落盘时补一次置顶
+        self._resort(keep=self._cur_id)
         if self.mode_group.checkedId() == 1:
             self.preview.set_markdown(body)
         now = time.time()
@@ -310,22 +319,24 @@ class NotesPage(ListDetailPage):
         return -1
 
     @staticmethod
-    def _row_texts(note):
+    def _row_texts(note, with_preview=True):
         """列表行三段文案：标题 / 副行 / tooltip。
 
         refresh 建行与编辑后就地同步共用这一份，避免「重建时对、就地更新时少一段」
-        这种只有肉眼才能发现的分叉（NS-11）。
+        这种只有肉眼才能发现的分叉（NS-11）。`with_preview=False` 用于击键路径：
+        正文预览要正则扫全文，长笔记每敲一个字都重算会掉字感。
         """
         title = display_title(note)
         sub = sub_line(note)
         if note.get("pinned"):
             sub = "📌 " + sub
         body = note.get("body") or ""
-        tip = title + ("\n" + plain_preview(body, 160) if body else "")
+        tip = title + ("\n" + plain_preview(body, 160)
+                       if with_preview and body else "")
         return title, sub, tip
 
     def _on_title_edited(self, _text):
-        """标题击键：立即同步列表标题，不等 800ms 防抖。
+        """标题击键：立即同步列表标题并置顶，不等 800ms 防抖。
 
         标题是列表的主展示文本，防抖是「什么时候落盘」的优化，不该顺带把
         列表刷新也推迟——用户改完标题抬头看列表还是旧字，就是数据没保存。
@@ -334,54 +345,60 @@ class NotesPage(ListDetailPage):
         self._sync_typing()
 
     def _sync_typing(self):
-        """编辑中就地更新本行标题与 tooltip 首行（副行时间 / 字数等落盘后再更新）。"""
-        i = self._row_of(self._cur_id)
-        if i < 0:
-            return
-        text = self.title_edit.text()
-        # 只有标题为空、需要回退到正文一级标题时才去取正文
-        body = "" if text.strip() else self.editor.toPlainText()
-        title = display_title({"title": text, "body": body})
-        it = self.list.item(i)
-        it.setData(Qt.DisplayRole, title)
-        # tooltip 的正文预览不跟着每次击键重算（正则扫全文，长笔记会掉字感），
-        # 只换首行标题，落盘后整体刷新
-        head, sep, rest = it.toolTip().partition("\n")
-        it.setToolTip(title + (sep + rest if sep else ""))
+        """把击键结果先写进**内存**条目，再就地刷新本行并实时重排。
 
-    def _refresh_row(self, note):
-        """保存后全量同步该行：标题 + 副行 + tooltip（NS-11）。"""
+        排序键是 `updated_at`，只等落盘才更新它的话，「置顶」就要等 800ms；
+        这里把内存里的时间戳一并提前——落盘时 `repo.update` 会再写一次真实时间，
+        两者只差几百毫秒，磁盘数据不会因此变脏（中途崩溃也只是回退到旧时间）。
+        """
+        note = self.repo.get(self._cur_id)
+        if note is None:
+            return
+        note["title"] = self.title_edit.text()
+        note["body"] = self.editor.toPlainText()
+        note["updated_at"] = now_ms()
+        self._resort(keep=self._cur_id)   # 顺序变了就重建，重建读到的是上面这份新值
+        self._refresh_row(note, live=True)  # 顺序没变则就地更新；重建后这句是幂等的
+
+    def _refresh_row(self, note, live=False):
+        """同步该行：标题 + 副行 + tooltip（NS-11）。
+
+        `live=True` 是击键路径：tooltip 只换首行标题，正文预览沿用旧值，
+        等落盘（`live=False`）再整体重算。
+        """
         i = self._row_of(note["id"])
         if i < 0:
             return
-        title, sub, tip = self._row_texts(note)
+        title, sub, tip = self._row_texts(note, with_preview=not live)
         it = self.list.item(i)
         it.setData(Qt.DisplayRole, title)
         it.setData(Qt.UserRole + 1, sub)
+        if live:
+            head, sep, rest = it.toolTip().partition("\n")
+            tip = title + (sep + rest if sep else "")
         it.setToolTip(tip)
         # 副行字数变化可能改变折行数 → 行高要重算；延迟布局不动滚动位置（TH-20）
         self.list.scheduleDelayedItemsLayout()
 
-    def _order_ids(self):
-        return [n["id"] for n in self._visible()]
-
-    def _order_stale(self):
-        return self._order_ids() != [
-            self.list.item(i).data(Qt.UserRole + 2) for i in range(self.list.count())]
+    def _order_ids(self, keep=None):
+        return [n["id"] for n in self._visible(keep)]
 
     def _resort(self, keep=None):
         """按真实排序重排列表（NS-12）。
 
-        排序键是 `updated_at`，一保存当前条目就该排到最前；但**编辑过程中不重排**，
-        否则正在写的那一行会突然跳到顶上，光标准心一起被夺走。只在「离开这条」
-        （切换条目 / 切页）时才补上这次重排。
+        排序键是 `updated_at`，正在编辑的这条一改就是最新的，应当**立刻置顶**——
+        列表顺序本身就是一条信息（「最近动过什么」），让它滞后等于给用户看旧账。
 
         走 `refresh(reload=False)` 而不是搬行：改标题可能让这条不再命中当前检索词，
-        搬行只会把它留在原地，列表就多出一条不该显示的条目。
+        搬行只会把它留在原地。`keep` 把当前条目排除在搜索过滤之外，避免「打字打到
+        一半，正在写的那条从列表里消失」；`reload=False` 只重排与选回，不重新
+        `setPlainText`——重排绝不该重置编辑器光标与正文。
         """
-        if not self._order_stale():
+        keep = keep or self._cur_id
+        cur = [self.list.item(i).data(Qt.UserRole + 2) for i in range(self.list.count())]
+        if self._order_ids(keep) == cur:
             return False
-        self.refresh(select=keep or self._cur_id, reload=False)
+        self.refresh(select=keep, reload=False, keep=keep)
         return True
 
     def _set_mode(self, preview):

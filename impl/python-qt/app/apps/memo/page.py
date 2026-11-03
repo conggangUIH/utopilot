@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from ...core.storage import now_ms
 from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
 from ...ui.dialogs import ConfirmDialog
 from ...ui.widgets import ElideLabel, EmptyState
@@ -64,20 +65,20 @@ class MemoRow(QWidget):
         # 这里再设一遍会被它下一次 _apply 清空，形成「有时有、有时没有」。
         self.setToolTip(tip)
 
-    def refresh_text(self, memo, live_title=None):
+    def refresh_text(self, memo, live=False):
         """同步行文案（MM-9）：标题 / 副行 / 完成态样式。
 
-        `live_title` 用于「标题还在输入、尚未落盘」的即时同步：此时副行的时间
-        与字数还是旧的，不该跟着跳；正文预览也不重算（正则扫全文，长正文会卡字），
-        只替换 tooltip 首行标题。
+        `live=True` 是击键路径：tooltip 只换首行标题，正文预览沿用旧值
+        （正则扫全文，长正文每敲一个字都重算会掉字感），落盘后再整体重算。
         """
-        self.title.setText(display_title(memo) if live_title is None else live_title)
-        if live_title is None:
-            self.sub.setText(sub_line(memo))
-            self._apply_tip(memo)
-        else:
+        title = display_title(memo)
+        self.title.setText(title)
+        self.sub.setText(sub_line(memo))
+        if live:
             head, sep, rest = self.toolTip().partition("\n")
-            self.setToolTip(live_title + (sep + rest if sep else ""))
+            self.setToolTip(title + (sep + rest if sep else ""))
+        else:
+            self._apply_tip(memo)
         done = "true" if memo.get("done") else "false"
         for w in (self.title, self.sub):
             w.setProperty("done", done)
@@ -265,14 +266,32 @@ class MemoPage(ListDetailPage):
         self.stack.addWidget(editor)
 
     # ================= 列表 =================
-    def _visible(self):
-        """当前检索 + 筛选下的展示序列（顺序即列表顺序）。"""
-        q = (self._query or "").strip().lower()
-        return [m for m in self.repo.ordered() if self._match(m, q)]
+    def _in_filter(self, memo):
+        if self._filter == "open" and memo.get("done"):
+            return False
+        if self._filter == "done" and not memo.get("done"):
+            return False
+        return True
 
-    def refresh(self, select=None, reload=True):
+    def _visible(self, keep=None):
+        """当前检索 + 筛选下的展示序列（顺序即列表顺序）。
+
+        筛选是硬条件，任何条目都不豁免（切到「已完成」就该只看到已完成）；
+        `keep` 只对搜索词生效，且只有重排路径会传——正在编辑的备忘录如果把标题
+        改到不再命中搜索词，立刻把它抽走、右栏还开着它，两栏就各说各话了。
+        用户主动搜索时（不传 keep）仍然严格过滤。
+        """
         q = (self._query or "").strip().lower()
-        rows = self._visible()
+        rows = [m for m in self.repo.ordered() if self._in_filter(m)]
+        if not q:
+            return rows
+        return [m for m in rows
+                if q in f"{m.get('title','')} {m.get('body','')}".lower()
+                or (keep and m["id"] == keep)]
+
+    def refresh(self, select=None, reload=True, keep=None):
+        q = (self._query or "").strip().lower()
+        rows = self._visible(keep)
         self._rows = rows
 
         self._loading = True
@@ -315,15 +334,6 @@ class MemoPage(ListDetailPage):
                 self.empty.set_text("🗒️", "暂无备忘录",
                                     "在上方输入框写下待办，回车即可添加；选中条目可编辑正文")
 
-    def _match(self, memo, q):
-        if self._filter == "open" and memo.get("done"):
-            return False
-        if self._filter == "done" and not memo.get("done"):
-            return False
-        if not q:
-            return True
-        return q in f"{memo.get('title','')} {memo.get('body','')}".lower()
-
     def set_filter(self, key):
         self._flush()
         self._filter = key
@@ -340,47 +350,44 @@ class MemoPage(ListDetailPage):
             self._load(self.repo.get(mid))
 
     def _on_title_edited(self, _text):
-        """标题击键：立即同步列表标题，不等 800ms 防抖（MM-9）。"""
+        """标题击键：立即同步列表行并置顶，不等 800ms 防抖（MM-9）。"""
         self._touch()
         self._sync_typing()
 
     def _sync_typing(self):
-        """编辑中就地更新本行标题与 tooltip 首行；副行时间等落盘后再更新。"""
-        if not self._cur_id:
-            return
-        memo = self.repo.get(self._cur_id) or {}
-        text = self.title_edit.text()
-        # 只有标题为空、需要回退到正文首行时才去取正文
-        body = "" if text.strip() else self.editor.toPlainText()
-        live = display_title({"title": text, "body": body})
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            if it.data(Qt.UserRole + 2) != self._cur_id:
-                continue
-            w = self.list.itemWidget(it)
-            if w is not None:
-                w.refresh_text(memo, live_title=live)
-            return
+        """把击键结果先写进**内存**条目，再刷新本行并实时重排。
 
-    def _order_ids(self):
-        return [m["id"] for m in self._visible()]
+        排序键含 `updated_at`，只等落盘才更新它，「置顶」就得等 800ms；这里把
+        内存里的时间戳一并提前，落盘时 `repo.update` 会再写一次真实时间。
+        """
+        memo = self.repo.get(self._cur_id)
+        if memo is None:
+            return
+        memo["title"] = self.title_edit.text()
+        memo["body"] = self.editor.toPlainText()
+        memo["updated_at"] = now_ms()
+        self._resort(keep=self._cur_id)     # 顺序变了就重建，重建读到的是上面这份新值
+        self._refresh_row(memo, live=True)  # 顺序没变则就地更新；重建后这句是幂等的
 
-    def _order_stale(self):
-        return self._order_ids() != [
-            self.list.item(i).data(Qt.UserRole + 2) for i in range(self.list.count())]
+    def _order_ids(self, keep=None):
+        return [m["id"] for m in self._visible(keep)]
 
     def _resort(self, keep=None):
         """按真实排序重排列表（MM-9）。
 
-        排序键含 `updated_at`，一保存当前条目就该排到最前；但编辑过程中不重排，
-        否则正在写的那一行会突然跳走。只在「离开这条」（切换条目 / 切页）时补上。
+        排序键含 `updated_at`，正在编辑的这条一改就是最新的，应当**立刻置顶**——
+        列表顺序本身就是一条信息（「最近动过什么」），让它滞后等于给用户看旧账。
+
         行是 `setItemWidget` 挂的 QWidget，搬 item 会连带把 widget 一起删掉，
         所以这里走 `reload=False` 的重建：只重排并选回 `keep`，不重新加载编辑器
-        （不重置光标与正文）。
+        （不重置光标与正文）。`keep` 同时让这条豁免搜索词，避免打字打到一半、
+        正在写的那条从列表里消失。
         """
-        if not self._order_stale():
+        keep = keep or self._cur_id
+        cur = [self.list.item(i).data(Qt.UserRole + 2) for i in range(self.list.count())]
+        if self._order_ids(keep) == cur:
             return False
-        self.refresh(select=keep or self._cur_id, reload=False)
+        self.refresh(select=keep, reload=False, keep=keep)
         return True
 
     def _on_select(self):
@@ -389,13 +396,9 @@ class MemoPage(ListDetailPage):
         self._flush()
         it = self.list.currentItem()
         mid = it.data(Qt.UserRole + 2) if it is not None else ""
-        self._resort(keep=mid)
-        if mid and not any(self.list.item(i).data(Qt.UserRole + 2) == mid
-                           for i in range(self.list.count())):
-            # 改完标题后不再命中当前检索词：右栏跟着列表走，不留错位
-            it = self.list.currentItem()
-            mid = it.data(Qt.UserRole + 2) if it is not None else ""
+        # 先切过去再重排：`_cur_id` 换人之后，上一条的「搜索豁免」才到期
         self._load(self.repo.get(mid) if mid else None)
+        self._resort(keep=mid)
 
     def _load(self, memo):
         self._loading = True
@@ -440,6 +443,8 @@ class MemoPage(ListDetailPage):
             return
         self._update_meta(memo)
         self._refresh_row(memo)
+        # 正文改动走防抖（不在击键路径重排），落盘时补一次置顶
+        self._resort(keep=self._cur_id)
         if self.mode_group.checkedId() == 1:
             self.preview.set_markdown(body)
         now = time.time()
@@ -450,14 +455,14 @@ class MemoPage(ListDetailPage):
     def manual_save(self):
         self._flush(manual=True)
 
-    def _refresh_row(self, memo):
+    def _refresh_row(self, memo, live=False):
         for i in range(self.list.count()):
             it = self.list.item(i)
             if it.data(Qt.UserRole + 2) != memo["id"]:
                 continue
             w = self.list.itemWidget(it)
             if w is not None:
-                w.refresh_text(memo)
+                w.refresh_text(memo, live=live)
             return
 
     def _set_mode(self, preview):
