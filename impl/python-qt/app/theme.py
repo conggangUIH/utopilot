@@ -382,7 +382,6 @@ QLineEdit#HomeInput:focus { border: 1px solid $primary; background: $inputbg; }
 #SearchField QComboBox::drop-down { border: none; width: 18px; }
 #SearchField QComboBox::down-arrow { image: url("$chev_down"); width: 10px; height: 10px; }
 #FieldSep { background: $divider; }
-#FieldDivider { background: $divider; }
 #SearchHint { color: $sub; font-size: 12px; }
 
 /* ---------- 收藏页详情（W1-F10 / v3.22） ---------- */

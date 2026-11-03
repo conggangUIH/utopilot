@@ -1145,7 +1145,7 @@ def test_search_field_modes():
     第一行就又变成单行）。这类错位不会报错，只能量几何。
     """
     from PyQt5.QtCore import QPoint, Qt
-    from PyQt5.QtWidgets import QVBoxLayout, QWidget
+    from PyQt5.QtWidgets import QFrame, QVBoxLayout, QWidget
     from app.ui.widgets import SearchField
 
     host = QWidget()
@@ -1187,6 +1187,13 @@ def test_search_field_modes():
     # 编辑区是主角：第一行不被第二行挤扁（QLineEdit 的 sizeHint 只有 20 出头）
     assert double.line.height() >= double.ROW_H - 2, double.line.height()
 
+    # 两行之间不画分隔线（v3.42 / TH-21）：外壳已经是唯一的框，中间再补一条同色
+    # 横线会把一个控件切成上下两格。判据是「两行相邻」——注意不能直接和 ROW_H 比，
+    # 外壳那条 1px 边框也占一个像素（第二行从 y=47 起，不是 46）。
+    assert not double.findChildren(QFrame, "FieldDivider"), "双行输入框里还留着分隔线"
+    row_bottom = double._row.geometry().bottom()
+    assert foot_top == row_bottom + 1, f"两行之间有缝：{foot_top} - {row_bottom}"
+
     # 单行没有提示行；显式关掉下拉时不建 combo（顶栏搜索只要输入）
     assert single.hint is None, "单行不该有第二行提示"
     assert plain.combo is None, "关掉下拉却建了 combo"
@@ -1205,6 +1212,7 @@ def test_search_field_modes():
     qss = theme.stylesheet("dark")
     assert '#SearchField[focused="true"]' in qss, "焦点态样式丢了"
     assert '#SearchField[flat="true"]' in qss, "flat 样式丢了"
+    assert "#FieldDivider" not in qss, "分隔线已删，样式规则却还在（死规则）"
 
     # flat：快速条整条就是输入区，外壳不画边框（否则框里套框）
     assert SearchField(host, flat=True).property("flat") is True

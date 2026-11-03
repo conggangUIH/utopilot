@@ -1246,7 +1246,8 @@ class SearchField(QFrame):
 
     H_SINGLE = 44
     ROW_H = 46          # 双行模式第一行（编辑区）固定高：编辑区是主角，不该被第二行挤扁
-    H_DOUBLE = ROW_H + 1 + 33
+    FOOT_H = 33         # 双行模式第二行（提示 / 模板下拉）固定高
+    H_DOUBLE = ROW_H + FOOT_H
 
     def __init__(self, parent=None, mode="single", show_combo=True, placeholder="",
                  hint="", line_cls=None, combo_width=168, combo_min_width=120, h=None,
@@ -1300,13 +1301,12 @@ class SearchField(QFrame):
             self._row.setFixedHeight(self.ROW_H)
             outer.addWidget(self._row, 0)
 
-        # ---------- 双行：分隔线 + 第二行（左提示 / 右下拉） ----------
+        # ---------- 双行：第二行（左提示 / 右下拉） ----------
         self.hint = None
         if mode == "double":
-            div = QFrame(self, objectName="FieldDivider")
-            div.setFixedHeight(1)
-            outer.addWidget(div)
-
+            # 两行之间不画分隔线（v3.42 / TH-21）：外壳已有一条完整边框，中间再来
+            # 一条同色横线会把一个控件切成上下两格，读着像两个控件上下拼起来。
+            # 同一控件的两行只靠留白与次级色的提示语区分。
             self._foot = QWidget(self)
             self._foot.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             fr = QHBoxLayout(self._foot)
