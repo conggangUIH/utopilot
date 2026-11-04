@@ -22,7 +22,7 @@ from .data import (
     MemoRepo, display_title, from_checklist, plain_preview, sub_line, to_checklist,
 )
 
-AI_TITLE = {"extract": "提取待办", "tidy": "整理归类"}
+AI_TITLE = {"format": "智能排版", "extract": "提取待办", "tidy": "整理归类"}
 FILTERS = [("all", "全部"), ("open", "未完成"), ("done", "已完成")]
 
 
@@ -222,6 +222,7 @@ class MemoPage(ListDetailPage):
 
         self.ai_btn = QPushButton("✨ AI", editor, objectName="GhostMini")
         ai_menu = QMenu(self.ai_btn)
+        ai_menu.addAction("智能排版", lambda: self.run_ai("format"))
         ai_menu.addAction("提取待办", lambda: self.run_ai("extract"))
         ai_menu.addAction("整理归类", lambda: self.run_ai("tidy"))
         self.ai_btn.setMenu(ai_menu)

@@ -1,9 +1,18 @@
-"""轻量 Markdown -> HTML（适配 QTextBrowser），支持亮/暗主题与结构化提取。"""
+"""轻量 Markdown -> HTML（适配 QTextBrowser），支持亮/暗主题与结构化提取。
+
+支持的形式（PRD §13.5 MD-1~MD-5）：标题 / 段落 / 无序与有序列表 / 引用 / 分隔线 /
+表格 / 代码块（json 代码块转键值卡片）/ **Mermaid 流程图**（渲染成位图，见 `flow.py`）。
+
+流程图为什么不是内联 SVG：`QTextDocument` 不认内联 SVG，只能走图片资源
+（`QTextDocument.ImageResource`），所以 `render()` 多一个 `images` 出参——调用方把
+`{资源名: svg 文本}` 交给视图转位图挂上去。不传 `images` 时流程图降级为代码块，
+宁可露出源码，也不静默少一张图。
+"""
 import json
 import re
 from html import escape
 
-from . import theme
+from . import flow, theme
 
 
 def _t():
@@ -119,8 +128,14 @@ def _cells(line):
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
-def render(md):
-    """Markdown -> 内联样式 HTML（QTextBrowser 不加载 CSS 类，故全部内联）。"""
+def render(md, images=None, max_w=680):
+    """Markdown -> 内联样式 HTML（QTextBrowser 不加载 CSS 类，故全部内联）。
+
+    `images` 传入 dict 时，Mermaid 流程图会以 SVG 文本存进该 dict、HTML 里用
+    `<img src="mdflow:N">` 占位；调用方负责把 SVG 转位图挂到文档资源上
+    （见 `apply_to`）。不传 `images` 时流程图降级为代码块。
+    `max_w` 是流程图的最大显示宽度，超过按比例缩小，避免窄栏里出现横向滚动。
+    """
     if not md:
         return ""
     t = _t()
@@ -143,6 +158,19 @@ def render(md):
                 i += 1
             i += 1
             code = "\n".join(buf)
+            if lang in ("mermaid", "mmd", "flow"):
+                got = flow.svg(code)
+                if got is not None:
+                    svg_text, w, h = got
+                    if images is not None:
+                        key = f"mdflow:{len(images)}"
+                        images[key] = svg_text
+                        out.append(
+                            f"<div style='margin:10px 0 4px 0'>"
+                            f"<img src='{key}' width='{min(w, max_w)}'></div>"
+                        )
+                        continue
+                    # 没有图片通道：露出源码，别让一张图凭空消失
             if lang == "json":
                 card = _struct_card(code)
                 if card:
@@ -258,3 +286,30 @@ def render(md):
 
     _flush_para(out, para)
     return "".join(out)
+
+
+def apply_to(browser, md, max_w=None):
+    """把 Markdown 渲染进一个 QTextBrowser（含流程图位图资源）。
+
+    顺序必须是「先挂资源、再 setHtml」：`setHtml` 解析到 `<img src=...>` 时才去
+    查资源表，反过来挂会得到一张空白占位。`max_w` 默认跟随视口宽度，窄栏里
+    流程图不会撑出横向滚动条。
+    """
+    from PyQt5.QtCore import QUrl
+    from PyQt5.QtGui import QTextDocument
+
+    width = 0
+    try:
+        width = int(browser.viewport().width())
+    except Exception:                       # noqa: BLE001 - 拿不到宽度就用默认上限
+        width = 0
+    limit = max_w or (min(680, width - 24) if width > 240 else 680)
+
+    images = {}
+    html = render(md, images, max_w=limit)
+    doc = browser.document()
+    for key, svg_text in images.items():
+        img = flow.to_image(svg_text)
+        if img is not None:
+            doc.addResource(QTextDocument.ImageResource, QUrl(key), img)
+    browser.setHtml(html)

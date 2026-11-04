@@ -31,14 +31,14 @@ class MarkdownView(QTextBrowser):
 
     def set_markdown(self, md: str):
         self._md = md or ""
-        self.setHtml(mdrender.render(self._md))
+        mdrender.apply_to(self, self._md)
 
     def markdown(self) -> str:
         return self._md
 
     def apply_theme(self):
         if self._md:
-            self.setHtml(mdrender.render(self._md))
+            mdrender.apply_to(self, self._md)
 
 
 class AIPanel(QFrame):

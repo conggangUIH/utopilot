@@ -22,7 +22,7 @@ from .data import (
     safe_filename, sub_line, to_markdown, unique_name,
 )
 
-AI_TITLE = {"polish": "润色", "summary": "摘要", "continue": "续写"}
+AI_TITLE = {"format": "智能排版", "polish": "润色", "summary": "摘要", "continue": "续写"}
 
 
 class NotesPage(ListDetailPage):
@@ -136,6 +136,7 @@ class NotesPage(ListDetailPage):
         self.ai_btn = QPushButton("✨ AI", editor, objectName="GhostMini")
         self.ai_btn.setToolTip("交给 AI 加工选中笔记")
         ai_menu = QMenu(self.ai_btn)
+        ai_menu.addAction("智能排版", lambda: self.run_ai("format"))
         ai_menu.addAction("润色这段", lambda: self.run_ai("polish"))
         ai_menu.addAction("生成摘要", lambda: self.run_ai("summary"))
         ai_menu.addAction("接着写下去", lambda: self.run_ai("continue"))
@@ -473,7 +474,8 @@ class NotesPage(ListDetailPage):
         p = self.ctx.prompts.prompt(kind, body)
         self.ai.set_actions(
             apply_text="插入到光标" if kind != "continue" else "追加到末尾",
-            second_text="替换正文" if kind in ("polish",) else "",
+            # 排版与润色是「整篇重写」，必须能给「替换正文」；续写/摘要只追加
+            second_text="替换正文" if kind in ("format", "polish") else "",
         )
         self.ai.title.setText(f"AI 助手 · {item.get('name') or AI_TITLE.get(kind, '')}")
         self.ai.run(p["system"], p["user"])

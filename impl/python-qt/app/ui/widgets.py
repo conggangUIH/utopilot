@@ -501,7 +501,7 @@ class RoundWidget(QFrame):
         if md:
             self.placeholder.hide()
             self.answer.show()
-            self.answer.setHtml(mdrender.render(md))
+            mdrender.apply_to(self.answer, self._md)
             self._fit()
         if not streaming:
             self.attach_result(mdrender.extract_json(self._md))

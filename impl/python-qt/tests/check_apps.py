@@ -676,8 +676,8 @@ def test_prompt_scope_isolation():
     n_ids = [x["id"] for x in notes.items()]
     m_ids = [x["id"] for x in memo.items()]
     c_ids = [x["id"] for x in chat.items()]
-    assert set(n_ids) == {"polish", "summary", "continue"}, n_ids
-    assert set(m_ids) == {"extract", "tidy"}, m_ids
+    assert set(n_ids) == {"format", "polish", "summary", "continue"}, n_ids
+    assert set(m_ids) == {"format", "extract", "tidy"}, m_ids
     assert not (set(n_ids) | set(m_ids)) & set(c_ids), "应用提示词与问答模板串了"
     for st in (notes, memo):
         assert all(x["kind"] == KIND_ACTION for x in st.items()), "应用提示词类型不对"
@@ -834,7 +834,7 @@ def test_apps_page_and_hub():
     assert w.page_title.text() == "应用管理 · 笔记", w.page_title.text()
     assert panel.btn_back.text() == "← 所有应用", panel.btn_back.text()
     assert len(panel.part_btns) == 3 and panel.stack.count() == 3
-    assert panel.list.count() == 3, f"笔记面板提示词应只含 3 条动作，实际 {panel.list.count()}"
+    assert panel.list.count() == 4, f"笔记面板提示词应含 4 条动作，实际 {panel.list.count()}"
     assert set(panel.settings_form._widgets) == {"autosave_ms", "export_frontmatter",
                                                  "default_preview"}, "设置分区未按声明渲染"
     panel.set_part(1)
@@ -1275,6 +1275,104 @@ def test_search_field_modes():
     app.processEvents()
 
 
+def test_markdown_forms():
+    """Markdown 的六种表现形式 + 流程图（PRD §13.5 MD-1~MD-5 / v3.44）。
+
+    用户要求「所有 markdown 支持的形式」：标题 / 列表 / 表格 / 引用 / 分隔线 /
+    代码块，加上流程图。这里逐项断言渲染结果里有对应结构；流程图还要断言
+    「有图没图」两条路都清楚——有图片通道时给 <img>，没有时降级代码块，
+    绝不静默少一张图。
+    """
+    from app import mdrender
+
+    md = """# 标题
+
+正文段落，含 **粗体** 与 `行内代码`。
+
+- 要点甲
+- 要点乙
+
+1. 第一步
+2. 第二步
+
+| 阶段 | 负责人 |
+|---|---|
+| 提测 | 张三 |
+
+> 引用一句前提
+
+---
+
+```python
+print(1)
+```
+
+```mermaid
+flowchart TD
+  A[开始] --> B{通过?}
+  B -->|是| C[上线]
+```
+"""
+    images = {}
+    html = mdrender.render(md, images)
+    assert "font-size" in html and "标题" in html, "标题未渲染"
+    assert "要点甲" in html and "第一步" in html, "列表未渲染"
+    assert "<table" in html and "提测" in html, "表格未渲染"
+    assert "引用一句前提" in html, "引用未渲染"
+    assert html.count("<pre") >= 1, "代码块未渲染"
+    assert "height:1px" in html, "分隔线未渲染"
+    assert images, "流程图没有产出图片"
+    key = next(iter(images))
+    assert f"<img src='{key}'" in html, "流程图未进 HTML"
+    img = __import__("app.flow", fromlist=["to_image"]).to_image(images[key])
+    assert img is not None and not img.isNull(), "流程图位图为空"
+    assert img.width() > 100 and img.height() > 100, (img.width(), img.height())
+
+    # 不给图片通道 -> 降级为代码块，源码仍可见
+    plain = mdrender.render(md)
+    assert "<img" not in plain, "无图片通道时不该出现 img"
+    assert "flowchart TD" in plain, "降级后源码丢失"
+
+
+def test_flowchart_degrade_and_layers():
+    """流程图：不支持的图种必须降级；回边不能把起点顶到最底层。
+
+    「打回重来」这种回边若参与分层，起点的层级会被一路推高，图里顺序整个反过来
+    （实测：提交代码跑到最底下、判断跑到最上面）。所以分层只认无环子图。
+    """
+    from app import flow
+
+    assert flow.parse("sequenceDiagram\n  A->>B: hi") is None, "非 flowchart 应降级"
+    assert flow.parse("随便一段话") is None
+    assert flow.svg("sequenceDiagram\n A->>B: hi") is None
+
+    parsed = flow.parse("""flowchart TD
+  A[提交代码] --> B{CI 通过?}
+  B -->|是| C[合并主干]
+  B -->|否| D[修问题]
+  D --> A
+  C --> E([上线])""")
+    assert parsed is not None
+    flow.layout(parsed)
+    ys = {n: parsed["nodes"][n]["y"] for n in parsed["order"]}
+    assert ys["A"] == min(ys.values()), f"起点不在最上层：{ys}"
+    assert ys["E"] == max(ys.values()), f"终点不在最下层：{ys}"
+    assert parsed["backups"], "回边没有被识别出来，绕行通道不会预留"
+    svg_text, w, h = flow.svg("""flowchart LR
+  A(需求) --> B[设计] --> C[开发] --> D((发布))""")
+    assert len([n for n in ("需求", "设计", "开发", "发布") if n in svg_text]) == 4, "链式边漏节点"
+
+    # 主题色跟着走：暗色下节点底色不能还是浅色
+    from app import theme
+    light = flow.svg("flowchart TD\n A[甲] --> B[乙]")[0]
+    theme.apply(QApplication.instance() or QApplication([]), "dark")
+    try:
+        dark = flow.svg("flowchart TD\n A[甲] --> B[乙]")[0]
+    finally:
+        theme.apply(QApplication.instance() or QApplication([]), "light")
+    assert light != dark, "暗色主题下流程图颜色没跟着变"
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -1321,6 +1419,9 @@ def main():
     check("全量扫描无文字超框", test_text_fits_after_layout)
     check("省略可回看", test_elide_label_keeps_full_text)
     check("单行 / 双行输入框", test_search_field_modes)
+    print("[9] Markdown 表现形式")
+    check("六种形式与流程图", test_markdown_forms)
+    check("流程图降级与分层", test_flowchart_degrade_and_layers)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
