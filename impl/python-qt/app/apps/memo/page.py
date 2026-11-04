@@ -10,14 +10,15 @@ from PyQt5.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-    QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QShortcut, QStackedWidget,
+    QListWidgetItem, QMenu, QPushButton, QShortcut, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
+from ... import media
 from ...core.storage import now_ms
 from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
 from ...ui.dialogs import ConfirmDialog
-from ...ui.widgets import ElideLabel, EmptyState
+from ...ui.widgets import ElideLabel, EmptyState, MediaTextEdit
 from .data import (
     MemoRepo, display_title, from_checklist, plain_preview, sub_line, to_checklist,
 )
@@ -91,6 +92,7 @@ class MemoPage(ListDetailPage):
         super().__init__()
         self.ctx = ctx
         self.repo = MemoRepo(ctx)
+        self.data_dir = ctx.data_dir               # 图片资产的基准目录（media/ 在它下面）
         self._cur_id = ""
         self._dirty = False
         self._loading = False
@@ -248,11 +250,13 @@ class MemoPage(ListDetailPage):
         v.addLayout(bar)
 
         self.body_stack = QStackedWidget(editor)
-        self.editor = QPlainTextEdit(self.body_stack)
+        self.editor = MediaTextEdit(self.body_stack)
         self.editor.setObjectName("MdEditor")
-        self.editor.setPlaceholderText("补充说明、链接、子任务……支持 Markdown")
+        self.editor.setPlaceholderText(
+            "补充说明、链接、子任务……支持 Markdown；截图可直接粘贴，图片文件可拖进来")
+        self.editor.set_image_sink(self.insert_image)
         self.editor.textChanged.connect(self._touch)
-        self.preview = MarkdownView(self.body_stack)
+        self.preview = MarkdownView(self.body_stack, base=self.data_dir)
         self.body_stack.addWidget(self.editor)
         self.body_stack.addWidget(self.preview)
         v.addWidget(self.body_stack, 1)
@@ -543,10 +547,12 @@ class MemoPage(ListDetailPage):
         if dlg.exec_() != QDialog.Accepted:
             return
         mid = self._cur_id
+        current = self.editor.toPlainText()
         self._dirty = False
         self.repo.delete(mid)
         self._cur_id = ""
         self.refresh()
+        media.sweep(self.data_dir, [m.get("body") or "" for m in self.repo.all()] + [current])
         self.ctx.toast("已删除备忘录", "ok")
 
     # ================= AI =================
@@ -591,6 +597,18 @@ class MemoPage(ListDetailPage):
         self._flush()
         self.ctx.toast("已替换正文", "ok")
 
+    # ================= 图片（RD-12） =================
+    def insert_image(self, payload):
+        """把剪贴板截图 / 本地图片收进 media/，返回要插入的 Markdown（与笔记一致）。"""
+        try:
+            rel = media.save(payload, self.data_dir)
+        except Exception as e:                      # noqa: BLE001 - 单张图失败不阻断编辑
+            self.ctx.toast(f"图片插入失败：{e}", "error")
+            return ""
+        alt = Path(payload).stem if isinstance(payload, Path) else "截图"
+        self.ctx.toast(f"已插入图片 · {Path(rel).name}", "ok")
+        return f"![{alt}]({rel})"
+
     # ================= 导入 / 导出 =================
     def export_all(self):
         memos = self.repo.ordered()
@@ -603,7 +621,9 @@ class MemoPage(ListDetailPage):
         if not path:
             return
         try:
-            Path(path).write_text(to_checklist(memos), encoding="utf-8")
+            target = Path(path)
+            text = media.export_assets(to_checklist(memos), target, self.data_dir)
+            target.write_text(text, encoding="utf-8")
         except OSError as e:
             self.ctx.toast(f"导出失败：{e}", "error")
             return
@@ -619,7 +639,10 @@ class MemoPage(ListDetailPage):
         for p in paths:
             try:
                 text = Path(p).read_text("utf-8", errors="replace")
-                imported.extend(from_checklist(text, p))
+                got = from_checklist(text, p)
+                for memo in got:
+                    memo["body"] = media.absorb(memo.get("body") or "", Path(p).parent, self.data_dir)
+                imported.extend(got)
             except Exception as e:              # noqa: BLE001 - 单文件失败不阻断其它文件
                 failed.append(f"{Path(p).name}（{e}）")
         if imported:

@@ -38,10 +38,19 @@ def atomic_write(path, text, retries=5):
     实测自检里随机一个用例挂在 replace 上，且失败后留下半套数据。重试几次即可，
     真失败才向上抛（不吞错误）。
     """
+    return atomic_write_bytes(Path(path), text.encode("utf-8"), retries)
+
+
+def atomic_write_bytes(path, data, retries=5):
+    """`atomic_write` 的字节版（图片等二进制资产共用同一套重试策略）。
+
+    不能图省事直接 `Path.write_bytes`：本机透明加密 / 杀软会让 `os.replace`
+    偶发抛 `PermissionError`，文本能重试、图片也得能重试。
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(text, "utf-8")
+    tmp.write_bytes(data)
     err = None
     for i in range(max(1, retries)):
         try:

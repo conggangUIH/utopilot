@@ -1324,7 +1324,7 @@ flowchart TD
     assert images, "流程图没有产出图片"
     key = next(iter(images))
     assert f"<img src='{key}'" in html, "流程图未进 HTML"
-    img = __import__("app.flow", fromlist=["to_image"]).to_image(images[key])
+    img = __import__("app.flow", fromlist=["to_image"]).to_image(images[key][1])
     assert img is not None and not img.isNull(), "流程图位图为空"
     assert img.width() > 100 and img.height() > 100, (img.width(), img.height())
 
@@ -1371,6 +1371,81 @@ def test_flowchart_degrade_and_layers():
     finally:
         theme.apply(QApplication.instance() or QApplication([]), "light")
     assert light != dark, "暗色主题下流程图颜色没跟着变"
+
+
+def test_image_assets():
+    """图片：落盘去重 / 渲染缩放 / 缺失占位 / 粘贴与拖入 / 导出带资产（RD-11 / RD-12）。"""
+    from PyQt5.QtCore import QMimeData, QUrl
+    from PyQt5.QtGui import QColor, QImage
+
+    from app import media, mdrender
+    from app.core.uikit import MarkdownView
+    from app.ui.widgets import MediaTextEdit
+
+    data = tempfile.mkdtemp(prefix="img-data-")
+    img = QImage(240, 120, QImage.Format_ARGB32)
+    img.fill(QColor("#4A6CF7"))
+    rel = media.save(img, data)
+    assert rel.startswith("media/img-") and rel.endswith(".png"), rel
+    assert media.save(img, data) == rel, "同一张图应复用同一个文件（内容哈希去重）"
+    assert (Path(data) / rel).is_file(), "图片没有落盘"
+
+    body = f"![设计稿]({rel})\n\n![丢了](media/nope.png)\n"
+    images = {}
+    html = mdrender.render(body, images, base=data)
+    assert list(images) == ["mdimg:0"], images
+    assert images["mdimg:0"][0] == "file", images
+    assert "<img src='mdimg:0'" in html, "图片没进 HTML"
+    assert "图片缺失" in html and "media/nope.png" in html, "缺图时没有占位"
+    word = mdrender.render("![远程](https://example.com/a.png)\n", {}, base=data)
+    assert "外链图片不会自动加载" in word and "<img" not in word, word
+    plain = mdrender.render(body)
+    assert "<img" not in plain and "图片未加载" in plain, "没有图片通道要出占位而不是空白"
+
+    view = MarkdownView(base=data)
+    view.resize(300, 400)
+    view.set_markdown(body)
+    got = view.document().resource(2, QUrl("mdimg:0"))
+    assert got is not None and got.width() <= 300, "图片没按栏宽缩小"
+
+    # 编辑器：粘贴位图、拖入图片文件都要落成 ![]() 引用；纯文本粘贴不能被抢走
+    sink = tempfile.mkdtemp(prefix="img-sink-")
+    ed = MediaTextEdit()
+    ed.set_image_sink(lambda payload: "![图](%s)" % media.save(payload, sink))
+    mime = QMimeData()
+    mime.setImageData(img)
+    assert ed.canInsertFromMimeData(mime), "剪贴板图片应该可以插入"
+    ed.insertFromMimeData(mime)
+    assert "![图](media/" in ed.toPlainText(), ed.toPlainText()
+
+    drop = QMimeData()
+    drop.setUrls([QUrl.fromLocalFile(str(Path(data) / rel))])
+    drop.setText(str(Path(data) / rel))          # 资源管理器拖放同时带 text/plain
+    ed.clear()
+    ed.insertFromMimeData(drop)
+    assert ed.toPlainText().startswith("![图](media/"), ed.toPlainText()
+
+    text_only = QMimeData()
+    text_only.setText("纯文本")
+    ed.clear()
+    ed.insertFromMimeData(text_only)
+    assert ed.toPlainText() == "纯文本", "普通文本粘贴被图片分支抢走了"
+
+    # 导出带上图片、导入收回来；删除后孤儿图片被清掉
+    target = Path(tempfile.mkdtemp(prefix="img-exp-")) / "笔记.md"
+    exported = media.export_assets(f"![图]({rel})", target, data)
+    assert "笔记.assets/" in exported, exported
+    assert (target.parent / "笔记.assets" / Path(rel).name).is_file(), "导出没带图片"
+    assert f"]({rel})" in media.absorb(exported, target.parent, data), "导入没收回来"
+
+    orphan = Path(data) / "media" / "img-orphan.png"
+    orphan.write_bytes(b"x")
+    media.sweep(data, [body], min_age=0)
+    assert (Path(data) / rel).is_file(), "被引用的图片不该清掉"
+    assert not orphan.exists(), "孤儿图片没被清理"
+
+    from app.apps.notes.data import plain_preview as note_preview
+    assert "img-" not in note_preview(f"![图]({rel}) 说明"), "副行摘要露出了图片路径"
 
 
 def main():
@@ -1422,6 +1497,7 @@ def main():
     print("[9] Markdown 表现形式")
     check("六种形式与流程图", test_markdown_forms)
     check("流程图降级与分层", test_flowchart_degrade_and_layers)
+    check("图片插入 / 渲染 / 导出", test_image_assets)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

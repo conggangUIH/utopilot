@@ -10,13 +10,14 @@ from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem,
-    QMenu, QPlainTextEdit, QPushButton, QShortcut, QStackedWidget, QVBoxLayout, QWidget,
+    QMenu, QPushButton, QShortcut, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from ... import media
 from ...core.storage import now_ms
 from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
 from ...ui.dialogs import ConfirmDialog, InputDialog
-from ...ui.widgets import ElideLabel, EmptyState, TwoLineDelegate
+from ...ui.widgets import ElideLabel, EmptyState, MediaTextEdit, TwoLineDelegate
 from .data import (
     NoteRepo, display_title, from_json, from_markdown, plain_preview,
     safe_filename, sub_line, to_markdown, unique_name,
@@ -30,6 +31,7 @@ class NotesPage(ListDetailPage):
         super().__init__()
         self.ctx = ctx
         self.repo = NoteRepo(ctx)
+        self.data_dir = ctx.data_dir               # 图片资产的基准目录（media/ 在它下面）
         self._cur_id = ""
         self._dirty = False
         self._loading = False
@@ -168,12 +170,14 @@ class NotesPage(ListDetailPage):
         v.addLayout(bar)
 
         self.body_stack = QStackedWidget(editor)
-        self.editor = QPlainTextEdit(self.body_stack)
+        self.editor = MediaTextEdit(self.body_stack)
         self.editor.setObjectName("MdEditor")
         self.editor.setPlaceholderText(
-            "支持 Markdown：# 标题　- 列表　**粗体**　`代码`　| 表格 |　``` 代码块 ```")
+            "支持 Markdown：# 标题　- 列表　**粗体**　| 表格 |　``` 代码块 ```\n"
+            "截图可直接 Ctrl+V 粘贴，图片文件可拖进来（右键也能插入）")
+        self.editor.set_image_sink(self.insert_image)
         self.editor.textChanged.connect(self._touch)
-        self.preview = MarkdownView(self.body_stack)
+        self.preview = MarkdownView(self.body_stack, base=self.data_dir)
         self.body_stack.addWidget(self.editor)
         self.body_stack.addWidget(self.preview)
         v.addWidget(self.body_stack, 1)
@@ -432,10 +436,13 @@ class NotesPage(ListDetailPage):
         if dlg.exec_() != QDialog.Accepted:
             return
         nid = self._cur_id
+        current = self.editor.toPlainText()      # 未落盘的那条也算「仍在用」
         self._dirty = False
         self.repo.delete(nid)
         self._cur_id = ""
         self.refresh()
+        # 图片是按内容哈希命名的，可能被多条笔记共用，所以按「全库引用」清理而不是按本条
+        media.sweep(self.data_dir, [n.get("body") or "" for n in self.repo.all()] + [current])
         self.ctx.toast("已删除笔记", "ok")
 
     def toggle_pin(self, nid):
@@ -503,6 +510,21 @@ class NotesPage(ListDetailPage):
         self._flush()
         self.ctx.toast("已替换正文", "ok")
 
+    # ================= 图片（RD-12） =================
+    def insert_image(self, payload):
+        """把剪贴板截图 / 本地图片收进 media/，返回要插入的 Markdown。
+
+        落盘失败只 toast，不抛给编辑器：一张图读不出来不该打断正在写的正文。
+        """
+        try:
+            rel = media.save(payload, self.data_dir)
+        except Exception as e:                      # noqa: BLE001 - 单张图失败不阻断编辑
+            self.ctx.toast(f"图片插入失败：{e}", "error")
+            return ""
+        alt = Path(payload).stem if isinstance(payload, Path) else "截图"
+        self.ctx.toast(f"已插入图片 · {Path(rel).name}", "ok")
+        return f"![{alt}]({rel})"
+
     # ================= 导入 / 导出 =================
     def _with_meta(self):
         """导出是否带 front-matter（应用设置 export_frontmatter）。"""
@@ -519,7 +541,9 @@ class NotesPage(ListDetailPage):
         if not path:
             return
         try:
-            Path(path).write_text(to_markdown(note, self._with_meta()), encoding="utf-8")
+            target = Path(path)
+            text = media.export_assets(to_markdown(note, self._with_meta()), target, self.data_dir)
+            target.write_text(text, encoding="utf-8")
         except OSError as e:
             self.ctx.toast(f"导出失败：{e}", "error")
             return
@@ -539,7 +563,9 @@ class NotesPage(ListDetailPage):
         for n in notes:
             name = unique_name(safe_filename(display_title(n)), used) + ".md"
             try:
-                (base / name).write_text(to_markdown(n, self._with_meta()), encoding="utf-8")
+                target = base / name
+                text = media.export_assets(to_markdown(n, self._with_meta()), target, self.data_dir)
+                target.write_text(text, encoding="utf-8")
                 ok += 1
             except OSError:
                 continue
@@ -556,6 +582,10 @@ class NotesPage(ListDetailPage):
             try:
                 text = Path(p).read_text("utf-8", errors="replace")
                 notes = from_json(text) if p.lower().endswith(".json") else [from_markdown(text, p)]
+                # 导出时图片被搬到 `<笔记名>.assets/`；导回来要把它们收进 media/ 并改链接，
+                # 否则笔记里还指着导入来源机器上的旧路径（RD-11 / RD-12）
+                for note in notes:
+                    note["body"] = media.absorb(note.get("body") or "", Path(p).parent, self.data_dir)
                 imported.extend([n for n in notes if (n.get("body") or n.get("title"))])
             except Exception as e:                  # noqa: BLE001 - 单文件失败不阻断其它文件
                 failed.append(f"{Path(p).name}（{e}）")

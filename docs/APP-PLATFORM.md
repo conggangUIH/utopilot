@@ -194,8 +194,9 @@ self._task.start()
 
 ```
 %APPDATA%/uih.topilot/data/apps/<app_id>/
-├─ notes.json        # 应用自己决定文件名与结构
-└─ notes.json.corrupt  # 解析失败时的备份（不静默丢用户数据）
+├─ notes.json          # 应用自己决定文件名与结构
+├─ notes.json.corrupt  # 解析失败时的备份（不静默丢用户数据）
+└─ media/              # 图片资产（可选）：img-<内容哈希>.png
 ```
 
 应用数据与全局数据（`sessions.json` 等）物理隔离：删除/重置某个应用不影响问答历史。
@@ -218,6 +219,30 @@ doc.save(notes)             # 临时文件 + os.replace，中断不会留半截�
 - 时间统一为**毫秒时间戳整数**（`now_ms()`），与 `sessions.json` 一致。
 - 必填字段缺失时按默认值处理（DT-1），不得因旧数据报错。
 
+### 5.4 图片资产（`app/media.py`，PRD RD-11 / RD-12）
+
+正文里**只存相对路径** `media/img-<hash>.png`，路径相对应用数据目录；文件由公共模块
+统一收口，应用不用自己拼目录、也不用自己算哈希。
+
+```python
+from ... import media
+
+rel = media.save(payload, ctx.data_dir)     # QImage / QPixmap / 本地文件 → "media/img-….png"
+body = f"![]({rel})"                         # 存进正文
+```
+
+- **落盘**：按内容哈希命名（同一张图粘两次只存一份），走 `storage.atomic_write_bytes`
+  （与文本同一套 `os.replace` 重试，避开本机加密/杀软的瞬时占用）；超过 1920px 先等比缩小。
+- **渲染**：`mdrender.apply_to(browser, md, base=ctx.data_dir)` 负责把相对路径解析成本地
+  文件、按栏宽缩放后挂成 `QTextDocument.ImageResource`；`MarkdownView(base=...)` 记住基准目录，
+  切主题重渲染时不会丢图。
+- **导出 / 导入**：`media.export_assets(md, target, data_dir)` 把引用到的图复制到
+  `<目标名>.assets/` 并改写链接；`media.absorb(md, 源目录, data_dir)` 反向收进 `media/`。
+- **清理**：删除记录后调 `media.sweep(data_dir, 全库正文列表)`，按全库引用判断，
+  10 分钟内的新文件不扫（防扫掉还没落盘的那张）。
+- **编辑器**：`ui/widgets.MediaTextEdit` 已接管剪贴板图片与图片文件拖放，应用只需
+  `editor.set_image_sink(page.insert_image)`；插图位置由组件保证独占一行。
+
 ## 6. 提示词（按应用隔离）
 
 ### 6.1 为什么不是一套通用模板
@@ -229,8 +254,8 @@ doc.save(notes)             # 临时文件 + os.replace，中断不会留半截�
 | 应用 | 提示词 | 类型 |
 |---|---|---|
 | `chat` | 7 条角色模板 + 用户新建 | `template`（用户可切换） |
-| `notes` | 润色 / 摘要 / 续写 | `action`（页面固定按钮） |
-| `memo` | 提取待办 / 整理归类 | `action` |
+| `notes` | 智能排版 / 润色 / 摘要 / 续写 | `action`（页面固定按钮） |
+| `memo` | 智能排版 / 提取待办 / 整理归类 | `action` |
 
 ### 6.2 声明（`prompts.py`）
 
@@ -374,7 +399,8 @@ tags: 项目, 会议
 正文…
 ```
 
-- **导出全部**：选择目录，逐条写 `<安全文件名>.md`。
+- **导出全部**：选择目录，逐条写 `<安全文件名>.md`；正文引用的图片复制到
+  `<安全文件名>.assets/`（RD-12），导出的文件离开应用也能看。
 - **导入**：支持 `.md` / `.markdown` / `.json`；`.md` 有 front-matter 用其 `title/tags`，
   否则取首个 `# 标题`，再否则取文件名；`.json` 支持 `[{...}]` 或 `{"notes": [...]}`。
 - 导入冲突：id 重新生成（不覆盖已有笔记），标题重复时追加「（导入）」。

@@ -22,23 +22,29 @@ AI_ACTIONS = {"no_model", "no_key", "auth", "bad_url"}
 class MarkdownView(QTextBrowser):
     """只读 Markdown 视图：记住原文，主题切换后重新渲染（APP-R7）。"""
 
-    def __init__(self, parent=None, object_name="DocView"):
+    def __init__(self, parent=None, object_name="DocView", base=None):
         super().__init__(parent)
         self.setObjectName(object_name)
         self.setOpenExternalLinks(True)
         self.setFrameShape(QFrame.NoFrame)
         self._md = ""
+        # 正文里 `media/…` 图片的基准目录（应用数据目录）；放在构造期定死，
+        # 页面各处 set_markdown 不用每次都记得传，theme 重渲染也不会忘记。
+        self._base = base
 
-    def set_markdown(self, md: str):
+    def set_markdown(self, md: str, base=None):
+        """`base` 用于解析正文里的 `media/…` 相对图片路径；不传则沿用构造期/上次的。"""
         self._md = md or ""
-        mdrender.apply_to(self, self._md)
+        if base is not None:
+            self._base = base
+        mdrender.apply_to(self, self._md, base=self._base)
 
     def markdown(self) -> str:
         return self._md
 
     def apply_theme(self):
         if self._md:
-            mdrender.apply_to(self, self._md)
+            mdrender.apply_to(self, self._md, base=self._base)
 
 
 class AIPanel(QFrame):
@@ -86,7 +92,10 @@ class AIPanel(QFrame):
         head.addWidget(close_btn)
         v.addLayout(head)
 
-        self.view = MarkdownView(self, object_name="AIText")
+        # 有些 AI 动作会把正文原样带回来（智能排版），正文里的 media/ 图片要能显示，
+        # 所以面板也拿应用数据目录当基准；拿不到就退化成占位说明。
+        self.view = MarkdownView(self, object_name="AIText",
+                                 base=getattr(ctx, "data_dir", None))
         self.view.setMinimumHeight(84)
         self.view.setMaximumHeight(210)
         self.view.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)

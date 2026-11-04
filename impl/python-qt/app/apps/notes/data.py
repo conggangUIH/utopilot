@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from ... import media
 from ...core.storage import new_id, now_ms
 
 DEFAULT_TITLE = "未命名笔记"
@@ -48,7 +49,7 @@ def display_title(note):
 
 def plain_preview(body, limit=60):
     """列表副行用：抹掉 Markdown 记号后截断。"""
-    s = body or ""
+    s = media.strip_images(body or "")          # 图片引用不参与副行摘要
     s = re.sub(r"```.*?```", " ", s, flags=re.S)
     s = re.sub(r"^#{1,6}\s*", "", s, flags=re.M)
     s = re.sub(r"[*_`>#\-\[\]()!|]", "", s)

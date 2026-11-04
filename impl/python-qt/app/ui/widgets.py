@@ -1,14 +1,16 @@
 """通用 UI 组件：进度圈 / 阶段条 / 进度条 / 空态 / 结果卡片 / 会话记录视图。"""
+from pathlib import Path
+
 from PyQt5.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PyQt5.QtWidgets import (
-    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle,
+    QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QPlainTextEdit, QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle,
     QStyleOptionComboBox, QStylePainter, QStyledItemDelegate, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
-from .. import mdrender, theme
+from .. import media, mdrender, theme
 
 
 class RowHeightDelegate(QStyledItemDelegate):
@@ -1399,3 +1401,102 @@ class SearchField(QFrame):
         """更新第二行左侧提示（单行模式无提示行，调用即忽略）。"""
         if self.hint is not None:
             self.hint.setText(text)
+
+
+class MediaTextEdit(QPlainTextEdit):
+    """Markdown 编辑器：粘贴截图 / 拖入图片文件时收进 media/ 并插入引用（RD-12）。
+
+    `QPlainTextEdit` 默认只认文本——从截图工具复制的图片粘进来是**静默无反应**，
+    用户会以为剪贴板空了，于是把截图存成文件再手敲路径（多半还敲错）。
+    这里接管「剪贴板图片」「图片文件拖放」两条路径，右键还能主动选文件。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._image_sink = None
+
+    def set_image_sink(self, fn):
+        """`fn(QImage | QPixmap | Path) -> str`：返回要插入的 Markdown，空串表示放弃。"""
+        self._image_sink = fn
+
+    # ---------------- 插入 ----------------
+    def insert_image_markdown(self, chunk: str):
+        """把图片引用插到光标处，并保证它独占一行（夹在文字里会降级成行内【图】）。"""
+        if not chunk:
+            return
+        cur = self.textCursor()
+        block = cur.block().text()
+        pos = cur.positionInBlock()
+        head, tail = block[:pos].strip(), block[pos:].strip()
+        text = chunk if not head else "\n" + chunk
+        if tail:
+            text += "\n"
+        cur.insertText(text)
+        self.setTextCursor(cur)
+
+    def _insert_payload(self, payload) -> bool:
+        if self._image_sink is None:
+            return False
+        try:
+            chunk = self._image_sink(payload)
+        except (OSError, ValueError):
+            return False
+        if not chunk:
+            return False
+        self.insert_image_markdown(chunk)
+        return True
+
+    # ---------------- 粘贴 / 拖放 ----------------
+    @staticmethod
+    def _image_files(source):
+        if not source.hasUrls():
+            return []
+        return [
+            u.toLocalFile() for u in source.urls()
+            if u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in media.IMG_EXTS
+        ]
+
+    def canInsertFromMimeData(self, source):
+        if self._image_sink is not None:
+            if self._image_files(source):
+                return True
+            if source.hasImage() and not source.hasUrls():
+                return True
+        return super().canInsertFromMimeData(source)
+
+    def insertFromMimeData(self, source):
+        if self._image_sink is not None:
+            files = self._image_files(source)
+            if files:
+                # 从资源管理器拖进来：带 text/plain（路径），不能让它走文本分支
+                if any([self._insert_payload(Path(f)) for f in files]):
+                    return
+            elif source.hasImage():
+                # 截图工具 / 浏览器复制的是位图；它附带的文本通常只是图片地址
+                if self._insert_payload(source.imageData()):
+                    return
+        super().insertFromMimeData(source)
+
+    # ---------------- 右键 ----------------
+    def contextMenuEvent(self, event):
+        menu = self.createStandardContextMenu()
+        act_pick = act_paste = None
+        img = None
+        if self._image_sink is not None:
+            menu.addSeparator()
+            act_pick = menu.addAction("插入图片…")
+            act_paste = menu.addAction("粘贴剪贴板图片")
+            img = QApplication.clipboard().image()
+            act_paste.setEnabled(img is not None and not img.isNull())
+        act = menu.exec_(event.globalPos())
+        if act is act_pick:
+            self._pick_image()
+        elif act is act_paste and img is not None and not img.isNull():
+            self._insert_payload(img)
+
+    def _pick_image(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "插入图片", str(Path.home()),
+            "图片 (*.png *.jpg *.jpeg *.gif *.bmp *.webp);;所有文件 (*.*)")
+        if path:
+            self._insert_payload(Path(path))

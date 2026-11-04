@@ -3,6 +3,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
+from ... import media
 from ...core.storage import new_id, now_ms
 
 DEFAULT_TITLE = "未命名备忘"
@@ -45,13 +46,13 @@ def display_title(memo):
     t = (memo.get("title") or "").strip()
     if t:
         return t
-    body = (memo.get("body") or "").strip()
+    body = media.strip_images(memo.get("body") or "")
     first = body.splitlines()[0].strip() if body else ""
     return first.lstrip("# ").strip()[:60] or DEFAULT_TITLE
 
 
 def plain_preview(body, limit=48):
-    s = re.sub(r"[*_`>#\[\]()!|-]", "", body or "")
+    s = re.sub(r"[*_`>#\[\]()!|-]", "", media.strip_images(body or ""))
     s = re.sub(r"\s+", " ", s).strip()
     return s[:limit]
 
