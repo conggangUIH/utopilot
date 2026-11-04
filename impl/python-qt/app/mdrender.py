@@ -134,11 +134,34 @@ def _cells(line):
     return [c.strip() for c in line.strip().strip("|").split("|")]
 
 
-def _image_block(alt, raw_src, images, base, t):
+def fit(w, h, max_w, max_h, crop=True):
+    """图片在预览区里的显示尺寸 → `(宽, 高, 是否裁切)`（RD-13）。
+
+    先按宽度铺满（**绝不放大小图**，糊图比小图难受）；高度放不下时分两种：
+
+    - **轻微超出**（≤ 1.6 倍）：整体缩到高度上限，整张图仍然看得见，只是小一号；
+    - **超出太多**：按原宽度显示上段。因为继续缩下去宽度会掉到四分之一，
+      4000px 高的长截图缩成 140px 宽，字全糊了，还不如保持宽度可读 + 明确标注。
+    """
+    if w <= 0 or h <= 0:
+        return max(w, 0), max(h, 0), False
+    dw = min(w, max_w) if max_w else w
+    dh = max(1, round(h * dw / w))
+    if not max_h or dh <= max_h:
+        return dw, dh, False
+    if crop and dh > max_h * 1.6:
+        return dw, max_h, True
+    return max(1, round(dw * max_h / dh)), max_h, False
+
+
+def _image_block(alt, raw_src, images, base, t, resolve=None):
     """`![说明](路径)` → 一段图片块；拿不到图就给能看懂的占位。
 
     三种拿不到：外链（Qt 不抓网络）、文件不在（移动 / 删除 / 换了机器）、
     调用方没给图片通道（例如问答气泡这类不该加载外部文件的场景）。
+
+    `resolve` 由调用方给（见 `apply_to`）：它负责读文件、按预览区尺寸缩放/裁切，
+    返回 `{img, orig, w, h, note}`。没有它就不写宽高，沿用图片原始尺寸。
     """
     src = media.split_target(raw_src)
     alt = (alt or "").strip()
@@ -163,19 +186,35 @@ def _image_block(alt, raw_src, images, base, t):
             f"</td></tr></table>"
         )
     key = f"mdimg:{len(images)}"
-    images[key] = ("file", got)
-    return f"<p style='margin:8px 0'><img src='{key}'></p>"
+    info = resolve(got) if resolve else None
+    if not info:
+        images[key] = ("file", got)
+        return f"<p style='margin:8px 0'><img src='{key}'></p>"
+    images[key] = ("img", info)
+    orig = info["orig"]
+    tip = f"{alt + ' · ' if alt else ''}{orig.width()}×{orig.height()} · 点击查看原图"
+    tag = (f"<img src='{key}' width='{info['w']}' height='{info['h']}'>")
+    # 包一层链接：预览里图片被缩过（甚至只显示上段），得留一条看原图的路。
+    # href 用资源名本身（scheme 是 `mdimg`），由 MarkdownView 拦下来弹窗，不走外部浏览器。
+    block = (f"<p style='margin:8px 0'>"
+             f"<a href='{key}' title='{escape(tip)}'>{tag}</a></p>")
+    if info.get("note"):
+        block += (f"<p style='margin:0 0 6px 0;color:{t['sub']};font-size:12px'>"
+                  f"{escape(info['note'])}</p>")
+    return block
 
 
-def render(md, images=None, max_w=680, base=None):
+def render(md, images=None, max_w=680, base=None, resolve=None, max_h=None):
     """Markdown -> 内联样式 HTML（QTextBrowser 不加载 CSS 类，故全部内联）。
 
-    `images` 传入 dict 时，流程图与本地图片会以 `{"svg"|"file": 内容}` 存进该
+    `images` 传入 dict 时，流程图与本地图片会以 `{"svg"|"file"|"img": 内容}` 存进该
     dict、HTML 里用 `<img src="mdflow:N">` / `<img src="mdimg:N">` 占位；调用方负责
     把它们转成位图挂到文档资源上（见 `apply_to`）。不传 `images` 时流程图降级为
     代码块、图片降级为占位说明。
-    `max_w` 是流程图的最大显示宽度，超过按比例缩小，避免窄栏里出现横向滚动。
+    `max_w` / `max_h` 是流程图与截图在预览区里的**最大显示尺寸**，超过按比例缩小
+    （见 `fit`），避免窄栏里出现横向滚动、也避免一张长截图占满整屏。
     `base` 是相对图片路径的基准目录（应用数据目录），图片按它解析。
+    `resolve` 用于在渲染阶段就把图片读进来并定好显示尺寸（见 `_image_block`）。
     """
     if not md:
         return ""
@@ -206,9 +245,10 @@ def render(md, images=None, max_w=680, base=None):
                     if images is not None:
                         key = f"mdflow:{len(images)}"
                         images[key] = ("svg", svg_text)
+                        fw, fh, _ = fit(w, h, max_w, max_h, crop=False)
                         out.append(
                             f"<div style='margin:10px 0 4px 0'>"
-                            f"<img src='{key}' width='{min(w, max_w)}'></div>"
+                            f"<img src='{key}' width='{fw}' height='{fh}'></div>"
                         )
                         continue
                     # 没有图片通道：露出源码，别让一张图凭空消失
@@ -262,7 +302,7 @@ def render(md, images=None, max_w=680, base=None):
         if "![" in m and not media.IMG_RE.sub("", m).strip():
             _flush_para(out, para)
             for mi in media.IMG_RE.finditer(m):
-                out.append(_image_block(mi.group(1), mi.group(2), images, base, t))
+                out.append(_image_block(mi.group(1), mi.group(2), images, base, t, resolve))
             i += 1
             continue
 
@@ -337,40 +377,74 @@ def render(md, images=None, max_w=680, base=None):
     return "".join(out)
 
 
-def apply_to(browser, md, max_w=None, base=None):
+def apply_to(browser, md, max_w=None, max_h=None, base=None):
     """把 Markdown 渲染进一个 QTextBrowser（含流程图 / 图片位图资源）。
 
+    返回 `{资源名: 原图 QImage}`——预览里的图被缩过、长图还被裁过，视图靠它
+    把「点击查看原图」接上（`MarkdownView._show_image`）。
+
     顺序必须是「先挂资源、再 setHtml」：`setHtml` 解析到 `<img src=...>` 时才去
-    查资源表，反过来挂会得到一张空白占位。`max_w` 默认跟随视口宽度，窄栏里
-    流程图与截图不会撑出横向滚动条（图片在这里先缩到位，比给 `<img width>`
-    省内存：4K 截图不必整张留在文档里）。
+    查资源表，反过来挂会得到一张空白占位。`max_w` / `max_h` 默认跟随视口，
+    流程图与截图都不会撑出横向滚动条、也不会一张长图占满整屏；图片在这里先缩
+    到位，比只靠 `<img width>` 省内存（4K 截图不必整张留在文档里）。
     """
     from PyQt5.QtCore import Qt, QUrl
     from PyQt5.QtGui import QImage, QTextDocument
 
-    width = 0
+    width, height = 0, 0
     try:
         width = int(browser.viewport().width())
-    except Exception:                       # noqa: BLE001 - 拿不到宽度就用默认上限
-        width = 0
+        height = int(browser.viewport().height())
+    except Exception:                       # noqa: BLE001 - 拿不到尺寸就用默认上限
+        width, height = 0, 0
     limit = max_w or (min(680, width - 24) if width > 240 else 680)
+    # 高度上限：留给正文一点空间（六成左右），并夹在一个合理区间里。
+    # 视图还没布局好（构造期 set_markdown）时按常见窗口高度估，别把图压成小条。
+    base_h = height if height > 320 else 760
+    cap_h = max_h or min(560, max(240, int(base_h * 0.68)))
 
-    images = {}
-    html = render(md, images, max_w=limit, base=base)
+    images, full = {}, {}
+
+    def resolve(path):
+        """读图片 → 定显示尺寸 → 需要时裁上段。读不出来返回 None（走缺图占位）。"""
+        src = QImage(str(path))
+        if src.isNull():
+            return None
+        dw, dh, cropped = fit(src.width(), src.height(), limit, cap_h)
+        # 一律按宽度等比缩放，再决定要不要裁：若先缩到 (dw, cap_h) 再裁，
+        # 等于把整张长图压扁（字变矮胖），裁出来的是被压过的图。
+        keep_h = max(1, round(src.height() * dw / src.width()))
+        out = src
+        if (dw, keep_h) != (src.width(), src.height()):
+            out = src.scaled(dw, keep_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        note = ""
+        if cropped:
+            out = out.copy(0, 0, out.width(), min(out.height(), cap_h))
+            note = f"长图仅显示上段 · 原图 {src.width()}×{src.height()} · 点击图片看完整内容"
+        return {"img": out, "orig": src, "w": out.width(), "h": out.height(),
+                "note": note}
+
+    html = render(md, images, max_w=limit, base=base, resolve=resolve, max_h=cap_h)
     doc = browser.document()
     for key, val in images.items():
+        img = None
         if isinstance(val, str):            # 兼容旧的纯 SVG 文本
             img = flow.to_image(val)
         else:
             kind, payload = val
             if kind == "svg":
                 img = flow.to_image(payload)
-            else:
-                img = QImage(str(payload))
-                if img.isNull():
-                    img = None
-                elif limit and img.width() > limit:
+            elif kind == "img":             # resolve 已缩放/裁切好，原图另存给查看器
+                img = payload["img"]
+                full[key] = payload["orig"]
+            else:                           # ("file", 路径)：没有 resolve，自己缩
+                orig = QImage(str(payload))
+                img = orig
+                if not img.isNull() and limit and img.width() > limit:
                     img = img.scaledToWidth(limit, Qt.SmoothTransformation)
+                if not orig.isNull():
+                    full[key] = orig
         if img is not None and not img.isNull():
             doc.addResource(QTextDocument.ImageResource, QUrl(key), img)
     browser.setHtml(html)
+    return full

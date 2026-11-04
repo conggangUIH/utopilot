@@ -234,8 +234,12 @@ body = f"![]({rel})"                         # 存进正文
 - **落盘**：按内容哈希命名（同一张图粘两次只存一份），走 `storage.atomic_write_bytes`
   （与文本同一套 `os.replace` 重试，避开本机加密/杀软的瞬时占用）；超过 1920px 先等比缩小。
 - **渲染**：`mdrender.apply_to(browser, md, base=ctx.data_dir)` 负责把相对路径解析成本地
-  文件、按栏宽缩放后挂成 `QTextDocument.ImageResource`；`MarkdownView(base=...)` 记住基准目录，
-  切主题重渲染时不会丢图。
+  文件、按预览区尺寸缩放后挂成 `QTextDocument.ImageResource`；`MarkdownView(base=...)` 记住基准目录，
+  切主题重渲染时不会丢图。尺寸规则见 `mdrender.fit()`：同时受宽和高度上限约束，小图不放大，
+  轻微超高整体缩、长图按原宽只显示上段并标注（RD-13）。
+- **看原图**：`apply_to` 返回 `{资源名: 原图}`，`MarkdownView` 存下来；点图时调
+  `uikit.set_image_viewer(fn)` 装的回调。查看器（`ui/dialogs.ImageViewer`）在 `main_window`
+  启动时装配——**内核不 import `ui`**，这条线得由宿主接。
 - **导出 / 导入**：`media.export_assets(md, target, data_dir)` 把引用到的图复制到
   `<目标名>.assets/` 并改写链接；`media.absorb(md, 源目录, data_dir)` 反向收进 `media/`。
 - **清理**：删除记录后调 `media.sweep(data_dir, 全库正文列表)`，按全库引用判断，

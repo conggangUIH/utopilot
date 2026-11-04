@@ -21,7 +21,7 @@
 uTopilot/
 ├─ README.md                # 项目总览（本文件）
 ├─ docs/                    # 【共享】需求 / 契约 / 架构
-│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.45（唯一有效需求源）
+│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.46（唯一有效需求源）
 │  ├─ APP-PLATFORM.md       #   组件化应用平台契约（manifest / 内核 / 应用资产）
 │  ├─ ARCHITECTURE.md       #   工程架构与分层
 │  ├─ SHARED-CONTRACT.md    #   运行契约（Provider / 模板 / 主题 / 热键 / 存储）
@@ -52,7 +52,7 @@ uTopilot/
 ## 文档
 
 - [文档索引](docs/README.md)
-- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.45）
+- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.46）
 - [组件化应用平台契约](docs/APP-PLATFORM.md)
 - [工程架构](docs/ARCHITECTURE.md)
 - [共享契约](docs/SHARED-CONTRACT.md)

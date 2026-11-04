@@ -18,6 +18,16 @@ from .plugin import AppContext
 
 AI_ACTIONS = {"no_model", "no_key", "auth", "bad_url"}
 
+# 「点击预览里的图片看原图」由宿主装配（内核不 import app.ui，分层约束见 APP-R1）。
+# 没装时不弹窗，图片仍然正常显示。
+_image_viewer = None
+
+
+def set_image_viewer(fn):
+    """`fn(QImage, parent)`：装配图片查看器。由 ui 层在启动时调用一次。"""
+    global _image_viewer
+    _image_viewer = fn
+
 
 class MarkdownView(QTextBrowser):
     """只读 Markdown 视图：记住原文，主题切换后重新渲染（APP-R7）。"""
@@ -31,20 +41,38 @@ class MarkdownView(QTextBrowser):
         # 正文里 `media/…` 图片的基准目录（应用数据目录）；放在构造期定死，
         # 页面各处 set_markdown 不用每次都记得传，theme 重渲染也不会忘记。
         self._base = base
+        self._img_full = {}     # 资源名 → 原图（预览里缩过/裁过，点开看这张）
 
     def set_markdown(self, md: str, base=None):
         """`base` 用于解析正文里的 `media/…` 相对图片路径；不传则沿用构造期/上次的。"""
         self._md = md or ""
         if base is not None:
             self._base = base
-        mdrender.apply_to(self, self._md, base=self._base)
+        self._img_full = mdrender.apply_to(self, self._md, base=self._base) or {}
 
     def markdown(self) -> str:
         return self._md
 
     def apply_theme(self):
         if self._md:
-            mdrender.apply_to(self, self._md, base=self._base)
+            self._img_full = mdrender.apply_to(self, self._md, base=self._base) or {}
+
+    # ---------------- 图片：点击看原图 ----------------
+    def mouseReleaseEvent(self, e):
+        """点在图片上就弹原图，不再交给 QTextBrowser（免得它当外链去打开）。"""
+        if e.button() == Qt.LeftButton:
+            href = self.anchorAt(e.pos())
+            if href.startswith("mdimg:") and self.show_image(href):
+                e.accept()
+                return
+        super().mouseReleaseEvent(e)
+
+    def show_image(self, key) -> bool:
+        img = self._img_full.get(key)
+        if img is None or img.isNull() or _image_viewer is None:
+            return False
+        _image_viewer(img, self)
+        return True
 
 
 class AIPanel(QFrame):

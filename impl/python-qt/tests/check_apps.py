@@ -1448,6 +1448,80 @@ def test_image_assets():
     assert "img-" not in note_preview(f"![图]({rel}) 说明"), "副行摘要露出了图片路径"
 
 
+def test_image_display_limits():
+    """图片限宽限高：小图不放大 / 略高整体缩 / 长图裁上段并标注 / 点开看原图（RD-13）。"""
+    from PyQt5.QtCore import QUrl
+    from PyQt5.QtGui import QColor, QImage
+
+    from app import media, mdrender
+    from app.core import uikit
+    from app.core.uikit import MarkdownView
+
+    # fit()：不放大、轻微超出整体缩、超出太多裁上段
+    assert mdrender.fit(300, 200, 600, 400) == (300, 200, False), "小图不该被放大"
+    w2, h2, cut2 = mdrender.fit(1000, 1200, 600, 500)
+    assert (h2, cut2) == (500, False) and w2 < 600, (w2, h2, cut2)
+    assert mdrender.fit(1000, 4000, 600, 500) == (600, 500, True)
+    assert mdrender.fit(1000, 4000, 600, 500, crop=False)[1] == 500, "流程图只缩不裁"
+    assert mdrender.fit(10, 9000, 600, 500)[0] >= 1, "极窄长图不能缩成 0 宽"
+
+    data = tempfile.mkdtemp(prefix="fit-data-")
+
+    def mk(w, h):
+        im = QImage(w, h, QImage.Format_ARGB32)
+        im.fill(QColor("#4A6CF7"))
+        return im
+
+    normal = media.save(mk(1080, 700), data)
+    tall = media.save(mk(1080, 3000), data)
+
+    view = MarkdownView(base=data)
+    view.resize(560, 620)
+    view.set_markdown(f"![正常]({normal})\n\n![长图]({tall})\n")
+    vw, vh = view.viewport().width(), view.viewport().height()
+    cap = min(560, max(240, int(vh * 0.68)))
+    limit = min(680, vw - 24)
+
+    # 正常截图：略高于上限 → 整体缩到上限，比例不变、整张可见
+    got0 = view.document().resource(2, QUrl("mdimg:0"))
+    assert abs(got0.height() / got0.width() - 700 / 1080) < 0.02, "普通图被压扁/拉伸"
+    assert got0.height() <= cap, (got0.height(), cap)
+
+    # 长截图：超出上限 1.6 倍以上 → 裁上段；**按宽度铺满**再裁（宽度=限宽），
+    # 而不是把整张压进上限（那会把字压成矮胖，正是这里要防的）
+    full1 = view._img_full["mdimg:1"]
+    got1 = view.document().resource(2, QUrl("mdimg:1"))
+    assert full1.height() > cap, "长图原图本该比显示上限高"
+    assert got1.height() == cap, (got1.height(), cap)
+    assert abs(got1.width() - min(full1.width(), limit)) <= 1, (got1.width(), limit)
+    assert "长图仅显示上段" in view.toHtml(), "裁了却没说明"
+
+    # 点开看原图：交给宿主装配的查看器，拿到的是**原图**而不是缩过/裁过的那张
+    seen = []
+    old = uikit._image_viewer
+    uikit.set_image_viewer(lambda img, parent: seen.append((img.width(), img.height())))
+    try:
+        assert view.show_image("mdimg:1") is True
+        assert view.show_image("mdflow:9") is False, "不存在的资源不该弹空窗"
+    finally:
+        uikit.set_image_viewer(old)
+    full = view._img_full["mdimg:1"]
+    assert seen == [(full.width(), full.height())], seen
+    assert seen[0][1] > cap, "查看器拿到的还是裁过的图"
+
+    # 流程图同样受高度上限约束（只缩不裁）
+    images = {}
+    html = mdrender.render("```mermaid\nflowchart TD\n A[开始] --> B[结束]\n```",
+                           images, max_w=600, max_h=80)
+    assert "height='80'" in html, html[:200]
+
+    # 宿主必须真的把查看器装上，否则点图是「死按钮」（内核不 import ui，
+    # 只能靠 main_window 启动时这一步接上）
+    from app.ui.main_window import MainWindow
+    MainWindow(_Ctl())
+    assert uikit._image_viewer is not None, "主窗口没装配图片查看器"
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -1498,6 +1572,7 @@ def main():
     check("六种形式与流程图", test_markdown_forms)
     check("流程图降级与分层", test_flowchart_degrade_and_layers)
     check("图片插入 / 渲染 / 导出", test_image_assets)
+    check("图片尺寸上限与看原图", test_image_display_limits)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

@@ -21,13 +21,13 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import brand, config, errors, probe, router, search, store, theme
-from ..core import registry
+from ..core import registry, uikit
 from ..core.ai import AIGateway
 from ..core.plugin import AppContext
 from ..core.prompts import PromptHub
 from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
-from .dialogs import ConfirmDialog, InputDialog, ProviderDialog
+from .dialogs import ConfirmDialog, ImageViewer, InputDialog, ProviderDialog
 from .widgets import (
     CardGrid, ComboBox, ElideLabel, EmptyState, ModelCard, ProgressLine, SearchField,
     Spinner, StarListWidget, TranscriptView, TwoLineDelegate,
@@ -93,6 +93,10 @@ class MainWindow(FramelessWindow):
         self._syncing = False          # 防止「选中 → load → 列表重建 → 再选中」回环
         self._expect_conv = False      # 首页态提交瞬间屏蔽 sid="" 弹回（W1-C0）
         self.probe_worker = None
+
+        # 预览里的图会按栏宽缩小、长图只显示上段，点一下要看原图（RD-13）。
+        # 内核（app/core/uikit.py）不能 import ui，所以由宿主把查看器装配进去。
+        uikit.set_image_viewer(lambda img, parent: ImageViewer(img, parent).exec_())
 
         # ---------- 应用注册表（PRD APP-R5） ----------
         # 内置问答排最前；组件应用按 manifest.order 升序；系统页固定在后。

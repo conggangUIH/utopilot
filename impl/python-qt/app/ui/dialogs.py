@@ -4,9 +4,10 @@
 密钥来源（MP-7~MP-9）：环境变量注入时 Key 字段只读，避免 env 值被写入磁盘。
 """
 from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
-    QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPlainTextEdit, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from .. import config, theme
@@ -244,3 +245,40 @@ class InputDialog(FramelessDialog):
         row.addWidget(ok)
         v.addLayout(row)
         self._w = QWidget(self)
+
+
+class ImageViewer(FramelessDialog):
+    """查看原图：**按图片原始尺寸**显示，超出就滚动（RD-13）。
+
+    预览区里的图会按栏宽缩、长图还会只显示上段，缩过的截图字是看不清的。
+    这里故意不再缩放：窗口按「图片尺寸与屏幕」取小，剩下的交给滚动条。
+    """
+
+    def __init__(self, image, parent=None, title="查看图片"):
+        super().__init__(parent, title, min_size=(460, 340))
+        v = QVBoxLayout(self.content)
+        v.setContentsMargins(14, 4, 14, 14)
+        v.setSpacing(10)
+
+        self.scroll = QScrollArea(self.content)
+        self.scroll.setWidgetResizable(False)      # 让标签撑到图片原始尺寸，才有滚动条
+        self.scroll.setAlignment(Qt.AlignCenter)   # 图比窗口小时居中
+        self.canvas = QLabel(self.scroll)
+        self.canvas.setPixmap(QPixmap.fromImage(image))
+        self.canvas.setAlignment(Qt.AlignCenter)
+        self.scroll.setWidget(self.canvas)
+        v.addWidget(self.scroll, 1)
+
+        bar = QHBoxLayout()
+        hint = QLabel(f"{image.width()} × {image.height()}", self.content,
+                      objectName="FieldLabel")
+        bar.addWidget(hint)
+        bar.addStretch(1)
+        close = QPushButton("关闭", self.content, objectName="Ghost")
+        close.clicked.connect(self.reject)
+        bar.addWidget(close)
+        v.addLayout(bar)
+
+        area = QApplication.desktop().availableGeometry(parent or self)
+        self.resize(max(460, min(image.width() + 44, int(area.width() * 0.86))),
+                    max(340, min(image.height() + 104, int(area.height() * 0.86))))
