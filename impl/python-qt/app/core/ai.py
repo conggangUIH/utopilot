@@ -1,12 +1,20 @@
 """AI 网关：所有应用访问大模型的唯一入口（PRD APP-R1 / APP-R11）。
 
 职责边界：
-- **有**：路由择优、首字超时、失败换模型、停止、错误分类（errors.describe）；
+- **有**：路由择优、首字对冲、失败换模型、停止、错误分类（errors.describe）、
+  实测首字回写（FL-15）；
 - **没有**：提问历史、模板、渲染、UI —— 这些属于应用或宿主。
 
 应用只消费三态：`delta`（增量）/ `done`（全文）/ `failed`（错误描述），
 因此新应用不需要理解 SSE、重试预算与候选队列。
+
+v3.47：从「串行等一个模型」改成「首字对冲」。原来的实现只有两种结局——
+要么首字到了，要么 20s 超时算失败；「模型慢但没死」这段时间没有任何动作，
+实测首字中位数 13.3s 就是这么等出来的。现在首字超过 `hedgeMs` 没来，就**并行**
+再发一个候选，先出首字者胜，另一路静默取消（FL-14）。
 """
+import queue
+import threading
 import time
 
 from PyQt5.QtCore import QObject, QThread, pyqtSignal
@@ -17,14 +25,18 @@ from .. import config, errors, llm, router, store
 class StreamWorker(QThread):
     """通用流式请求线程：messages 进，事件出。
 
-    与问答共用的重试语义（PRD 5.4 / MP-30/31）：
-    同一 Provider 内换模型优先，跨 Provider 兜底；配置类错误只换一个模型用于分辨
-    「整把 Key 错」与「单模型无权限」（ERR-R1）。
+    重试语义（PRD 5.4 / MP-30/31，v3.47 起与对冲共用同一预算）：
+    同一 Provider 内换模型优先，跨 Provider 兜底；配置类错误只多试一个模型，
+    用于分辨「整把 Key 错」与「单模型无权限」（ERR-R1）。
+
+    并发模型：每次尝试都在自己的 daemon 线程里阻塞读流，事件统一塞进一个
+    `queue.Queue`，由本线程按「谁是胜者」分发信号。**只有胜者的增量会上屏**，
+    所以不存在「两条流的字混在一起」，也不需要 UI 关心并发。
     """
 
-    phase = pyqtSignal(str, dict)        # routing / waiting / streaming / retrying
+    phase = pyqtSignal(str, dict)        # routing / waiting / hedging / streaming / retrying
     delta = pyqtSignal(str)
-    reset = pyqtSignal(str)              # 换模型重试：已渲染内容作废
+    reset = pyqtSignal(str)              # 兼容保留：胜者一旦决定就不再回滚内容
     succeeded = pyqtSignal(str, dict)    # 全文 + 元信息
     failed = pyqtSignal(dict)            # errors.describe 的结果
     aborted = pyqtSignal(str, dict)      # 用户停止 + 已产出内容
@@ -37,18 +49,38 @@ class StreamWorker(QThread):
         self.timeout = timeout
         self.plan = None
         self._stop = False
-        self._holder = {}
+        self._boxes = []                 # 已启动的尝试（含各自的响应句柄）
+        self._holder = {}                # 兼容旧字段：v3.47 起每个尝试自带 holder
 
     # ---------- 控制 ----------
     def stop(self):
-        """置停止标志 + 关闭底层响应，立即打断阻塞读取（FL-21）。"""
+        """置停止标志 + 关闭**所有**底层响应，立即打断阻塞读取（FL-21）。
+
+        对冲之后可能有两条流同时挂着，只关一条会让另一条继续读到超时，
+        用户按了停止却还在后台跑——所以这里遍历全部尝试。
+        """
         self._stop = True
-        resp = self._holder.get("resp")
+        for box in list(self._boxes):
+            box["stop"] = True
+            self._close_resp(box)
+
+    @staticmethod
+    def _close_resp(box):
+        resp = (box or {}).get("holder", {}).get("resp")
         if resp is not None:
             try:
                 resp.close()
             except Exception:
                 pass
+
+    def _cancel_all(self, keep=None):
+        """取消除 `keep` 之外的尝试：置停止标志并关响应，让阻塞的读立刻返回。"""
+        for box in list(self._boxes):
+            if box is keep or box.get("stop"):
+                continue
+            box["stop"] = True
+            box["alive"] = False
+            self._close_resp(box)
 
     @property
     def stopped(self):
@@ -68,6 +100,7 @@ class StreamWorker(QThread):
         s = store.get_settings()
         retry_max = max(0, min(5, int(s.get("routing.retryMax", config.RETRY_MAX))))
         timeout = int(self.timeout or s.get("firstTokenTimeout", config.FIRST_TOKEN_TIMEOUT))
+        hedge_ms = max(0, int(s.get("routing.hedgeMs", config.HEDGE_MS)))
 
         self.phase.emit("routing", {})
         pl = router.plan(self.provider_id, self.mode)
@@ -82,107 +115,221 @@ class StreamWorker(QThread):
             self.aborted.emit("", {"model": "", "attempts": 0})
             return
 
-        tried, last_err, attempt = [], None, 0
-        budget = 1 + retry_max
+        cands = pl["candidates"]
+        budget = 1 + retry_max                   # 候选启动次数上限（对冲也计入）
+        q = queue.Queue()
+        state = {"winner": None, "launched": 0, "nxt": 0, "text": ""}
+        last_err = None                          # (box, event)
 
-        for idx, cand in enumerate(pl["candidates"]):
-            if self._stop:
-                self.aborted.emit("", {"model": "", "attempts": attempt})
-                return
-            attempt += 1
-            model_name = cand["model_name"]
-            tried.append(model_name)
+        def launch():
+            cand = cands[state["nxt"]]
+            state["nxt"] += 1
+            state["launched"] += 1
+            box = {"idx": state["nxt"] - 1, "cand": cand, "stop": False,
+                   "holder": {}, "alive": True}
+            self._boxes.append(box)
+            n = state["launched"]
             self.phase.emit("waiting", {
-                "model": model_name,
+                "model": cand["model_name"],
                 "provider": cand.get("provider_name", ""),
-                "attempt": attempt,
-                "index": idx + 1,
+                "attempt": n,
+                "index": box["idx"] + 1,
             })
 
-            got_text, last_err = "", None
-            for ev in llm.chat_stream(cand["provider"], model_name, self.messages,
-                                      stop=lambda: self._stop, holder=self._holder,
-                                      first_timeout=timeout):
-                kind = ev.get("type")
-                if kind == "first":
-                    self.phase.emit("streaming", {
-                        "model": model_name, "ttft_ms": ev.get("ms", 0),
-                        "attempt": attempt,
-                    })
-                elif kind == "delta":
-                    got_text += ev["text"]
-                    self.delta.emit(ev["text"])
-                elif kind == "done":
-                    self.succeeded.emit(ev.get("text") or got_text, {
-                        "model": model_name,
-                        "provider": cand.get("provider_name", ""),
-                        "provider_id": cand.get("provider_id"),
-                        "ttft_ms": ev.get("ttft_ms") or 0,
-                        "total_ms": ev.get("total_ms") or 0,
-                        "attempts": attempt,
-                        "tried": list(tried),
-                        "truncated": bool(ev.get("truncated")),
-                        "route": router.route_record(pl, model_name, attempt),
-                    })
-                    return
-                elif kind == "stopped":
-                    self.aborted.emit(ev.get("text") or got_text,
-                                      {"model": model_name, "attempts": attempt})
-                    return
-                elif kind == "error":
-                    last_err = ev
-                    break
+            def body(b=box, c=cand):
+                def should_stop():
+                    return b["stop"] or self._stop
+                try:
+                    for ev in llm.chat_stream(c["provider"], c["model_name"], self.messages,
+                                              stop=should_stop, holder=b["holder"],
+                                              first_timeout=timeout):
+                        ev = dict(ev)
+                        ev["_box"] = b
+                        q.put(ev)
+                except Exception as e:           # 关响应 / 线程被中断都会走这里
+                    q.put({"type": "error", "code": "network",
+                           "reason": str(e)[:200], "_box": b})
 
+            threading.Thread(target=body, daemon=True, name=f"llm-try-{n}").start()
+            return box
+
+        launch()
+        wait = hedge_ms / 1000.0                 # 当前这一跳的等待阈值（逐次放宽）
+        deadline = time.monotonic() + wait
+
+        while True:
             if self._stop:
-                self.aborted.emit(got_text, {"model": model_name, "attempts": attempt})
+                self._cancel_all()
+                self.aborted.emit(state["text"], {
+                    "model": self._model_of(state["winner"]),
+                    "attempts": state["launched"]})
                 return
 
-            last_err = last_err or {"code": "model_busy", "reason": "未知原因", "status": None}
-            code = last_err.get("code") or "all_failed"
-            cfg = errors.is_config(code)
-            allowed = errors.is_retryable(code) and (attempt < 2 if cfg else True)
-            has_next = idx + 1 < len(pl["candidates"]) and attempt < budget
+            try:
+                ev = q.get(timeout=0.02)         # 短超时：既要收事件，也要盯对冲时钟
+            except queue.Empty:
+                ev = None
 
-            if has_next and allowed:
-                nxt = pl["candidates"][idx + 1]
-                self.reset.emit(got_text)
-                self.phase.emit("retrying", {
-                    "from": model_name,
+            if ev is not None:
+                box = ev.get("_box")
+                kind = ev.get("type")
+                # 已取消的尝试：迟到的事件一律丢弃（否则败者的字会漏到界面上）
+                if box is not None and box.get("stop") and kind != "stopped":
+                    pass
+                elif kind == "first":
+                    if state["winner"] is None:
+                        state["winner"] = box
+                        self._cancel_all(keep=box)
+                        self.phase.emit("streaming", {
+                            "model": box["cand"]["model_name"],
+                            "ttft_ms": ev.get("ms", 0),
+                            "attempt": state["launched"],
+                            "hedged": state["launched"] > 1,
+                        })
+                elif kind == "delta":
+                    if box is state["winner"]:
+                        state["text"] += ev["text"]
+                        self.delta.emit(ev["text"])
+                elif kind == "done":
+                    box["alive"] = False
+                    if box is state["winner"]:
+                        self._finish_ok(box, ev, state, pl)
+                        return
+                elif kind == "stopped":
+                    box["alive"] = False
+                    if box is state["winner"]:
+                        self.aborted.emit(ev.get("text") or state["text"], {
+                            "model": box["cand"]["model_name"],
+                            "attempts": state["launched"]})
+                        return
+                elif kind == "error":
+                    box["alive"] = False
+                    last_err = (box, ev)
+                    if box is state["winner"]:
+                        # 胜者本人在首字前就挂了（例如刚连上就被网关掐断）：
+                        # 这里必须收尾，否则「已有胜者」分支会一直等一个不会来的事件。
+                        self._finish_fail(last_err, state, timeout)
+                        return
+
+            # 用户停止优先于任何「再发一个」的判断：停在这里，别把已经停下的回合
+            # 报成「所有模型均失败」。放在调度之前，是因为某个尝试收到停止后
+            # alive 会变空，调度器会把它误判成「尝试耗尽」。
+            if self._stop:
+                self._cancel_all()
+                self.aborted.emit(state["text"], {
+                    "model": self._model_of(state["winner"]),
+                    "attempts": state["launched"]})
+                return
+
+            if state["winner"] is not None:
+                continue                          # 已有胜者：只等它自己的结局
+
+            alive = [b for b in self._boxes if b.get("alive")]
+            more = state["nxt"] < len(cands)
+
+            if not alive:
+                # 全部尝试都已收尾且没有胜者：还能再发就再发，否则报错
+                if more and self._may_start(last_err, state, budget):
+                    launch()
+                    deadline = time.monotonic() + wait
+                    wait = min(wait * config.HEDGE_GROWTH, 10.0) if wait else 0.0
+                else:
+                    self._finish_fail(last_err, state, timeout)
+                    return
+            elif more and hedge_ms > 0 and time.monotonic() >= deadline and \
+                    self._may_start(last_err, state, budget, hedge=True):
+                # 对冲：不等它失败，先把下一个发出去（FL-14）
+                nxt = cands[state["nxt"]]
+                launch()                          # 先 launch（会发 waiting），再覆盖成 hedging 文案
+                self.phase.emit("hedging", {
+                    "from": self._first_alive_model(),
                     "to": nxt["model_name"],
                     "to_provider": nxt.get("provider_name", ""),
-                    "attempt": attempt,
+                    "attempt": state["launched"],
                     "max": retry_max,
-                    "error": last_err,
                 })
-                continue
+                wait = min(wait * config.HEDGE_GROWTH, 10.0)
+                deadline = time.monotonic() + wait
 
-            err = errors.describe(
-                last_err.get("code") or "all_failed",
-                status=last_err.get("status"),
-                reason=last_err.get("reason") or "未知原因",
-                model=model_name,
-                provider=cand.get("provider_name", ""),
-                provider_id=cand.get("provider_id", ""),
-                timeout=timeout,
-                n=attempt,
-                detail=(f"已尝试：{' / '.join(tried)}\n"
-                        f"最后错误：{last_err.get('reason') or ''}\n"
-                        f"HTTP：{last_err.get('status') or '—'}"),
-            )
-            if attempt > 1 and err["code"] != "all_failed":
-                if errors.is_config(err["code"]):
-                    err["body"] = f"已尝试 {attempt} 个模型仍失败。{err['body']}"
-                else:
-                    err["body"] = f"已尝试 {attempt} 个模型仍失败。最后原因：{last_err.get('reason') or '未知'}"
-                    err["code"] = "all_failed"
-                    err["title"] = "请求失败：所有模型均失败"
-            self.failed.emit(err)
+    # ---------- 收尾 ----------
+    @staticmethod
+    def _model_of(box):
+        return (box or {}).get("cand", {}).get("model_name", "")
+
+    def _first_alive_model(self):
+        for b in self._boxes:
+            if b.get("alive") and not b.get("stop"):
+                return self._model_of(b)
+        return ""
+
+    def _may_start(self, last_err, state, budget, hedge=False):
+        """还能不能再启动一个候选（FL-31 预算 + ERR-R1 配置类规则）。"""
+        if state["launched"] >= budget:
+            return False
+        if hedge:
+            return True                           # 对冲不看错误：此时本来就没有错误
+        if last_err is None:
+            return False
+        ev = last_err[1]
+        code = ev.get("code") or "network"
+        if errors.is_config(code) and state["launched"] >= 2:
+            return False                          # 配置类只多试一个，用于分辨整把 Key / 单模型
+        return errors.is_retryable(code)
+
+    def _finish_ok(self, box, ev, state, pl):
+        cand = box["cand"]
+        ttft = int(ev.get("ttft_ms") or 0)
+        text = ev.get("text") or state["text"]
+        # 实测首字写回（FL-15）：这是唯一能反映「真实提问有多慢」的数据源，
+        # 探测值（max_tokens:1 + hi）量不出长提示词与排队的代价。
+        try:
+            store.record_model_ttft(cand.get("model_id"), ttft)
+        except Exception:
+            pass
+        self.succeeded.emit(text, {
+            "model": cand["model_name"],
+            "provider": cand.get("provider_name", ""),
+            "provider_id": cand.get("provider_id"),
+            "ttft_ms": ttft,
+            "total_ms": int(ev.get("total_ms") or 0),
+            "attempts": state["launched"],
+            "tried": [b["cand"]["model_name"] for b in self._boxes],
+            "truncated": bool(ev.get("truncated")),
+            "hedged": state["launched"] > 1,
+            "route": router.route_record(pl, cand["model_name"], state["launched"]),
+        })
+
+    def _finish_fail(self, last_err, state, timeout):
+        tried = [b["cand"]["model_name"] for b in self._boxes]
+        if last_err is None:
+            self.failed.emit(errors.describe(
+                "all_failed", n=state["launched"], reason="无可用响应",
+                detail=f"已尝试：{' / '.join(tried)}"))
             return
-
-        last = errors.describe("all_failed", n=attempt,
-                               reason=(last_err or {}).get("reason") or "无可用响应",
-                               detail=f"已尝试：{' / '.join(tried)}")
-        self.failed.emit(last)
+        box, ev = last_err
+        cand = box["cand"]
+        attempt = state["launched"]
+        err = errors.describe(
+            ev.get("code") or "all_failed",
+            status=ev.get("status"),
+            reason=ev.get("reason") or "未知原因",
+            model=cand["model_name"],
+            provider=cand.get("provider_name", ""),
+            provider_id=cand.get("provider_id", ""),
+            timeout=timeout,
+            n=attempt,
+            detail=(f"已尝试：{' / '.join(tried)}\n"
+                    f"最后错误：{ev.get('reason') or ''}\n"
+                    f"HTTP：{ev.get('status') or '—'}"),
+        )
+        if attempt > 1 and err["code"] != "all_failed":
+            if errors.is_config(err["code"]):
+                err["body"] = f"已尝试 {attempt} 个模型仍失败。{err['body']}"
+            else:
+                err["body"] = f"已尝试 {attempt} 个模型仍失败。最后原因：{ev.get('reason') or '未知'}"
+                err["code"] = "all_failed"
+                err["title"] = "请求失败：所有模型均失败"
+        self.failed.emit(err)
 
 
 class AITask(QObject):

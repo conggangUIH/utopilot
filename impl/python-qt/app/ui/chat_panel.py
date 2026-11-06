@@ -12,9 +12,15 @@ from PyQt5.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
-from .. import config, errors, router, store, theme
+from .. import config, errors, llm, router, store, theme
 from ..worker import ChatWorker
 from .widgets import PhaseBar, SearchField, TranscriptView
+
+# 流式渲染节流阶梯（FL-10，v3.47）：整篇重排是 O(n) 且每次 setHtml 都要重新布局，
+# 固定 80ms 时 3000 字一次 56ms（吃掉 70% 主线程）、6000 字 125ms（超过节流间隔，
+# 主线程饱和，首字早到了界面却像卡住）。按缓冲长度放大间隔，把"看起来流畅"换成
+# "真的不卡"——人眼对 150ms 与 80ms 的差别远小于对卡顿的敏感。
+_RENDER_STEPS = ((1500, 80), (4000, 150), (None, 250))
 
 
 class ChatPanel(QWidget):
@@ -34,6 +40,7 @@ class ChatPanel(QWidget):
         self._busy = False
         self.queue = []
         self._buf = ""
+        self._rendered = 0            # 已上屏的字符数：内容没变就不重排（FL-10）
         self._round = None
         self._pending = False
         self._q_question = ""
@@ -327,10 +334,13 @@ class ChatPanel(QWidget):
         self.phase.busy("正在选择模型…", timed=False)
 
         rounds = self.session.get("rounds") or []
-        history = [{"question": r.get("question"), "answer_md": r.get("answer_md")} for r in rounds]
-        history = history[-config.HISTORY_MAX_ROUNDS:]
+        # 历史同时受「轮次上限」与「字数上限」约束（FL-44）。v3.47 之前这里只截轮次，
+        # HISTORY_MAX_CHARS 从来没被调用过：6 轮 × 中位数 1699 字 ≈ 1 万字每轮重发，
+        # 追问首字 23.4s、首轮 13.3s 的差就是这笔 prefill 的钱。
+        history = llm.trim_history(rounds, config.HISTORY_MAX_ROUNDS, config.HISTORY_MAX_CHARS)
 
         self._buf = ""
+        self._rendered = 0
         self._round = self.transcript.begin_round(question)
         self.transcript.show()
         self.empty.hide()
@@ -409,6 +419,9 @@ class ChatPanel(QWidget):
             self.phase.busy("等待首字", timed=True)
         elif kind == "streaming":
             self.phase.counter("生成中 · 0 字")
+        elif kind == "hedging":
+            # 对冲不是失败（FL-14）：前一个还没死，只是慢，所以文案不说「无响应」
+            self.phase.warn(f"◷ {info.get('from')} 首字偏慢，已并行启动 {info.get('to')}")
         elif kind == "retrying":
             self.phase.warn(f"⚠ {info.get('from')} 无响应，切换到 {info.get('to')}"
                             f"（{info.get('attempt')}/{info.get('max')}）")
@@ -418,11 +431,31 @@ class ChatPanel(QWidget):
         self.phase.counter(f"生成中 · {len(self._buf)} 字")
 
     def _flush(self):
-        if self._round is not None and self._buf:
+        # 内容没变就别重排：定时器是固定节奏，模型吐字慢的时候（长答案的尾段），
+        # 不判长度会拿同一段文字反复 setHtml，白烧主线程。
+        if self._round is not None and self._buf and len(self._buf) != self._rendered:
+            self._rendered = len(self._buf)
             self._round.set_answer(self._buf, streaming=True)
+        self._sync_render_interval()
+
+    def _sync_render_interval(self):
+        """按当前缓冲长度调整渲染间隔（FL-10）。只升不降会在换模型/新会话时卡住，
+        所以每次 flush 都按当前长度重算。"""
+        t = getattr(self, "_render_timer", None)
+        if t is None:
+            return
+        n = len(self._buf)
+        want = config.STREAM_RENDER_MS
+        for limit, ms in _RENDER_STEPS:
+            if limit is None or n < limit:
+                want = ms
+                break
+        if t.interval() != want:
+            t.setInterval(want)
 
     def _on_reset(self, partial):
         self._buf = ""
+        self._rendered = 0
         if self._round is not None:
             self._round.set_answer("", streaming=True)
             self._round.placeholder.setText("◷ 正在切换模型…")
@@ -439,6 +472,9 @@ class ChatPanel(QWidget):
                 bits.append(f"首字 {int(meta['ttft_ms'])}ms")
             if meta.get("attempts", 1) > 1:
                 bits.append(f"第 {meta['attempts']} 次尝试成功")
+            # MP-27：本轮不是按用户的首选跑的，说清原因，别让人以为「默认模型失效了」
+            if (meta.get("route") or {}).get("reason") == "default_slow":
+                bits.append("首选模型实测偏慢，已跳过")
             self._round.set_meta(" · ".join(bits))
         rnd = {
             "question": self._q_question,

@@ -32,6 +32,11 @@ def save_results(provider_id, results):
             "total_ms": r.get("total_ms"),
             "error": r.get("error") or None,
             "probed_at": int(time.time() * 1000),
+            # 实测首字（FL-15 / MP-26）原样保留：探测改的是「空载能力」，
+            # 实测记的是「干活表现」，重新探测不该把真实水位抹成空。
+            "live_ttft_ms": prev.get("live_ttft_ms"),
+            "live_n": prev.get("live_n") or 0,
+            "live_at": prev.get("live_at"),
         })
     rows.sort(key=lambda m: (not m["ok"], m["ttft_ms"] if m["ttft_ms"] else 10 ** 9, m["model_name"]))
 

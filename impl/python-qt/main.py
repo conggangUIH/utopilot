@@ -64,7 +64,23 @@ class Controller:
 
         self.ball.show()
         self.main_win.show()
+        self._warm_conn()                     # FL-16：先把连接握手付掉，别算进首字
         QTimer.singleShot(900, self._auto_probe)
+
+    def _warm_conn(self):
+        """预热当前 Provider 的连接（PRD FL-16）。
+
+        为什么挑「呼出快速条」和「启动完成」两个点：这两个时刻用户马上要提问，
+        而预热是后台线程 + 60s 节流，不会挡住界面。失败静默——连不上时由真正的
+        请求去报错，预热不该抢着报。
+        """
+        try:
+            p = next((x for x in store.get_providers()
+                      if x.get("enabled", True) and x.get("api_key")), None)
+            if p:
+                llm.warmup(p)
+        except Exception:
+            pass
 
     def _seed_provider(self):
         if not store.get_providers():
@@ -188,6 +204,7 @@ class Controller:
             store.save_settings({"hasSeenTrayTip": True})
 
     def show_quick(self, text=None, source="quick"):
+        self._warm_conn()
         self.quick_win.open_with(text, source)
 
     def capture_and_quick(self):
@@ -306,6 +323,10 @@ class Controller:
             pass
         try:
             self.error_center.close_all()
+        except Exception:
+            pass
+        try:
+            llm.close_sessions()          # FL-16：连接池是全局的，退出前收掉
         except Exception:
             pass
         self.app.quit()

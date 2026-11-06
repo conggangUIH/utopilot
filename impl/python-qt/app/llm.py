@@ -1,10 +1,11 @@
 """OpenAI 兼容大模型接入：模型列表、流式对话、错误归类。
 
 本模块只做「网络 + 协议」这一层，不判断该用哪个模型（见 router.py），
-也不管理线程（见 worker.py / probe.py）。
+也不管理线程（见 worker.py / core/ai.py）。
 """
 import json
 import re
+import threading
 import time
 
 import requests
@@ -16,6 +17,72 @@ from .templates import ANSWER_CONTRACT
 NON_CHAT_RE = r"bge|embed|rerank|jina|image|tts|whisper|clip|speech|stable-diffusion|flux"
 
 JSON_HDR = {"Content-Type": "application/json"}
+
+# ---------------- 连接复用（PRD FL-16） ----------------
+# 为什么不再用模块级 requests.post/get：那样每次调用都新建 Session，
+# 等于每次请求都重新 DNS + TCP + TLS。实测本机到 AI 网关：新建连接 70~80ms、
+# 复用同一连接 11~32ms。单次看是零头，但流式请求一次提问至少一次、重试/对冲
+# 还要再来，且企业网关跨区时握手能到几百毫秒——这些时间全都算在「首字」里。
+_SESSIONS = {}
+_SESSION_LOCK = threading.Lock()
+_WARM_AT = {}
+_WARM_LOCK = threading.Lock()
+_WARM_MIN_GAP = 60.0          # 预热节流：同一 Provider 60s 内最多热一次
+
+
+def _session(provider):
+    """按 base_url 取（或建）一个带连接池的 Session。同一 Provider 全进程共用一个。"""
+    key = base_url(provider) or "?"
+    with _SESSION_LOCK:
+        s = _SESSIONS.get(key)
+        if s is None:
+            s = requests.Session()
+            # 连接池要够宽：探测是并发的（默认 4，可到 8），池太小会让并发退化成排队。
+            adapter = requests.adapters.HTTPAdapter(
+                pool_connections=8, pool_maxsize=16, max_retries=0)
+            s.mount("https://", adapter)
+            s.mount("http://", adapter)
+            _SESSIONS[key] = s
+        return s
+
+
+def warmup(provider, timeout=3, force=False):
+    """后台预热连接：先付掉握手成本，让「首字」只包含模型的排队 + prefill。
+
+    不改任何状态、不抛异常、失败静默（网关不通时由真正的请求去报错）。
+    返回是否真的发起了预热（被节流或配置不全时为 False）。
+    """
+    url = base_url(provider)
+    if not url:
+        return False
+    key = url
+    now = time.time()
+    with _WARM_LOCK:
+        if not force and now - _WARM_AT.get(key, 0.0) < _WARM_MIN_GAP:
+            return False
+        _WARM_AT[key] = now
+
+    def body():
+        try:
+            r = _session(provider).get(url + "/models", headers=headers(provider),
+                                       timeout=(timeout, timeout), stream=True)
+            r.close()
+        except Exception:
+            pass
+
+    threading.Thread(target=body, daemon=True, name="llm-warmup").start()
+    return True
+
+
+def close_sessions():
+    """退出时关掉连接池（不关也不影响正确性，只是别让 socket 挂在那里）。"""
+    with _SESSION_LOCK:
+        for s in _SESSIONS.values():
+            try:
+                s.close()
+            except Exception:
+                pass
+        _SESSIONS.clear()
 
 
 # ---------------- 请求组装 ----------------
@@ -125,7 +192,7 @@ class LLMError(RuntimeError):
 def list_models(provider, timeout=15):
     """一次 GET /models 拉全量（MP-10）。返回 [{model_name, context_length}]。"""
     url = base_url(provider) + "/models"
-    r = requests.get(url, headers=headers(provider), timeout=timeout)
+    r = _session(provider).get(url, headers=headers(provider), timeout=timeout)
     if r.status_code >= 400:
         raise LLMError(reason_from_text(r.text, r.status_code), r.status_code)
     j = r.json()
@@ -184,8 +251,8 @@ def chat_stream(provider, model_name, messages, stop=None, holder=None,
     }
     t0 = time.perf_counter()
     try:
-        resp = requests.post(url, headers=headers(provider), json=payload,
-                             stream=True, timeout=(connect_timeout, first_timeout))
+        resp = _session(provider).post(url, headers=headers(provider), json=payload,
+                                       stream=True, timeout=(connect_timeout, first_timeout))
     except Exception as e:
         code = "network"
         msg = str(e).lower()
@@ -206,7 +273,10 @@ def chat_stream(provider, model_name, messages, stop=None, holder=None,
 
     full, ttft = "", None
     try:
-        for raw in resp.iter_lines(chunk_size=1024):
+        # chunk_size 不能取大：http.client 对流式响应按 amt 累积读取，
+        # 1024 意味着「攒够 1024 字节才交给上层」，SSE 一条增量通常只有一两百字节，
+        # 首字要等好几个 token 才冒出来（也把 ttft 量大了）。256 兼顾及时性与开销。
+        for raw in resp.iter_lines(chunk_size=256):
             if stop():
                 break
             if raw is None:
@@ -282,8 +352,8 @@ def probe_chat(provider, model_name, timeout=15):
     }
     t0 = time.perf_counter()
     try:
-        resp = requests.post(url, headers=headers(provider), json=payload,
-                             stream=True, timeout=(8, timeout))
+        resp = _session(provider).post(url, headers=headers(provider), json=payload,
+                                       stream=True, timeout=(8, timeout))
     except Exception as e:
         msg = str(e).lower()
         return {

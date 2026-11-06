@@ -56,10 +56,15 @@ ACCENT = "#7C5CFF"
 
 # ---------------- 运行参数（PRD 5.4 / 6.2 / 7.2） ----------------
 FIRST_TOKEN_TIMEOUT = 20        # 首字超时（秒），超时判定该模型失败
+HEDGE_MS = 2500                 # 首字对冲：超过这么久没见到首字就并行发下一个（0 = 关闭）
+HEDGE_GROWTH = 1.5              # 对冲逐次放宽：第 n 次等待 = HEDGE_MS * HEDGE_GROWTH^(n-1)
+LIVE_TTFT_ALPHA = 0.4           # 实测首字的平滑系数（旧值权重 1-alpha）
+LIVE_TTFT_SLOW_MS = 6000        # 「首选模型偏慢」判据：实测首字超过 6s
+LIVE_TTFT_SLOW_RATIO = 2.0      # 且超过最优候选实测的 2 倍
 PROBE_TIMEOUT = 15              # 单模型探测超时（秒）
 PROBE_CONCURRENCY = 4           # 探测并发数
-RETRY_MAX = 3                   # 失败后换模型重试次数（共 1+3 次请求）
-STREAM_RENDER_MS = 80           # 流式渲染节流（毫秒）
+RETRY_MAX = 3                   # 失败后换模型重试次数（共 1+3 次请求，对冲计入同一预算）
+STREAM_RENDER_MS = 80           # 流式渲染节流基数（毫秒，实际间隔随缓冲长度放大，见 FL-10）
 HISTORY_MAX_ROUNDS = 6          # 带入上下文的最大轮次
 HISTORY_MAX_CHARS = 12000       # 带入上下文的最大字符数
 
@@ -80,6 +85,8 @@ SETTINGS_DEFAULTS = {
     "hotkeys": dict(DEFAULT_HOTKEYS),
     "routing.mode": "auto",
     "routing.retryMax": RETRY_MAX,
+    "routing.hedgeMs": HEDGE_MS,
+    "routing.demoteSlowDefault": True,
     "probe.concurrency": PROBE_CONCURRENCY,
     "probe.timeout": PROBE_TIMEOUT,
     "firstTokenTimeout": FIRST_TOKEN_TIMEOUT,

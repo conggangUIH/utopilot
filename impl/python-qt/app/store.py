@@ -387,6 +387,34 @@ def set_default_model(model_id):
     return models
 
 
+def record_model_ttft(model_id, ttft_ms):
+    """把一次**真实提问**的首字延迟写回模型（PRD FL-15 / MP-26）。
+
+    为什么单独存 `live_*` 而不是覆盖 `ttft_ms`：探测值（`max_tokens:1` + `hi`）
+    量的是「空载首字」，实测值量的是「带长提示词 + 真实长度输出」的表现，两者
+    差一个数量级（本机实测 0.17~2.35s vs 13~17s）。混在一起会互相污染：
+    重新探测会把实测抹掉，实测又会把探测的心智模型打乱。所以两份都留，
+    路由优先取实测（router.effective_ttft）。
+
+    用 EMA（0.6 旧 + 0.4 新）而不是直接覆盖：单次抖动（网关偶发排队）不该
+    立刻改写排序结果；但也要跟得上——4 次之内就能反映真实水位变化。
+    """
+    if not model_id or not isinstance(ttft_ms, int) or ttft_ms <= 0:
+        return None
+    models = get_models()
+    hit = next((m for m in models if m.get("id") == model_id), None)
+    if hit is None:
+        return None
+    old = hit.get("live_ttft_ms")
+    alpha = config.LIVE_TTFT_ALPHA
+    hit["live_ttft_ms"] = int(round(ttft_ms if old is None
+                                    else old * (1 - alpha) + ttft_ms * alpha))
+    hit["live_n"] = min(999, int(hit.get("live_n") or 0) + 1)
+    hit["live_at"] = int(time.time() * 1000)
+    save_models(models)
+    return hit
+
+
 # ---------------- 设置 ----------------
 def get_settings():
     s = dict(config.SETTINGS_DEFAULTS)
