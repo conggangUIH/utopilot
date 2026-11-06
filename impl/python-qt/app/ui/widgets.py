@@ -417,6 +417,7 @@ class ResultCard(QFrame):
         t = theme.tokens()
         for k, val in show:
             row = QWidget(self)
+            row.setObjectName("ResultRow")
             h = QHBoxLayout(row)
             h.setContentsMargins(0, 3, 0, 3)
             h.setSpacing(10)
@@ -428,7 +429,13 @@ class ResultCard(QFrame):
             vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
             h.addWidget(kl, 0, Qt.AlignTop)
             h.addWidget(vl, 1)
-            row.setStyleSheet(f"border-bottom:1px dashed {t['border']};")
+            # 必须带选择器：无选择器的 `border-bottom:…` 会连同虚线一起下传给两个
+            # 标签（Qt 的样式继承规则，见 TH-25）。曾经这么写过，只是 `vl` 恰好比
+            # 容器矮 1~2px、行貌没歪，虚线才「碰巧看不见」——换个字号或行距就会
+            # 各自画出半截虚线。容器是裸 QWidget，QSS 默认不画边框，需一起放开。
+            row.setAttribute(Qt.WA_StyledBackground, True)
+            row.setStyleSheet(
+                f"#ResultRow{{border-bottom:1px dashed {t['border']};}}")
             self.grid.addWidget(row)
         hidden = len(rows) - len(show)
         self.toggle_btn.setVisible(hidden > 0 or self._expanded)
@@ -446,6 +453,191 @@ class ResultCard(QFrame):
         QApplication.clipboard().setText(_json.dumps(self._obj, ensure_ascii=False, indent=2))
 
 
+class CopyChip(QPushButton):
+    """悬停才现形的复制角标（v3.48 / CP-1）。
+
+    常驻按钮会让正文区到处是「复制」，而复制是**偶尔**动作、不是常驻选择：
+    一段答案阅读时该是文字，要用的时候才冒出来。所以默认完全透明不可见，
+    宿主容器 hover 时统一 `set_revealed(True)`。
+
+    为什么不靠 QSS `:hover`：`QPushButton:hover` 只在该按钮自己被指到时触发，
+    用户把鼠标移进正文却不在这 44px 的小方块上时，按钮仍然看不见——等于没入口。
+    所以由容器统一广播。
+
+    `tiny=True` 用于代码块角落的「复制代码」：更小、半透明、压在代码底上。
+    """
+
+    def __init__(self, text="复制", parent=None, tiny=False):
+        super().__init__(text, parent)
+        self.setObjectName("CopyChip")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)     # 不抢正文的焦点，不打断选中
+        self.setProperty("tiny", "true" if tiny else "false")
+        self._revealed = False
+        self.setVisible(False)              # 必须直接藏：走 set_revealed 会被短路
+
+    def set_revealed(self, on):
+        on = bool(on)
+        if on == self._revealed:
+            return
+        self._revealed = on
+        self.setVisible(on)
+
+    def revealed(self):
+        return self._revealed
+
+
+class HoverCopyBox(QWidget):
+    """给任意子控件加「悬停显示复制角标」（CP-1）。
+
+    - 子控件 `content` 铺满整个盒子，角标浮在它**右上角**，不参与布局、不占版面；
+    - 鼠标进入 / 离开盒子时统一广播显隐（见 `CopyChip` 为何不用 QSS hover）；
+    - 复制成功后角标文字临时变「✓ 已复制」，1.4s 复位，复用同一个按钮不新增控件。
+
+    两种挂法：
+    - `reserve=N`（默认 0，即「外侧」）：布局在 content 右边额外留出 N px，角标落在
+      这段留白里，**不压字**。正文第一行是从左往右顶满排的，角标压右上角必然盖住
+      那一行尾巴（实测「复制答案」正压在首行文字右侧）；宿主用 `margin_for()` 算 N。
+    - `reserve=0` 且 `side="inside"`：角标浮在 content 内部右上角。只用于内容本身
+      右侧有空白的情形（问题块是居左单行，右侧天然空着），不必预留边距。
+
+    `on_reveal` / `on_resize` 是额外回调：答案区的代码块角标是**另一个**父控件下的
+    子控件，显隐与重排得跟着这个盒子一起走，所以广播时一并通知。
+    """
+
+    RESET_MS = 1400
+
+    def __init__(self, content, text="复制", parent=None, top=2, right=6, tiny=False,
+                 side="inside", reserve=0):
+        super().__init__(parent)
+        self._content = content
+        self._top = top
+        self._right = right
+        self._side = side
+        self._reserve = max(0, int(reserve))
+        self.chip = CopyChip(text, self, tiny=tiny)
+        self.chip.clicked.connect(self._on_copy)
+        self._copier = None
+        self._label = text
+        self.on_reveal = None
+        self.on_resize = None
+        self._reset = QTimer(self)
+        self._reset.setSingleShot(True)
+        self._reset.timeout.connect(self._restore)
+        content.setParent(self)
+        self.setMouseTracking(True)
+        self._place()
+
+    # ---------- 布局 ----------
+    @staticmethod
+    def chip_width(label, tiny=False):
+        """角标真实宽度（px）：按 QSS 生效后的字号量文字，再补内边距与边框。
+
+        不能靠估算：`#CopyChip` 的 padding / font-size 都在 QSS 里，改一行 CSS
+        就会和写死的数字脱节，角标会压到文字或留出一段白（TH-25 同类问题）。
+        """
+        from PyQt5.QtGui import QFont, QFontMetrics
+        from PyQt5.QtWidgets import QPushButton
+        f = QFont(QPushButton().font())
+        f.setPixelSize(11 if tiny else 12)
+        pad = 7 if tiny else 9          # 与 #CopyChip / [tiny="true"] 的 padding 同步
+        return QFontMetrics(f).horizontalAdvance(label) + 2 * pad + 2 + 2
+
+    @classmethod
+    def margin_for(cls, label, tiny=False, gap=8):
+        """`side="outside"` 时要给布局预留的右边距（px）。"""
+        return cls.chip_width(label, tiny) + gap
+
+    def revealable(self):
+        return self.chip
+
+    # ---------- 接线 ----------
+    def on_copy(self, fn):
+        """`fn() -> bool | None`：True / None 视为成功，False 不提示。"""
+        self._copier = fn
+
+    def copy_text(self, fn):
+        """`fn() -> str`：直接取要复制的文本。"""
+        self._copier = lambda: self._put(fn())
+
+    @staticmethod
+    def _put(text):
+        text = text or ""
+        if not text.strip():
+            return False
+        QApplication.clipboard().setText(text)
+        return True
+
+    def _on_copy(self):
+        if self._copier is None:
+            return
+        try:
+            ok = self._copier()
+        except Exception:                   # noqa: BLE001 - 复制失败不该炸界面
+            ok = False
+        if ok is False:
+            return
+        self.chip.setText("✓ 已复制")
+        self._reset.start(self.RESET_MS)
+
+    def _restore(self):
+        self.chip.setText(self._label)
+
+    # ---------- 布局 ----------
+    def _place(self):
+        # 用横向布局 + 一个固定宽的占位控件留白：`QVBoxLayout.addSpacing()` 只加
+        # 纵向的 spacing，塞在 QVBoxLayout 里根本不会给 content 让出右边距
+        # （实测 answer 仍然顶满 720，角标只能压字）。
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self._content, 1)
+        if self._reserve:
+            lay.addSpacing(self._reserve)   # 给角标腾出的右侧留白
+        self._lay = lay
+        self.chip.adjustSize()
+        self._relocate()
+
+    def _relocate(self):
+        """把角标摆到右上角：有预留就落在 content 右边，否则压在内部右上角。"""
+        self.chip.adjustSize()
+        if self._reserve:
+            x = self._content.x() + self._content.width() + 6
+            x = min(x, max(0, self.width() - self.chip.width()))
+        else:
+            x = max(0, self.width() - self.chip.width() - self._right)
+        # 有预留时角标要顶在第一行上沿对齐正文（top 由调用方给）
+        self.chip.move(int(x), int(self._top))
+        self.chip.raise_()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._relocate()
+        if self.on_resize is not None:
+            # 宽度变了，宿主那侧的浮层（代码块角标）要跟着重排。重排动作由宿主
+            # 实现（见 RoundWidget._fit），这里只负责通知，不猜宿主的内部结构。
+            self.on_resize()
+
+    # ---------- 显隐 ----------
+    def enterEvent(self, e):
+        self._broadcast(True)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        # 角标本身也是本盒子的子控件：鼠标从正文移进角标不算离开，
+        # Qt 会补一对「离开子控件」事件，不会把按钮立刻藏起来。
+        self._broadcast(False)
+        super().leaveEvent(e)
+
+    def _broadcast(self, on):
+        self.chip.set_revealed(on)
+        if self.on_reveal is not None:
+            self.on_reveal(on)
+
+    def revealed(self):
+        return self.chip.revealed()
+
+
 class RoundWidget(QFrame):
     """一轮问答：问题块 + 答案正文 + 结构化结果卡片。"""
 
@@ -454,6 +646,7 @@ class RoundWidget(QFrame):
         self.setObjectName("RoundBox")
         self._md = ""
         self._result = None
+        self._question = question or ""
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(7)
@@ -468,7 +661,14 @@ class RoundWidget(QFrame):
             f"border-radius:7px;padding:8px 12px;color:{t['primary']};font-weight:600;"
         )
         self.q.setText(self._qhtml(question))
-        v.addWidget(self.q)
+        # 问题块也挂一个角标：贴在上一条消息里、只想把问题本身抄出来（去别处
+        # 重问 / 记笔记）是常见动作，而右键选中再复制要先拖一遍鼠标（CP-1）。
+        # 放 `inside`：问题块是居左的单行短文，右侧天然空着，不必预留边距。
+        qbox = HoverCopyBox(self.q, "复制问题", self, top=6, right=10, side="inside")
+        qbox.copy_text(lambda: self._question)
+        qbox.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.q_copy = qbox
+        v.addWidget(qbox)
 
         self.meta = QLabel(meta, self, objectName="RoundMeta")
         self.meta.setVisible(bool(meta))
@@ -481,8 +681,32 @@ class RoundWidget(QFrame):
         self.answer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.answer.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.answer.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.answer.setStyleSheet("background:transparent;border:none;")
-        v.addWidget(self.answer)
+        # 角标的位置由 HoverCopyBox 的 `reserve` 在布局里留出来（见该类说明）。
+        # 不能用 `answer.setContentsMargins()`：QAbstractScrollArea 的 contentsMargins
+        # 不改 viewport 尺寸，实测右边距加了、viewport 宽度一点没变。
+        # 也**不能**写内联样式。无选择器的声明块（`background:transparent;…`）
+        # 按 Qt 规则会下传给所有子控件，而 `createStandardContextMenu()` 造出来的
+        # 右键菜单正是它的子控件 —— 菜单于是继承 `background:transparent`，作为
+        # 顶层弹窗渲染时退成纯黑：(0,0,0)。亮色主题下最刺眼（本该是白底），暗色
+        # 主题下也与卡片色 #1E2330 对不上，正是「右键菜单配色和主题不匹配」的成因。
+        # 透明底与去边框全局 QSS 已经给了（`QTextBrowser, QTextEdit#AnswerView`），
+        # 删掉这行外观不变，只把菜单的配色还给主题（v3.48 / TH-25）。
+        # 同理，下面这些浮层角标一律不用内联样式，外观全走全局 QSS 的 #CopyChip。
+
+        # 答案区：悬停出「复制答案」，代码块各自出「复制代码」（CP-1 / CP-2）。
+        # 代码块按钮是 answer 的子控件：QTextBrowser 的子控件画在文档之上，
+        # 跟着 answer 的滚动一起走；代码块位置每次 set_answer 后重新量。
+        self.answer_box = HoverCopyBox(self.answer, "复制答案", self, top=2,
+                                       reserve=HoverCopyBox.margin_for("复制答案"))
+        # 盒子本身别被纵向拉长：`RoundWidget` 是 QVBoxLayout，QWidget 默认
+        # Preferred/Preferred，会被撑到比里面的正文高，角标那 2px 的位移和
+        # 代码块的坐标就都对不上了（实测盒子 236px 而 answer 只有 108px）。
+        self.answer_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.answer_box.copy_text(lambda: self._md)
+        self.answer_box.on_reveal = self._reveal_code_chips
+        self.answer_box.on_resize = self._schedule_code_chips
+        self._code_chips = []
+        v.addWidget(self.answer_box)
 
         self.placeholder = QLabel("◷ 等待首字…", self, objectName="Tiny")
         v.addWidget(self.placeholder)
@@ -497,6 +721,107 @@ class RoundWidget(QFrame):
         from html import escape
         return escape(text).replace("\n", "<br>")
 
+    # ---------- 代码块角标（CP-2） ----------
+    def _code_ranges(self):
+        """从已渲染的文档里找出代码块（连续若干块，同底色 + 等宽字体）。
+
+        为什么要认文档而不是认 Markdown：` ``` ` 的围栏在 render 阶段就被吃掉了，
+        留在这里的只有样式。靠「底色 === codebg 且字体是 Consolas」判定，
+        与 `mdrender` 给 `<pre>` 写的那套样式一一对应，两边改一处必须同步改另一处。
+        """
+        doc = self.answer.document()
+        t = theme.tokens()
+        bg = QColor(t["codebg"]).name().lower()
+        out, cur = [], None
+        lay = doc.documentLayout()
+        blk = doc.begin()
+        while blk.isValid():
+            cf = blk.charFormat()
+            is_code = (
+                cf.background().style() != Qt.NoBrush
+                and QColor(cf.background().color()).name().lower() == bg
+                and "consolas" in cf.fontFamily().lower()
+            )
+            r = lay.blockBoundingRect(blk)
+            if is_code:
+                end = blk.position() + blk.length() - 1
+                if cur is None:
+                    cur = {"start": blk.position(), "end": end, "top": r.top(), "bottom": r.bottom()}
+                else:                       # 连续块并入同一段
+                    cur["end"] = end
+                    cur["bottom"] = r.bottom()
+            elif cur is not None:
+                out.append(cur)
+                cur = None
+            blk = blk.next()
+        if cur is not None:
+            out.append(cur)
+        return out
+
+    def _code_text(self, start, end):
+        from PyQt5.QtGui import QTextCursor
+        doc = self.answer.document()
+        c = QTextCursor(doc)
+        c.setPosition(start)
+        c.setPosition(end, QTextCursor.KeepAnchor)
+        # U+2029 是 Qt 的段落分隔符，落到剪贴板里会变成怪字符，换回真换行
+        return c.selectedText().replace("\u2029", "\n").strip("\n")
+
+    def sync_code_chips(self):
+        """按当前文档重排代码块角标。空文档 / 无代码块时清空。"""
+        for chip in self._code_chips:
+            chip.setParent(None)
+            chip.deleteLater()
+        self._code_chips = []
+        if self.answer.isHidden():
+            return
+        ranges = self._code_ranges()
+        if not ranges:
+            return
+        off = self.answer.viewport().pos()      # 无边框 + 无滚动条：偏移恒为 0
+        width = self.answer.viewport().width()
+        for r in ranges:
+            chip = CopyChip("复制代码", self.answer, tiny=True)
+            text = self._code_text(r["start"], r["end"])
+            chip.clicked.connect(lambda _=False, s=text, c=chip: self._copy_code(s, c))
+            chip.adjustSize()
+            # 贴在代码块右上角的内侧：与代码背景留 8px，不压到首行文字
+            chip.move(max(0, width - chip.width() - 10),
+                      int(off.y() + r["top"] + 8))
+            chip.hide()
+            chip.raise_()
+            self._code_chips.append(chip)
+        self._reveal_code_chips(self.answer_box.revealed())
+
+    def _copy_code(self, text, chip):
+        if not (text or "").strip():
+            return
+        QApplication.clipboard().setText(text)
+        chip.setText("✓ 已复制")
+        QTimer.singleShot(1400, lambda c=chip: c.setText("复制代码")
+                          if c is not None else None)
+
+    def _reveal_code_chips(self, on):
+        for chip in self._code_chips:
+            chip.setVisible(bool(on) and self.answer_box.isVisible())
+
+    def _schedule_code_chips(self):
+        """推迟一拍再重排代码块角标（CP-2）。
+
+        不能在 `set_answer` 里同步算：那时 `RoundWidget` 还没被布局管理器摆进
+        父布局，`answer.viewport().width()` 是 100（构造期默认值），按钮就贴在
+        左边 30px 处。布局落定要等下一轮事件循环，所以统一排到 `QTimer(0)`。
+        多次触发合并成一次，避免窗口拖动时每像素都重建一堆按钮。
+        """
+        if not self._code_chips and not self._md:
+            return
+        if getattr(self, "_chip_timer", None) is None:
+            self._chip_timer = QTimer(self)
+            self._chip_timer.setSingleShot(True)
+            self._chip_timer.setInterval(0)
+            self._chip_timer.timeout.connect(self.sync_code_chips)
+        self._chip_timer.start()
+
     # ---------- 对外 ----------
     def set_answer(self, md, streaming=False):
         self._md = md or ""
@@ -505,6 +830,7 @@ class RoundWidget(QFrame):
             self.answer.show()
             mdrender.apply_to(self.answer, self._md)
             self._fit()
+            self._schedule_code_chips()
         if not streaming:
             self.attach_result(mdrender.extract_json(self._md))
 
@@ -517,6 +843,7 @@ class RoundWidget(QFrame):
             f"<b>请求失败</b><br>{text}</div>"
         )
         self._fit()
+        self._schedule_code_chips()
 
     def set_note(self, text, kind="warn"):
         """在答案上方插入一条分隔提示（换模型重试等）。"""
@@ -556,6 +883,10 @@ class RoundWidget(QFrame):
         doc.setTextWidth(w)
         h = doc.size().height()
         self.answer.setFixedHeight(max(24, int(h) + 6))
+        # 宽度变了，代码块在文档里会重新折行 → 每个块的 top/bottom 都变，
+        # 角标必须跟着重排，否则窗口一拉宽按钮就漂到别的段落上。
+        if self._code_chips:
+            self._schedule_code_chips()
 
 
 class TranscriptView(QScrollArea):

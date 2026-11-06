@@ -6,6 +6,7 @@ markdown 渲染（mdrender）也从此处取当前主题色，避免暗色下出
 from string import Template
 from pathlib import Path
 
+from PyQt5.QtCore import QTranslator
 from PyQt5.QtGui import QColor, QPalette
 
 # 少量矢量图标（SVG 文本，随主题取色）。
@@ -38,6 +39,59 @@ DARK = dict(
 
 _current = "light"
 _style_ready = False
+
+# Qt 标准对话框 / 右键菜单的中文词条（TH-26，v3.48）。
+#
+# 为什么不装 `qt_zh_CN.qm`：本机 PyQt5 自带的 `qt_zh_CN.qm` 里**没有**
+# `QWidgetTextControl` 上下文（实测 `QCoreApplication.translate("QWidgetTextControl",
+# "Copy")` 仍返回 `Copy`），只有 `QLineEdit` / `QMessageBox` 这些类。所以
+# `QTextBrowser` / `QPlainTextEdit` 上右键出来的仍是 `Copy` / `Select All`。
+# 自己实现 `QTranslator` 才能覆盖那个上下文，且不依赖随包 .qm 的内容。
+_ZH = {
+    # 编辑类控件通用
+    "&Copy": "复制(&C)", "&Paste": "粘贴(&P)", "&Cut": "剪切(&T)",
+    "&Undo": "撤销(&U)", "&Redo": "重做(&R)", "&Delete": "删除(&D)",
+    "Select All": "全选", "&Select All": "全选(&A)",
+    "Copy": "复制", "Paste": "粘贴", "Cut": "剪切",
+    "Undo": "撤销", "Redo": "重做", "Delete": "删除",
+    "Copy Link Location": "复制链接地址",
+    "Open Link in New Window": "在新窗口打开链接",
+    "Open Link": "打开链接",
+    "&OK": "确定", "OK": "确定", "Cancel": "取消", "&Cancel": "取消",
+    "&Yes": "是", "Yes": "是", "&No": "否", "No": "否",
+}
+
+
+class _ZhTranslator(QTranslator):
+    """把 Qt 内置词条翻成中文（TH-26）。
+
+    `translate` 的签名必须带 `n`：PyQt5 用签名重载虚函数，少一个参数就匹配不上，
+    调用时直接**硬崩**（rc=127，连 faulthandler 都来不及写日志），不是抛异常——
+    这一点踩过一次，改签名前先数参数。
+    """
+
+    def translate(self, context, source, disambiguation=None, n=-1):
+        hit = _ZH.get(source)
+        if hit is None:
+            # 有些上下文里源串不带 &（PyQt 不替我们剥前缀），两种写法都试
+            hit = _ZH.get(source.replace("&", ""))
+        return hit or ""
+
+    def isEmpty(self):
+        """必须返回 False：返回 True 时 Qt 认为这个翻译器没内容，直接跳过。"""
+        return False
+
+
+_zh_translator = None
+
+
+def install_translations(app):
+    """装上中文词条（幂等）。在 `apply()` 里自动调用，调用方不用管。"""
+    global _zh_translator
+    if _zh_translator is not None:
+        return
+    _zh_translator = _ZhTranslator()
+    app.installTranslator(_zh_translator)
 
 
 def tokens():
@@ -464,6 +518,22 @@ QPlainTextEdit#MdEditor:focus { border: 1px solid $primary; }
 #AIPanelTitle { color: $primary; font-size: 13px; font-weight: 600; }
 QTextBrowser#AIText { background: transparent; border: none; padding: 2px; }
 #EmptyHint { color: $sub; font-size: 13px; }
+/* 悬停复制角标（PRD v3.48 / CP-1）：常驻不可见，宿主 hover 时才显形。
+   不用内联样式：内联的无选择器声明块会下传给子控件（TH-25），而且角标在
+   正文与问题块两处都有，样式只能有一个真源。 */
+QPushButton#CopyChip {
+    background: $card; color: $sub; border: 1px solid $border;
+    border-radius: 6px; padding: 2px 9px; font-size: 11.5px;
+}
+QPushButton#CopyChip:hover { background: $hover; border-color: $primary; color: $primary; }
+QPushButton#CopyChip:pressed { background: $activebg; }
+/* 代码块角落那枚更小、贴在半透明底上：压住代码首行也不能挡字，
+   所以底色用卡片色带一档不透明度，文字沿用次级色。 */
+QPushButton#CopyChip[tiny="true"] {
+    padding: 1px 7px; font-size: 11px; border-radius: 5px;
+    background: $inputbg;
+}
+QPushButton#CopyChip[tiny="true"]:hover { background: $hover; border-color: $primary; color: $primary; }
 /* 备忘录行：完成项置灰 + 删除线（MM-1） */
 #MemoTitle { color: $text; font-size: 13px; font-weight: 600; }
 #MemoTitle[done="true"] { color: $sub; font-weight: 400; text-decoration: line-through; }
@@ -485,6 +555,7 @@ def apply(app, theme="light"):
         # 以 Fusion 作基座：控件默认扁平，与自定义 QSS 主题一致；
         # 系统原生样式（WindowsVista）在多个 sub-control 上残留立体效果。
         app.setStyle("Fusion")
+        install_translations(app)      # TH-26：标准菜单/对话框说中文，只装一次
         _style_ready = True
     _current = "dark" if theme == "dark" else "light"
     app.setStyleSheet(stylesheet(_current))

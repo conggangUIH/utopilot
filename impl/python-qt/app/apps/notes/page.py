@@ -9,8 +9,8 @@ from pathlib import Path
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
-    QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem,
-    QMenu, QPushButton, QShortcut, QStackedWidget, QVBoxLayout, QWidget,
+    QApplication, QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QListWidgetItem, QMenu, QPushButton, QShortcut, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ... import media
@@ -158,6 +158,11 @@ class NotesPage(ListDetailPage):
 
         self.btn_export = QPushButton("导出", editor, objectName="GhostMini")
         self.btn_export.clicked.connect(self.export_current)
+        # 复制正文（CP-4）：导出要落文件、还要选路径，而「拿去贴到别处」是更常见的
+        # 动作。整篇 Markdown 原样复制（含标题层级 / 图片相对路径），与导出同源。
+        self.btn_copy = QPushButton("复制正文", editor, objectName="GhostMini")
+        self.btn_copy.setToolTip("把这篇笔记的 Markdown 正文复制到剪贴板")
+        self.btn_copy.clicked.connect(self.copy_body)
         self.btn_del = QPushButton("删除", editor, objectName="Danger")
         self.btn_del.clicked.connect(self.delete_current)
 
@@ -165,6 +170,7 @@ class NotesPage(ListDetailPage):
         bar.addWidget(self.btn_edit)
         bar.addWidget(self.btn_preview)
         bar.addStretch(1)
+        bar.addWidget(self.btn_copy)
         bar.addWidget(self.btn_export)
         bar.addWidget(self.btn_del)
         v.addLayout(bar)
@@ -530,6 +536,26 @@ class NotesPage(ListDetailPage):
         """导出是否带 front-matter（应用设置 export_frontmatter）。"""
         return bool(self.ctx.settings.get("export_frontmatter", True))
 
+    def copy_body(self):
+        """复制这篇笔记的 Markdown 正文（CP-4）。
+
+        先 `_flush()`：用户可能刚敲完还没等防抖落盘，直接读 repo 会复制到旧内容。
+        文本走 `to_markdown`，与「导出为 .md」完全同源——同一篇笔记，复制出来和
+        导出出来必须是一个样子，不能各拼一套。
+        """
+        note = self.repo.get(self._cur_id)
+        if note is None:
+            self.ctx.toast("请先选择一条笔记", "warn")
+            return
+        self._flush()
+        note = self.repo.get(self._cur_id) or note
+        text = to_markdown(note, self._with_meta())
+        if not text.strip():
+            self.ctx.toast("这篇笔记还是空的", "warn")
+            return
+        QApplication.clipboard().setText(text)
+        self.ctx.toast("已复制正文", "ok")
+
     def export_current(self):
         note = self.repo.get(self._cur_id)
         if note is None:
@@ -610,6 +636,8 @@ class NotesPage(ListDetailPage):
             return
         menu = QMenu(self)
         a_open = menu.addAction("查看这条笔记")
+        a_copy = menu.addAction("复制正文")
+        menu.addSeparator()
         a_pin = menu.addAction("取消置顶" if note.get("pinned") else "置顶")
         a_ren = menu.addAction("重命名")
         a_exp = menu.addAction("导出为 .md")
@@ -620,6 +648,10 @@ class NotesPage(ListDetailPage):
             return
         if act is a_open:
             self._select_row(nid)
+        elif act is a_copy:
+            # 右键那条不一定已被选中：先切过去再复制，否则复制到的是「上一次打开」的
+            self._select_row(nid)
+            self.copy_body()
         elif act is a_pin:
             self.toggle_pin(nid)
         elif act is a_ren:

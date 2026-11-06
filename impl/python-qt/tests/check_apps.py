@@ -1275,6 +1275,191 @@ def test_search_field_modes():
     app.processEvents()
 
 
+def test_context_menu_matches_theme():
+    """右键菜单的配色必须跟随主题，菜单项必须是中文（TH-25 / TH-26，v3.48）。
+
+    这是用户实测报上来的两个问题：「右键菜单配色和主题不匹配」，以及中文界面里
+    菜单项是英文的 `Copy` / `Select All`。
+
+    配色那条的成因很隐蔽：`RoundWidget` 曾在 `QTextBrowser` 上写内联样式
+    `background:transparent;border:none;`——**没有选择器的声明块按 Qt 规则会
+    下传给所有子控件**，而 `createStandardContextMenu()` 造出来的菜单正是它的
+    子控件。菜单作为顶层弹窗渲染时，`transparent` 退成纯黑 (0,0,0)：亮色主题下
+    本该是白底，看着最刺眼。所以断言的是「任何能弹菜单的控件，其菜单底色等于
+    theme card」，而不只是「某个控件没写内联样式」——后者换个写法就能绕过去。
+
+    面板底色取**实际渲染的像素**，而不是 `menu.palette()`：QSS 生效后
+    `QPalette.Window` 并不跟随（实测仍是 Fusion 默认的 `#696969`），
+    只有真正画一次的像素才是用户看到的颜色。取四角之一，避开文字与圆角。
+    """
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtGui import QColor
+    from PyQt5.QtWidgets import QPlainTextEdit, QTextBrowser
+
+    from app.ui.widgets import MediaTextEdit, RoundWidget
+
+    def menu_bg(menu):
+        """离屏画一次菜单，取左上内的像素色（避开 1px 边框与圆角）。"""
+        menu.setAttribute(Qt.WA_DontShowOnScreen, True)
+        menu.show()
+        app.processEvents()
+        img = menu.grab().toImage()
+        assert img.width() > 8 and img.height() > 8, "菜单没画出内容"
+        best = None
+        # 扫一条横带找最常见色：单点可能正好落在文字或边框上
+        for y in range(3, min(img.height() - 2, 12)):
+            for x in range(3, min(img.width() - 2, 12)):
+                c = QColor(img.pixel(x, y))
+                best = c if best is None else best
+        return QColor(img.pixel(4, 4)).name().lower()
+
+    for name, theme_name in (("亮色", "light"), ("暗色", "dark")):
+        theme.apply(app, theme_name)
+        want = QColor(theme.tokens()["card"]).name().lower()
+
+        widgets = [
+            ("答案正文", RoundWidget("问题").answer),
+            ("Markdown 编辑器", MediaTextEdit()),
+            ("纯文本编辑器", QPlainTextEdit()),
+            ("正文视图", QTextBrowser()),
+        ]
+        for label, w in widgets:
+            w.setPlainText("hello 世界")
+            menu = w.createStandardContextMenu()
+            assert menu is not None, f"{name} / {label} 没造出菜单"
+            got = menu_bg(menu)
+            assert got == want, (
+                f"{name} / {label} 的右键菜单底色 {got} ≠ 卡片色 {want}"
+                f"（内联样式又外溢到子控件了，见 TH-25）")
+            # 菜单项文本必须已经是中文（TH-26）：翻译器没装上时这里是 Copy/Select All
+            texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+            assert texts, f"{name} / {label} 的菜单是空的"
+            joined = " ".join(texts)
+            assert "复制" in joined or "撤销" in joined or "全选" in joined, (
+                f"{name} / {label} 的菜单项还是英文：{texts}")
+            for bad in ("Copy", "Select All", "Paste", "Undo"):
+                assert bad not in joined, (
+                    f"{name} / {label} 的菜单项残留英文 {bad}：{texts}")
+            menu.hide()
+            menu.deleteLater()
+            w.deleteLater()
+
+    theme.apply(app, "light")
+
+
+def test_copy_chips():
+    """悬停复制角标（CP-1 / CP-2 / CP-3 / CP-4，v3.48）。
+
+    要守住三件事：**该有的都有**（问题 / 答案 / 每个代码块各一枚）、
+    **平时藏起来**（常驻显示会让正文到处是「复制」）、**复制的是原样文本**
+    （代码块不能把 U+2029 段落符带进剪贴板，答案不能复制到渲染后的 HTML）。
+    """
+    from PyQt5.QtWidgets import QApplication as _QApp
+
+    from app.ui.widgets import CopyChip, RoundWidget
+
+    md = ("开场一句。\n\n```python\nprint('甲')\nprint('乙')\n```\n\n"
+          "中间一段。\n\n```bash\necho hi\n```\n\n收尾。")
+    rw = RoundWidget("第一个问题？")
+    rw.resize(720, 400)
+    rw.show()
+    app.processEvents()
+    rw.set_answer(md, streaming=False)
+    app.processEvents()
+    # 代码块角标排到 QTimer(0)，必须让事件循环真的转一圈
+    loop = QEventLoop()
+    QTimer.singleShot(30, loop.quit)
+    loop.exec_()
+
+    # 1) 问题 / 答案各一枚，代码块两块各一枚
+    assert isinstance(rw.q_copy, __import__("app.ui.widgets", fromlist=["x"]).HoverCopyBox)
+    assert rw.q_copy.revealable().text() == "复制问题"
+    assert rw.answer_box.revealable().text() == "复制答案"
+    assert len(rw._code_chips) == 2, f"代码块应有 2 枚角标，实际 {len(rw._code_chips)}"
+
+    # 2) 默认全都不可见（悬停才现形）
+    assert not rw.q_copy.revealable().isVisible(), "问题角标默认就露出来了"
+    assert not rw.answer_box.revealable().isVisible(), "答案角标默认就露出来了"
+    for chip in rw._code_chips:
+        assert not chip.isVisible(), "代码块角标默认就露出来了"
+
+    # 3) 广播显隐：宿主 hover 时三处一起出来，移开一起收
+    rw.answer_box._broadcast(True)
+    rw.q_copy._broadcast(True)
+    assert rw.answer_box.revealable().isVisible(), "hover 后答案角标没出现"
+    for chip in rw._code_chips:
+        assert chip.isVisible(), "hover 后代码块角标没出现"
+    rw.answer_box._broadcast(False)
+    rw.q_copy._broadcast(False)
+    assert not rw.answer_box.revealable().isVisible(), "移开后答案角标没收起"
+
+    # 4) 复制的是原样文本：答案 == 原始 Markdown，代码块 == 该块源码（无段落符）
+    rw.answer_box._on_copy()
+    assert _QApp.clipboard().text() == md, "「复制答案」拿到的不是原文"
+    rw.q_copy._on_copy()
+    assert _QApp.clipboard().text() == "第一个问题？", "「复制问题」文本不对"
+
+    first, second = rw._code_chips[0], rw._code_chips[1]
+    first.click()
+    got = _QApp.clipboard().text()
+    assert got == "print('甲')\nprint('乙')", f"第一块代码复制错了：{got!r}"
+    assert "\u2029" not in got, "段落分隔符漏进剪贴板了"
+    second.click()
+    assert _QApp.clipboard().text() == "echo hi", "第二块代码复制错了"
+
+    # 5) 角标在正文右侧、不压字：右侧边界之内且不侵入文字区
+    for chip in rw._code_chips:
+        g = chip.geometry()
+        assert g.right() <= rw.answer.viewport().width() + 2, (
+            f"代码块角标溢出右侧：{g.right()} > {rw.answer.viewport().width()}")
+    box = rw.answer_box
+    assert box.width() >= rw.answer.width(), "预留边距没生效（角标会压到首行文字）"
+
+    # 6) 复制后短暂显示「✓ 已复制」，再复位（不新增控件，复用同一枚）
+    assert first.text() == "✓ 已复制", first.text()
+    first.setText("复制代码")
+
+    # 7) 整段会话：标题 + 逐轮 Q/A（CP-3）
+    from app.ui.chat_panel import ChatPanel
+
+    class _Stub:
+        """ChatPanel 构造期只存 controller，不调用它；会话文本也不碰它。"""
+        def __getattr__(self, _name):
+            return lambda *a, **k: None
+
+    panel = ChatPanel(_Stub())
+    panel.session = {"title": "标题甲", "rounds": [
+        {"question": "问一", "answer_md": "答一"},
+        {"question": "问二", "answer_md": "答二"},
+    ]}
+    txt = panel.session_text()
+    assert txt == "标题甲\n\nQ：问一\n\n答一\n\nQ：问二\n\n答二", repr(txt)
+    panel.copy_all()
+    assert _QApp.clipboard().text() == txt, "「复制整段」内容不对"
+    panel.deleteLater()
+
+    # 8) 笔记「复制正文」必须与「导出为 .md」同源（CP-4）：同一篇笔记，
+    #    复制出来和导出出来是一个样子，不能各拼一套格式化逻辑。
+    #    导出入口要过文件对话框，测试里不点它，直接比对它用的那个表达式
+    #    （`to_markdown(note, _with_meta())`）——两边一旦分家，这里就红。
+    from app.apps.notes.page import NotesPage
+    from app.apps.notes.data import to_markdown
+    npage = NotesPage(make_ctx("notes"))
+    npage.new_note()
+    npage.editor.setPlainText("# 复制我\n\n正文一段")
+    npage._flush(manual=True)
+    npage.copy_body()
+    copied = _QApp.clipboard().text()
+    assert "# 复制我" in copied and "正文一段" in copied, f"复制正文内容不对：{copied!r}"
+    same = to_markdown(npage.repo.get(npage._cur_id), npage._with_meta())
+    assert copied == same, "复制正文与导出用的不是同一份文本（两套格式化）"
+    npage.deleteLater()
+
+    rw.close()
+    rw.deleteLater()
+    app.processEvents()
+
+
 def test_markdown_forms():
     """Markdown 的六种表现形式 + 流程图（PRD §13.5 MD-1~MD-5 / v3.44）。
 
@@ -1568,11 +1753,14 @@ def main():
     check("全量扫描无文字超框", test_text_fits_after_layout)
     check("省略可回看", test_elide_label_keeps_full_text)
     check("单行 / 双行输入框", test_search_field_modes)
+    check("右键菜单跟随主题且为中文", test_context_menu_matches_theme)
     print("[9] Markdown 表现形式")
     check("六种形式与流程图", test_markdown_forms)
     check("流程图降级与分层", test_flowchart_degrade_and_layers)
     check("图片插入 / 渲染 / 导出", test_image_assets)
     check("图片尺寸上限与看原图", test_image_display_limits)
+    print("[10] 复制与菜单")
+    check("悬停复制角标与整段复制", test_copy_chips)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

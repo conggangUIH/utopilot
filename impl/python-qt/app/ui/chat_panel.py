@@ -138,7 +138,10 @@ class ChatPanel(QWidget):
         self.meta = QLabel("", self.bottom, objectName="Tiny")
         bl.addWidget(self.meta, 1)
         for text, tip, slot in (
-            ("复制", "复制最后一轮答案", self.copy_answer),
+            # 两枚都是「复制」，必须一眼分清范围：都写成 4 字，前半「本轮 / 整段」
+            # 对齐着读就不会拿错（原来叫「复制」，挨着「复制整段」极易点错）。
+            ("复制本轮", "复制最后一轮答案（CP-1）", self.copy_answer),
+            ("复制整段", "复制全部轮次：问题 + 答案（CP-3）", self.copy_all),
             ("★ 收藏", "收藏最后一轮答案", self.favorite),
             ("在主窗口打开", "在主窗口中查看该会话", self.open_in_main),
             ("＋", "开始新会话", self.new_session),
@@ -683,6 +686,39 @@ class ChatPanel(QWidget):
         QApplication.clipboard().setText(txt)
         self.phase.flash("✓ 已复制", 1400, "ok")
         self.toast.emit("✓ 已复制", "ok")
+
+    def session_text(self):
+        """整段会话的可复制文本：标题 + 逐轮「Q：问题 / 答案」（CP-3）。
+
+        与收藏用的 `MainWindow._session_text` 保持同一版式：用户在收藏里看到的
+        样子，与他复制出去粘到别处的样子应该一致，否则同一段对话两副长相。
+        """
+        rounds = (self.session or {}).get("rounds") or []
+        if not rounds and self._buf:
+            rounds = [{"question": self._q_question, "answer_md": self._buf}]
+        bits = []
+        title = ((self.session or {}).get("title") or "").strip()
+        if title:
+            bits.append(title)
+        for r in rounds:
+            q = (r.get("question") or "").strip()
+            a = (r.get("answer_md") or "").strip()
+            if q:
+                bits.append(f"Q：{q}")
+            if a:
+                bits.append(a)
+        return "\n\n".join(b for b in bits if b)
+
+    def copy_all(self):
+        txt = self.session_text()
+        if not txt:
+            self._flash("暂无可复制内容", "warn")
+            return
+        from PyQt5.QtWidgets import QApplication
+        QApplication.clipboard().setText(txt)
+        self.phase.flash(f"✓ 已复制整段（{len((self.session or {}).get('rounds') or [])} 轮）",
+                         1400, "ok")
+        self.toast.emit("✓ 已复制整段会话", "ok")
 
     def favorite(self):
         txt = self.last_answer()
