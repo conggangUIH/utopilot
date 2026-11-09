@@ -688,12 +688,17 @@ def test_data_isolation():
 # ---------------------------------------------------------------- 提示词（§18.6）
 def test_prompt_scope_isolation():
     from app.core.prompts import KIND_ACTION, PromptStore
+    from app.apps.notes import prompts as notes_prompts
+    from app.apps.memo import prompts as memo_prompts
     notes, memo, chat = PromptStore("notes"), PromptStore("memo"), PromptStore("chat")
     n_ids = [x["id"] for x in notes.items()]
     m_ids = [x["id"] for x in memo.items()]
     c_ids = [x["id"] for x in chat.items()]
-    assert set(n_ids) == {"format", "polish", "summary", "continue"}, n_ids
-    assert set(m_ids) == {"format", "extract", "tidy"}, m_ids
+    # 从出厂声明推导，不写死条数：以后补「重写 / 翻译」不该让本用例失效。
+    want_n = {p["id"] for p in notes_prompts.DEFAULTS if p["kind"] == KIND_ACTION}
+    want_m = {p["id"] for p in memo_prompts.DEFAULTS if p["kind"] == KIND_ACTION}
+    assert set(n_ids) == want_n, (n_ids, sorted(want_n))
+    assert set(m_ids) == want_m, (m_ids, sorted(want_m))
     assert not (set(n_ids) | set(m_ids)) & set(c_ids), "应用提示词与问答模板串了"
     for st in (notes, memo):
         assert all(x["kind"] == KIND_ACTION for x in st.items()), "应用提示词类型不对"
@@ -850,7 +855,9 @@ def test_apps_page_and_hub():
     assert w.page_title.text() == "应用管理 · 笔记", w.page_title.text()
     assert panel.btn_back.text() == "← 所有应用", panel.btn_back.text()
     assert len(panel.part_btns) == 3 and panel.stack.count() == 3
-    assert panel.list.count() == 4, f"笔记面板提示词应含 4 条动作，实际 {panel.list.count()}"
+    from app.apps.notes import prompts as notes_prompts
+    want = len([p for p in notes_prompts.DEFAULTS if p["kind"] == "action"])
+    assert panel.list.count() == want, f"笔记面板提示词应含 {want} 条动作，实际 {panel.list.count()}"
     assert set(panel.settings_form._widgets) == {"autosave_ms", "export_frontmatter",
                                                  "default_preview"}, "设置分区未按声明渲染"
     panel.set_part(1)
@@ -1826,8 +1833,9 @@ def test_text_action_prompts():
             assert p.messages and p.messages[-1]["content"].strip(), pid
 
     s = _FakeSurface(text="正文", selection="正文", block="正文")
+    s.app_id = "chat"                        # 问答只有 template，没有任何 action 提示词
     try:
-        ta.plan(s, "rewrite")               # notes 还没声明 rewrite 的提示词
+        ta.plan(s, "rewrite")               # 接了 surface 却没声明动作 → 必须显式报错
     except MissingPrompt:
         pass
     else:
@@ -2028,6 +2036,125 @@ def test_app_surfaces_match_prompts():
             host.detach()
 
 
+def test_assist_palette_lists_all_actions():
+    """TA-14：浮条放不下的动作，命令面板要列全，且与菜单同源。"""
+    from PyQt5.QtCore import Qt
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost, build_menu
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.show()
+    app.processEvents()
+    host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+    try:
+        host.open_palette()
+        p = host.palette
+        assert p.isVisible(), "命令面板没打开"
+        assert not host.bar.isVisible(), "面板打开时浮条应收起"
+        ids = [p.list.item(i).data(Qt.UserRole) for i in range(p.list.count())]
+        acts = host.actions_for(page._surface)
+        assert ids == [a.id for a in acts], (ids, [a.id for a in acts])
+        assert len(ids) > 4, "面板没补上浮条 4 个按钮之外的动作"
+        menu = build_menu(page._surface, acts, parent=page)
+        assert [a.data() for a in menu.actions()] == ids, "菜单与面板不是同一份动作声明"
+    finally:
+        host.detach()
+
+
+def test_assist_palette_search():
+    """TA-14：中文名 / 英文 id / 别名都能搜到；无结果时不留下可执行项。"""
+    from PyQt5.QtCore import Qt
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.show()
+    app.processEvents()
+    host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+    try:
+        host.open_palette()
+        p = host.palette
+
+        def visible():
+            return [p.list.item(i).data(Qt.UserRole) for i in range(p.list.count())
+                    if not p.list.item(i).isHidden()]
+
+        for word, want in (("润色", ["polish"]), ("polish", ["polish"]),
+                           ("改写", ["rewrite"]), ("不存在的动作", [])):
+            p.search.setText(word)
+            assert visible() == want, (word, visible(), want)
+    finally:
+        host.detach()
+
+
+def test_assist_palette_without_focus_and_selection():
+    """TA-14：焦点不在编辑器、且没有选区时，整篇类动作仍要能发起。
+
+    这正是命令面板存在的理由——浮条必须有选中才出现，排版 / 摘要 / 续写
+    反而没有入口。
+    """
+    from PyQt5.QtGui import QTextCursor
+    from PyQt5.QtWidgets import QLineEdit
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.new_note()
+    page.editor.setPlainText("第一段\n\n第二段")
+    page.show()
+    app.processEvents()
+    other = QLineEdit(page)                  # 模拟用户刚点过工具栏 / 列表
+    other.setFocus()
+    app.processEvents()
+    host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+    try:
+        host.open_palette()
+        assert host.palette.surface is page._surface, "焦点不在编辑器时找不到文本面"
+        cur = QTextCursor(page.editor.textCursor())
+        cur.clearSelection()
+        page.editor.setTextCursor(cur)
+        plan = host.assistant.plan(page._surface, "format")
+        assert plan.scope_used == SCOPE_DOCUMENT
+        assert plan.body.strip() == "第一段\n\n第二段", plan.body
+        assert plan.messages[-1]["content"], "整篇动作没拼出用户消息"
+    finally:
+        host.detach()
+
+
+def test_assist_palette_preserves_selection():
+    """TA-14：面板关掉后焦点归还编辑器，选区不能被清掉。"""
+    from PyQt5.QtCore import QEvent, Qt
+    from PyQt5.QtGui import QKeyEvent, QTextCursor
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.new_note()
+    page.editor.setPlainText("第一段\n\n第二段")
+    cur = page.editor.textCursor()
+    cur.select(QTextCursor.BlockUnderCursor)
+    page.editor.setTextCursor(cur)
+    selected = page.editor.textCursor().selectedText()
+    page.show()
+    app.processEvents()
+    host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+    try:
+        calls = []
+        host.run = lambda s, a, anchor=None: calls.append((s, a))
+        host.open_palette()
+        p = host.palette
+        p._activate(p.list.currentItem())
+        assert calls and calls[0][0] is page._surface, "面板没有走到执行入口"
+        assert page.editor.textCursor().selectedText() == selected, "关面板时选区被清掉了"
+
+        host.open_palette()
+        ev = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+        assert p.eventFilter(p.search, ev) is True, "Esc 没有被面板消费"
+        assert not p.isVisible(), "Esc 没有关闭面板"
+    finally:
+        host.detach()
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -2095,6 +2222,11 @@ def main():
     check("菜单与浮条同源", test_assist_menu_same_source)
     check("宿主装配与 surface 注册", test_assist_wired_in_host)
     check("动作声明与提示词一致", test_app_surfaces_match_prompts)
+    print("[12] 命令面板")
+    check("命令面板列全动作且与菜单同源", test_assist_palette_lists_all_actions)
+    check("命令面板搜索与别名", test_assist_palette_search)
+    check("无焦点无选区仍可发起整篇动作", test_assist_palette_without_focus_and_selection)
+    check("关面板后选区不丢 / Esc 关闭", test_assist_palette_preserves_selection)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

@@ -1,8 +1,8 @@
 # AI 文字助手（AI-TEXT）
 
-> 版本：v1.1（2026-11-09，P0 + P1 已落地）
-> 状态：**已并入 PRD §19**（v3.50）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
-> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；命令面板与 ghost text 见 P2/P3
+> 版本：v1.2（2026-11-09，P0 + P1 + P2 已落地）
+> 状态：**已并入 PRD §19**（v3.51）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
+> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；命令面板已落地，ghost text / chat 只读接入见 P3
 > 对应实现：`impl/python-qt/`
 > 关联：PRD §18 组件化应用平台、[APP-PLATFORM.md](APP-PLATFORM.md) §6 提示词、`app/core/ai.py`
 
@@ -238,16 +238,16 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | 档 | 形态 | 触发 | 适用 | 阶段 |
 |---|---|---|---|---|
 | A | **选中浮条** `AssistBar` | 选中非空文本后出现在选区下方 | 润色 / 智能排版 / 摘要 / 续写（超过 4 个进「更多」） | ✅ P1 |
-| B | **命令面板** `AssistPalette` | `Ctrl+Shift+J` | 全文类动作、跨 surface 切换 | P2（P1 由工具栏 ✨ 菜单覆盖同一份声明） |
+| B | **命令面板** `AssistPalette` | `Ctrl+Shift+J`，无选区也能开 | 全部可用动作、中文名 / id / 别名搜索、显示取文状态、跨 surface 切换 | ✅ P2 |
 | C | **原地建议** ghost text | 动作完成后以灰色文本覆盖在原文上 | 短文本高频修改 | P3 |
 
 规则：
 
 - 浮条只在**可编辑且已注册**的控件内出现；只读 surface 只提供命令面板入口；
 - 浮条不抢焦点（`Qt.NoFocus`），Esc 关闭，方向键可在动作间移动；
-- 命令面板列出「当前 surface 的动作 + 全局动作」，每项带一句 `hint`，回车执行；
+- 命令面板列出**当前 surface 经 TA-13 过滤后的全部动作**（不另起一套全局动作），每项两行显示作用范围与 `hint`，回车执行；
 - 结果卡默认停靠在内容区右侧（不遮挡原文），窄窗时改为底部抽屉；
-- 全部入口共用同一条执行链 `TextAssistant.run()`，不存在「浮条走一套、菜单走另一套」。
+- 全部入口共用 `TextAssistant.plan()` + `start()` 与 `actions_for()` 一处动作真源，不存在「浮条走一套、面板走另一套」。
 
 **为什么不做全局划词监听**：那会把「在别处复制的密码」也送进模型，隐私边界不可控。
 第一版只服务本进程内、用户明确在编辑的文本。
@@ -266,8 +266,9 @@ self.ctx.text_ai.attach(NotesSurface(self))
 
 `uikit.AIPanel` 需要 `AppContext` 才能构造，这会让「平台壳」反过来依赖应用上下文。
 处理办法：新增 `ui/assist.py` 里的 `AssistReview`（不依赖 `AppContext`，只依赖
-`AIGateway` + 一个 `apply` 回调）；`AIPanel` 保留给尚未迁移的应用，标记为兼容路径，
-P2 结束后不再新增调用。
+`AIGateway` + 一个 `apply` 回调）。P1 迁完 notes / memo / 模板后 `AIPanel` 已零调用方，
+P2 连同类定义、`add_ai_panel` 便捷方法与三条孤立 QSS 一并移除（187 行），
+避免新应用照着旧路径再写一遍。
 
 ## 9. 接入一个应用：前后对照
 
@@ -330,7 +331,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | `ui/assist.py` | 新增：AssistBar / AssistPalette / AssistReview | 三档入口共用 `run()` |
 | `notes` | 删 `run_ai` / `_insert_ai` / `_replace_ai` / `ai_menu`，加 `NotesSurface` | 行为不变，动作从 4 个增至 6 个 |
 | `memo` | 同上，删自己那套 | 行为不变 |
-| `chat` | **P2 评估**：输入框是否注册（提问润色）与答案区只读 surface | 只读 surface 只出「复制/重写后复制」 |
+| `chat` | **P3 评估**：输入框是否注册（提问润色）与答案区只读 surface | 只读 surface 只出「复制/重写后复制」 |
 | `_template` / `scaffold_app.py` | 生成 surface 骨架 + 一个 `summary` 示例动作 | 新应用自带 AI，不用写一行请求代码 |
 | `tests/check_apps.py` | 增：action↔prompt 一一对应、surface_id 唯一、只读 surface 动作降级、apply 失败有兜底 | 自检项数增加并全绿 |
 
@@ -340,7 +341,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 |---|---|---|---|
 | **P0** | 契约与内核（`core/text_ai.py`）+ 自检 + 本文档并入 PRD | ✅ 已完成：自检 41→47，`notes` 仍走旧路径 | 不动 UI、不动应用 |
 | **P1** | 宿主壳（浮条 / 动作菜单 / 结果卡）+ `notes`、`memo`、脚手架模板迁移 | ✅ 已完成：自检 47→53，两个应用零重复代码 | 未做命令面板与问答接入 |
-| **P2** | 命令面板（可搜索）、`rewrite` / `translate` 补到内置应用、`AIPanel` 转兼容后移除、`chat` 评估 | 全文动作有统一入口 | 不动提示词归属 |
+| **P2** | 命令面板（可搜索 / 无选区入口）、`rewrite` / `translate` 补到内置应用、`AIPanel` 移除、`chat` 评估移到 P3 | ✅ 已完成：自检 53→57，notes / memo 各六动作 | 不动提示词归属 |
 | **P3** | 原地 ghost text、采纳率面板、自定义动作（用户新增 template 类动作） | 能看到「哪个动作被采纳最多」 | 不动数据契约 |
 
 每阶段结束跑 `tests/check_apps.py` 并单独提交（项目约定：一个阶段一个 commit）。
@@ -369,6 +370,8 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | TA-10 | **不做全局监听**：只服务本进程内已注册的 surface，不监听系统剪贴板与其他应用 | 在外部应用选中文本时，本软件不弹任何入口 |
 | TA-11 | **采纳可度量**：记录 app/action/长度/耗时/adopted 到 `data/text_ai_log.json`，环形 500 条，不记原文 | 文件存在且无正文内容 |
 | TA-12 | **失败有落点**：`apply` 返回 False 时结果转入剪贴板并提示原文已变化，不静默丢弃 | 删除条目后采纳旧结果，剪贴板拿到全文 |
+| TA-13 | **可用动作在入口侧过滤**：浮条 / 菜单 / 面板只列「声明 ∩ 真有提示词」 | 只有 4 条提示词的应用不出现第 5、6 个死按钮 |
+| TA-14 | **命令面板补无选区入口**：打开前判定 surface；关闭只归还焦点、不动光标；列表高度随可见条目联动 | 焦点在别处且无选中时仍能排版；关面板后选区不丢 |
 
 ### 同期需回看的结构性章节
 

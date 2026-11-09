@@ -18,13 +18,15 @@ QSS 作用域（TH-25 的坑不必再踩一次）。代价是不能超出主窗�
 局部内联样式一律不写，全部走 `theme.py` 里的 `#ObjectName` 规则：
 无选择器的 `setStyleSheet` 会下传整棵子树，菜单会被渲染成纯黑（TH-25）。
 """
-from PyQt5.QtCore import QEvent, QObject, QPoint, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QTextCursor
+from PyQt5.QtCore import QEvent, QObject, QPoint, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QKeySequence, QTextCursor
 from PyQt5.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QPlainTextEdit, QPushButton,
-    QSizePolicy, QTextEdit, QVBoxLayout, QWidget,
+    QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QShortcut, QSizePolicy,
+    QStyle, QStyledItemDelegate, QTextEdit, QVBoxLayout, QWidget,
 )
 
+from .. import theme
 from ..core import text_ai
 from ..core.uikit import AI_ACTIONS, MarkdownView
 from .widgets import ElideLabel
@@ -174,6 +176,253 @@ def build_menu(surface, actions, parent=None, on_pick=None) -> QMenu:
     if on_pick is not None:
         menu.triggered.connect(lambda a: on_pick(a.data() or ""))
     return menu
+
+
+# ---------------------------------------------------------------- 命令面板
+class _PaletteDelegate(QStyledItemDelegate):
+    """两行条目：动作名 + 「作用范围 · 提示」。
+
+    不用 `QListWidgetItem` 的 `\n` 文本，是因为默认 delegate 的行高与换行行为
+    在不同 Qt 版本上不一致；自己画才能把「名字」和「点了会动多大一片」分成
+    两级信息（TH-18：宽度不够靠省略，不能裁半个字）。
+    """
+
+    ROW_H = 46
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self._palette = parent
+
+    def sizeHint(self, option, index):
+        return QSize(max(200, self._palette.width() - 24), self.ROW_H)
+
+    def paint(self, painter, option, index):
+        t = theme.tokens()
+        painter.save()
+        painter.setClipRect(option.rect)         # 不裁就会画到相邻行上
+        r = option.rect.adjusted(10, 3, -10, -3)
+        selected = bool(option.state & QStyle.State_Selected)
+        hovered = bool(option.state & QStyle.State_MouseOver)
+        if selected or hovered:
+            painter.fillRect(option.rect.adjusted(3, 1, -3, -1),
+                             QColor(t["hover"] if hovered else t["activebg"]))
+
+        main = str(index.data(Qt.UserRole + 1) or "")
+        sub = str(index.data(Qt.UserRole + 2) or "")
+        f = QFont(painter.font())
+        f.setPixelSize(13)
+        f.setBold(True)
+        painter.setFont(f)
+        painter.setPen(QColor(t["primary"] if selected else t["text"]))
+        painter.drawText(r.adjusted(0, 0, 0, -18), Qt.AlignLeft | Qt.AlignVCenter, main)
+
+        if sub:
+            f.setPixelSize(11)
+            f.setBold(False)
+            painter.setFont(f)
+            painter.setPen(QColor(t["sub"]))
+            painter.drawText(r.adjusted(0, 22, 0, 0), Qt.AlignLeft | Qt.AlignVCenter,
+                             painter.fontMetrics().elidedText(sub, Qt.ElideRight, r.width()))
+        painter.restore()
+
+
+class AssistPalette(QFrame):
+    """命令面板（TA-14）：`Ctrl+Shift+J`，无选区也能发起动作。
+
+    浮条只放得下 4 个动作、而且必须有选中才出现；排版 / 摘要 / 续写这类整篇
+    动作反而没有入口。面板补的是**「无选区」这个缺口**，不是把浮条换个地方
+    再列一遍——所以它会显示当前取文状态，让用户知道「润色」会动哪一段。
+
+    打开后面板拿走焦点，因此「当前文本面」必须由宿主在打开**之前**判定并
+    传进来；面板自己不反查焦点（那时焦点已经在搜索框里了）。
+    """
+
+    picked = pyqtSignal(str)                  # 动作 id，surface 从 .surface 读
+    surface_changed = pyqtSignal(object)
+
+    WIDTH = 440
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("AssistPalette")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setFixedWidth(self.WIDTH)
+        self.surface = None
+        self._surfaces = []
+        self._acts = {}
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(12, 10, 12, 10)
+        v.setSpacing(7)
+
+        self.search = QLineEdit(self, objectName="AssistSearch")
+        self.search.setPlaceholderText("搜索动作：润色 / 排版 / polish …")
+        self.search.setFixedHeight(34)
+        self.search.textChanged.connect(self._filter)
+        self.search.installEventFilter(self)
+        v.addWidget(self.search)
+
+        info = QHBoxLayout()
+        info.setSpacing(8)
+        self.target = ElideLabel("", self, objectName="AssistTarget")
+        info.addWidget(self.target, 1)
+        self.switch_btn = QPushButton("切换", self, objectName="AssistGhost")
+        self.switch_btn.setToolTip("切换到另一个可编辑文本区")
+        self.switch_btn.clicked.connect(self._switch)
+        self.switch_btn.hide()
+        info.addWidget(self.switch_btn)
+        v.addLayout(info)
+
+        self.status = ElideLabel("", self, objectName="AssistMeta")
+        v.addWidget(self.status)
+
+        self.list = QListWidget(self, objectName="AssistList")
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.ElideRight)
+        self.list.setItemDelegate(_PaletteDelegate(self))
+        self.list.setFixedHeight(min(292, 6 * _PaletteDelegate.ROW_H + 8))
+        self.list.itemActivated.connect(self._activate)
+        self.list.installEventFilter(self)
+        v.addWidget(self.list)
+
+        foot = QLabel("↑↓ 选择  ·  Enter 执行  ·  Esc 关闭", self,
+                      objectName="AssistMeta")
+        v.addWidget(foot)
+        self.hide()
+
+    # ---------- 展示 ----------
+    def show_for(self, surface, surfaces, actions):
+        self.surface = surface
+        self._surfaces = list(surfaces or ([surface] if surface else []))
+        self.set_actions(actions)
+        self.switch_btn.setVisible(len(self._surfaces) > 1)
+        self.search.clear()
+        self._refresh_target()
+
+        parent = self.parentWidget()
+        self.adjustSize()
+        h = max(160, self.sizeHint().height())
+        w = self.WIDTH
+        x = max(EDGE, (parent.width() - w) // 2)
+        y = max(24, min(parent.height() // 5, parent.height() - h - EDGE))
+        self.setGeometry(x, y, w, h)
+        self.show()
+        self.raise_()
+        self.search.setFocus()
+
+    def set_actions(self, actions):
+        """宿主按 TA-13 过滤后传进来；面板不认识提示词存储。"""
+        self.list.clear()
+        acts = list(actions or ())
+        self._acts = {a.id: a for a in acts}
+        for act in acts:
+            item = QListWidgetItem()
+            item.setData(Qt.UserRole, act.id)
+            item.setData(Qt.UserRole + 1, act.label)
+            item.setData(Qt.UserRole + 2, self._sub_of(act))
+            item.setSizeHint(QSize(self.WIDTH - 24, _PaletteDelegate.ROW_H))
+            item.setToolTip(action_tip(act))
+            self.list.addItem(item)
+        if self.list.count():
+            self.list.setCurrentRow(0)
+        self._resize_to(self.list.count())
+
+    def _resize_to(self, count: int):
+        """列表高度跟着**可见条目数**变。
+
+        只在初始化时算一次会出现两个毛病：过滤到 1 项后留一大片空白；
+        6 项时差几像素触发滚动条，滚动条又吃掉副行宽度（TH-18 的省略提前）。
+        +16 是给 QListWidget 的 frame / viewport 边距留的余量。
+        """
+        rows = min(6, max(1, count))
+        self.list.setFixedHeight(rows * _PaletteDelegate.ROW_H + 16)
+        self.adjustSize()
+        self.resize(self.WIDTH, self.sizeHint().height())
+
+    def update_surface(self, surface, actions):
+        """切换文本面时只换数据，不重置搜索词（用户在翻找时不该被清空）。"""
+        self.surface = surface
+        self.set_actions(actions)
+        self._filter(self.search.text())
+        self._refresh_target()
+
+    # ---------- 交互 ----------
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.KeyPress:
+            k = ev.key()
+            if k == Qt.Key_Escape:
+                self.hide()
+                return True
+            if k in (Qt.Key_Up, Qt.Key_Down):
+                self._move(1 if k == Qt.Key_Down else -1)
+                return True
+            if k in (Qt.Key_Return, Qt.Key_Enter):
+                self._activate(self.list.currentItem())
+                return True
+        return super().eventFilter(obj, ev)
+
+    def hide(self):
+        super().hide()
+        self.search.clearFocus()
+
+    def _sub_of(self, act) -> str:
+        scope = SCOPE_NAMES.get(act.scope, act.scope)
+        return f"{scope} · {act.hint}" if act.hint else scope
+
+    def _refresh_target(self):
+        s = self.surface
+        self.target.setText(getattr(s, "label", "") or "未识别的文本区")
+        sel = (s.selection() or "").strip() if s is not None else ""
+        blk = (s.block() or "").strip() if s is not None else ""
+        if sel:
+            note = f"已选中 {len(sel)} 字 · 选区类动作只作用于选中内容"
+        elif blk:
+            note = "未选中 · 选区类动作将作用于光标所在段落"
+        else:
+            note = "未选中 · 请先选中文字或把光标放进某一段"
+        self.status.setText(note)
+
+    def _filter(self, word):
+        w = (word or "").strip()
+        first = -1
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            aid = str(item.data(Qt.UserRole) or "")
+            act = self._acts.get(aid)
+            hit = not w or (act.matches(w) if act is not None else w.lower() in aid.lower())
+            item.setHidden(not hit)
+            if hit and first < 0:
+                first = i
+        if first >= 0:
+            self.list.setCurrentRow(first)
+        self._resize_to(sum(1 for i in range(self.list.count())
+                            if not self.list.item(i).isHidden()))
+
+    def _move(self, delta):
+        rows = [i for i in range(self.list.count()) if not self.list.item(i).isHidden()]
+        if not rows:
+            return
+        cur = self.list.currentRow()
+        pos = rows.index(cur) if cur in rows else (-1 if delta > 0 else len(rows) - 1)
+        self.list.setCurrentRow(rows[max(0, min(len(rows) - 1, pos + delta))])
+
+    def _activate(self, item):
+        if item is None or item.isHidden():
+            return
+        aid = str(item.data(Qt.UserRole) or "")
+        self.hide()
+        if aid:
+            self.picked.emit(aid)
+
+    def _switch(self):
+        if len(self._surfaces) < 2:
+            return
+        try:
+            i = self._surfaces.index(self.surface)
+        except ValueError:
+            i = -1
+        nxt = self._surfaces[(i + 1) % len(self._surfaces)]
+        self.surface_changed.emit(nxt)
 
 
 # ---------------------------------------------------------------- 结果卡
@@ -395,12 +644,22 @@ class AssistHost(QObject):
 
         self.bar = AssistBar(window)
         self.review = AssistReview(window)
+        self.palette = AssistPalette(window)
         self.bar.activated.connect(self._run_action)
         self.review.accepted.connect(self._accept)
         self.review.dismissed.connect(lambda: None)
         self.review.configure.connect(self._open_models)
+        self.palette.picked.connect(self._on_palette_pick)
+        self.palette.surface_changed.connect(self._on_palette_switch)
+
+        # 全局唯一入口。`WindowShortcut` 保证焦点在编辑器里也能触发；
+        # 不用主窗口 keyPressEvent，是因为焦点在子控件时它收不到键。
+        self.shortcut = QShortcut(QKeySequence("Ctrl+Shift+J"), window)
+        self.shortcut.setContext(Qt.WindowShortcut)
+        self.shortcut.activated.connect(self.open_palette)
 
         self._plan = None
+        self._last_surface = None
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self)
@@ -419,12 +678,57 @@ class AssistHost(QObject):
             except RuntimeError:
                 pass
         try:
+            self.shortcut.setEnabled(False)
+            self.palette.hide()
             self.review.close_card()
             self.bar.hide()
         except RuntimeError:
             pass
 
     # ---------- 外部入口 ----------
+    def visible_surfaces(self):
+        """当前真正看得见的文本面。
+
+        `QStackedWidget` 里非当前页的 `isVisible()` 是 False，所以「已构造但
+        被切走」的应用不会混进命令面板——否则用户会在笔记里看到备忘录的动作。
+        """
+        if self.hub is None:
+            return []
+        out = []
+        for s in self.hub.all():
+            try:
+                w = s.widget()
+                if w is not None and w.isVisible():
+                    out.append(s)
+            except (RuntimeError, AttributeError):
+                continue
+        return out
+
+    def active_surface(self):
+        """打开面板**之前**判定「当前文本面」（TA-14）。
+
+        焦点命中优先；焦点在列表 / 工具栏 / 搜索框时退到最近交互过的文本面；
+        再不行才用第一个可见的。绝不在面板打开后反查焦点——那时焦点已经在
+        搜索框里，`owner_of()` 必然返回 None，面板会是空的。
+        """
+        hit = self.hub.owner_of(QApplication.focusWidget()) if self.hub is not None else None
+        visible = self.visible_surfaces()
+        if hit is not None and hit in visible:
+            return hit, visible
+        if self._last_surface is not None and self._last_surface in visible:
+            return self._last_surface, visible
+        return (visible[0] if visible else None), visible
+
+    def open_palette(self):
+        """`Ctrl+Shift+J`：无选区时也能发起整篇类动作。"""
+        surface, visible = self.active_surface()
+        if surface is None:
+            self._say("当前页面没有可加工的文字", "warn")
+            return
+        self.bar.hide()
+        self._last_surface = surface
+        self.palette.show_for(surface, visible, self.actions_for(surface))
+
     def surface_for(self, widget) -> object:
         return self.hub.owner_of(widget) if self.hub is not None else None
 
@@ -518,8 +822,16 @@ class AssistHost(QObject):
             if t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
                 if isinstance(obj, QWidget) and obj.window() is self.window:
                     QTimer.singleShot(0, lambda w=obj: self._maybe_show(w))
-            elif t in (QEvent.MouseButtonPress, QEvent.Wheel):
-                if self.bar.isVisible() and isinstance(obj, QWidget):
+            elif t == QEvent.MouseButtonPress:
+                if isinstance(obj, QWidget):
+                    if self.palette.isVisible() and not (
+                            obj is self.palette or self.palette.isAncestorOf(obj)):
+                        self.palette.hide()
+                    if self.bar.isVisible() and not (
+                            obj is self.bar or self.bar.isAncestorOf(obj)):
+                        self.bar.hide()
+            elif t == QEvent.Wheel:
+                if isinstance(obj, QWidget) and self.bar.isVisible():
                     if not (obj is self.bar or self.bar.isAncestorOf(obj)):
                         self.bar.hide()
         except RuntimeError:                 # 控件已销毁（切页 / 关窗）
@@ -527,7 +839,7 @@ class AssistHost(QObject):
         return False
 
     def _maybe_show(self, widget):
-        if self.hub is None:
+        if self.hub is None or self.palette.isVisible():
             return
         try:
             if not widget.isVisible():
@@ -537,6 +849,7 @@ class AssistHost(QObject):
         surface = self.hub.owner_of(widget)
         if surface is None:
             return
+        self._last_surface = surface
         if not (surface.selection() or "").strip():
             # TA-5：没有选中就不弹。浮条是「对选中的东西做点什么」，
             # 让它常驻会变成一块挡正文的按钮板。
@@ -554,6 +867,28 @@ class AssistHost(QObject):
         if surface is None:
             return
         self.run(surface, action_id, self.anchor_of(surface))
+
+    def _on_palette_pick(self, action_id: str):
+        """面板关掉后把焦点还给编辑器，**绝不动光标**。
+
+        `QTextEdit` 失焦时选区仍在 `textCursor` 里，但高亮会灰掉；`setFocus`
+        只恢复焦点与高亮，不改光标位置，所以 `resolve_body()` 还能取到那一段。
+        """
+        surface = self.palette.surface
+        if surface is None:
+            return
+        self._last_surface = surface
+        w = surface.widget()
+        if w is not None:
+            try:
+                w.setFocus(Qt.OtherFocusReason)
+            except RuntimeError:
+                pass
+        self.run(surface, action_id, self.anchor_of(surface))
+
+    def _on_palette_switch(self, surface):
+        self._last_surface = surface
+        self.palette.update_surface(surface, self.actions_for(surface))
 
     def _say(self, text, kind="info"):
         if self._toast is not None:

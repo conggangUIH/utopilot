@@ -514,8 +514,6 @@ QPlainTextEdit#MdEditor {
     font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px;
 }
 QPlainTextEdit#MdEditor:focus { border: 1px solid $primary; }
-#AIPanel { background: $cardbg; border: 1px solid $border; border-radius: 10px; }
-#AIPanelTitle { color: $primary; font-size: 13px; font-weight: 600; }
 /* ---------- AI 文字助手浮层（PRD §19 / TA-6） ----------
    浮条与结果卡都是主窗的子控件，共用一套选择器。不写无选择器的内联样式：
    那会下传整棵子树，浮出来的菜单会被画成纯黑（TH-25）。 */
@@ -539,7 +537,16 @@ QPushButton#AssistGhost {
 }
 QPushButton#AssistGhost:hover { background: $hover; color: $primary; }
 QPushButton#AssistGhost:disabled { color: $sub; background: transparent; }
-QTextBrowser#AIText { background: transparent; border: none; padding: 2px; }
+/* 命令面板（TA-14）：条目背景与两行文字由 _PaletteDelegate 按 token 绘制，
+   QSS 不再碰 ::item，否则选中色会被画两遍。 */
+#AssistPalette { background: $card; border: 1px solid $border; border-radius: 12px; }
+QLineEdit#AssistSearch {
+    background: $inputbg; border: 1px solid $border; border-radius: 7px;
+    padding: 5px 10px; color: $text; font-size: 13px;
+}
+QLineEdit#AssistSearch:focus { border: 1px solid $primary; }
+QListWidget#AssistList { background: transparent; border: none; }
+#AssistTarget { color: $text; font-size: 12.5px; font-weight: 600; }
 #EmptyHint { color: $sub; font-size: 13px; }
 /* 悬停复制角标（PRD v3.48 / CP-1）：常驻不可见，宿主 hover 时才显形。
    不用内联样式：内联的无选择器声明块会下传给子控件（TH-25），而且角标在

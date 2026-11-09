@@ -28,8 +28,9 @@ from .data import (
     MemoRepo, display_title, from_checklist, plain_preview, sub_line, to_checklist,
 )
 
-# 本应用只有这三条动作提示词（app/apps/memo/prompts.py），所以只声明这三条。
 # 声明与提示词必须一一对应：多声明一条就是「点了没反应的死按钮」（§19 TA-3 / PR-5）。
+# 前三条是备忘专属（整篇），后三条是平台通用动作（选区）；清单类内容不做
+# 「摘要 / 续写」——把待办压成要点或接着往下编，都是语义上不成立的动作。
 MEMO_ACTIONS = (
     TextAction("format", "智能排版", ("排版",), SCOPE_DOCUMENT, MODE_REPLACE,
                hint="只调结构，信息不增不减"),
@@ -37,6 +38,12 @@ MEMO_ACTIONS = (
                hint="把正文里的待办抽成清单，追加到末尾"),
     TextAction("tidy", "整理归类", ("整理", "tidy"), SCOPE_DOCUMENT, MODE_REPLACE,
                hint="同类合并、分好组，不删原意"),
+    TextAction("polish", "润色", ("polish", "通顺", "改通顺"), SCOPE_SELECTION, MODE_REPLACE,
+               hint="只改表达，条数与完成状态不动"),
+    TextAction("rewrite", "重写", ("rewrite", "换个说法", "改写"), SCOPE_SELECTION, MODE_REPLACE,
+               hint="可改结构，任务含义与条数不动"),
+    TextAction("translate", "翻译", ("translate", "译文"), SCOPE_SELECTION, MODE_REPLACE,
+               hint="中英互译，勾选语法与专有名词不动"),
 )
 FILTERS = [("all", "全部"), ("open", "未完成"), ("done", "已完成")]
 

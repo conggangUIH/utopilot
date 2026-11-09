@@ -56,6 +56,8 @@ archive/electron/release/
 
 # ---- 日志与临时文件 ----
 *.log
+# 离屏渲染截图与调试日志（开发期临时产物，不入库）
+tmp/
 
 # ---- 操作系统 ----
 .DS_Store

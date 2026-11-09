@@ -5,7 +5,7 @@
 用户已保存的改动都按 id 对应。
 
 字段说明（与问答模板一致，便于复用编辑界面）：
-    id                 应用内唯一，`ctx.prompts.get("summarize")`
+    id                 应用内唯一，`ctx.prompts.get("summary")`
     kind               "action"（应用动作，只可编辑/恢复默认）
     name / icon        提示词管理里显示的名称与图标
     system_prompt      角色、领域边界、输出约束

@@ -43,7 +43,7 @@ class NotesPage(ListDetailPage):
         self._bind_shortcuts()
 
         # 文本面注册（§19 TA-2）：本页只声明「这段文字是什么」，
-        # 浮条 / 动作菜单 / 结果卡全由宿主装配——页面不再认识 AIPanel。
+        # 浮条 / 动作菜单 / 命令面板 / 结果卡全由宿主装配，页面只声明 TextSurface。
         # `_rev` 是内容的版本号，采纳前用它拦住「看结果的功夫里正文被换掉了」。
         self._rev = 0
         self._surface = NotesBodySurface(self)

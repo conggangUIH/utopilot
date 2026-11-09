@@ -3,14 +3,13 @@
 只放「每个应用都会用到」的东西，避免各写一套：
 
 - `MarkdownView`  Markdown 预览（与问答答案同一套渲染与主题色）
-- `AIPanel`       流式 AI 面板（停止 / 采用 / 复制 / 无模型引导）
 - `ListDetailPage` 左列表 + 右详情的两栏骨架
 - `FailurePage`   应用加载失败时的占位页
 """
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QApplication, QFrame, QHBoxLayout, QLabel, QListWidget,
-    QPushButton, QSizePolicy, QTextBrowser, QVBoxLayout, QWidget,
+    QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget,
+    QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .. import mdrender
@@ -94,193 +93,6 @@ class MarkdownView(QTextBrowser):
         return True
 
 
-class AIPanel(QFrame):
-    """流式 AI 结果面板。
-
-    交互（NS-6 / MM-4）：**不自动改写**正文，用户点「采用」才回写，
-    因此面板发出 `applied(text)`，由页面决定插入到光标还是替换。
-    """
-
-    applied = pyqtSignal(str)
-    second_applied = pyqtSignal(str)
-    closed = pyqtSignal()
-
-    def __init__(self, ctx: AppContext, parent=None, title="AI 助手",
-                 apply_text="采用", second_text=""):
-        super().__init__(parent)
-        self.setObjectName("AIPanel")
-        self.ctx = ctx
-        self._task = None
-        self._buf = ""
-        self._apply_text = apply_text
-
-        v = QVBoxLayout(self)
-        v.setContentsMargins(12, 10, 12, 10)
-        v.setSpacing(8)
-
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        self.title = QLabel(title, self, objectName="AIPanelTitle")
-        head.addWidget(self.title)
-        self.status = QLabel("", self, objectName="AppMeta")
-        head.addWidget(self.status)
-        head.addStretch(1)
-        self.config_btn = QPushButton("去配置模型", self, objectName="GhostMini")
-        self.config_btn.clicked.connect(lambda: self.ctx.open_page("models"))
-        self.config_btn.hide()
-        head.addWidget(self.config_btn)
-        self.stop_btn = QPushButton("停止", self, objectName="GhostMini")
-        self.stop_btn.clicked.connect(self.stop)
-        self.stop_btn.hide()
-        head.addWidget(self.stop_btn)
-        close_btn = QPushButton("✕", self, objectName="GhostMini")
-        close_btn.setToolTip("关闭 AI 面板")
-        close_btn.clicked.connect(self.dismiss)
-        head.addWidget(close_btn)
-        v.addLayout(head)
-
-        # 有些 AI 动作会把正文原样带回来（智能排版），正文里的 media/ 图片要能显示，
-        # 所以面板也拿应用数据目录当基准；拿不到就退化成占位说明。
-        self.view = MarkdownView(self, object_name="AIText",
-                                 base=getattr(ctx, "data_dir", None))
-        self.view.setMinimumHeight(84)
-        self.view.setMaximumHeight(210)
-        self.view.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
-        v.addWidget(self.view)
-
-        foot = QHBoxLayout()
-        foot.setSpacing(8)
-        self.apply_btn = QPushButton(apply_text, self, objectName="Primary")
-        self.apply_btn.setFixedHeight(28)
-        self.apply_btn.setEnabled(False)
-        self.apply_btn.clicked.connect(self._emit_apply)
-        foot.addWidget(self.apply_btn)
-        self.second_btn = QPushButton(second_text or "", self, objectName="GhostMini")
-        self.second_btn.setEnabled(False)
-        self.second_btn.clicked.connect(self._emit_second)
-        self.second_btn.setVisible(bool(second_text))
-        foot.addWidget(self.second_btn)
-        self.copy_btn = QPushButton("复制", self, objectName="GhostMini")
-        self.copy_btn.setEnabled(False)
-        self.copy_btn.clicked.connect(self._copy)
-        foot.addWidget(self.copy_btn)
-        foot.addStretch(1)
-        self.hint = QLabel("", self, objectName="AppMeta")
-        foot.addWidget(self.hint)
-        v.addLayout(foot)
-
-        self._flush_timer = QTimer(self)
-        self._flush_timer.setSingleShot(True)
-        self._flush_timer.setInterval(120)
-        self._flush_timer.timeout.connect(self._flush)
-        self.hide()
-
-    # ---------- 状态 ----------
-    @property
-    def is_busy(self) -> bool:
-        return bool(self._task and self._task.is_running)
-
-    def dismiss(self):
-        self.stop()
-        self.hide()
-        self.closed.emit()
-
-    # ---------- 请求 ----------
-    def run(self, system: str, prompt: str, app_id=None):
-        """发起一次 AI 加工。同一面板串行：新请求先停旧的（APP-R11）。"""
-        self.stop()
-        self._buf = ""
-        self.show()
-        self.raise_()
-        self.view.setPlainText("等待模型响应…")
-        self.status.setText("正在生成…")
-        self.hint.setText("")
-        self.apply_btn.setEnabled(False)
-        self.copy_btn.setEnabled(False)
-        self.second_btn.setEnabled(False)
-        self.stop_btn.show()
-        self.config_btn.hide()
-
-        messages = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
-
-        self._task = self.ctx.ai.run(messages, app_id=app_id or self.ctx.app_id)
-        self._task.delta.connect(self._on_delta)
-        self._task.done.connect(self._on_done)
-        self._task.failed.connect(self._on_failed)
-        self._task.start()
-
-    def stop(self):
-        if self._task and self._task.is_running:
-            self._task.stop()
-
-    # ---------- 内部 ----------
-    def _on_delta(self, text):
-        self._buf += text
-        if not self._flush_timer.isActive():
-            self._flush_timer.start()
-
-    def _flush(self):
-        self.view.setPlainText(self._buf)
-        bar = self.view.verticalScrollBar()
-        bar.setValue(bar.maximum())
-        self.status.setText(f"正在生成… {len(self._buf)} 字")
-
-    def _on_done(self, text, meta):
-        self._flush_timer.stop()
-        self._buf = text or self._buf
-        self.view.set_markdown(self._buf)
-        aborted = bool(meta.get("aborted"))
-        self.status.setText("已停止（内容保留）" if aborted else f"完成 · {len(self._buf)} 字")
-        self.stop_btn.hide()
-        ok = bool(self._buf.strip())
-        self.apply_btn.setEnabled(ok)
-        self.copy_btn.setEnabled(ok)
-        if self.second_btn.isVisible():
-            self.second_btn.setEnabled(ok)
-        self.hint.setText("" if ok else "模型没有返回内容")
-        if aborted:
-            self.hint.setText("已停止，可复制或采用已生成部分")
-
-    def _on_failed(self, err):
-        self._flush_timer.stop()
-        self.stop_btn.hide()
-        code = (err or {}).get("code", "")
-        self.view.setPlainText(f"{(err or {}).get('title', '请求失败')}\n\n"
-                               f"{(err or {}).get('body', '')}")
-        self.status.setText("")
-        self.apply_btn.setEnabled(False)
-        self.copy_btn.setEnabled(False)
-        self.second_btn.setEnabled(False)
-        self.config_btn.setVisible(code in AI_ACTIONS)
-        self.hint.setText("点右上角「去配置模型」" if code in AI_ACTIONS else "可稍后重试")
-
-    def _emit_apply(self):
-        if self._buf.strip():
-            self.applied.emit(self._buf)
-
-    def _emit_second(self):
-        if self._buf.strip():
-            self.second_applied.emit(self._buf)
-
-    def set_actions(self, apply_text=None, second_text=None):
-        """按动作改写按钮文案（如「插入到光标」/「追加到末尾」/「替换正文」）。"""
-        if apply_text is not None:
-            self.apply_btn.setText(apply_text)
-        if second_text is not None:
-            self.second_btn.setText(second_text)
-            self.second_btn.setVisible(bool(second_text))
-
-    def _copy(self):
-        if not self._buf:
-            return
-        QApplication.clipboard().setText(self._buf)
-        self.ctx.toast("已复制到剪贴板", "ok")
-        self.hint.setText("已复制")
-
-
 class ListDetailPage(QWidget):
     """左列表（300px，白底 + 一条分隔线）+ 右详情的共用骨架（NS-1 / MM-1）。"""
 
@@ -328,9 +140,6 @@ class ListDetailPage(QWidget):
         lab = QLabel(text, self, objectName="AppMeta")
         self.left_footer.addWidget(lab)
         return lab
-
-    def add_ai_panel(self, panel: AIPanel):
-        self.right_layout.addWidget(panel)
 
 
 class FailurePage(QWidget):
