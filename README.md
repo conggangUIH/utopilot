@@ -23,6 +23,7 @@ uTopilot/
 ├─ docs/                    # 【共享】需求 / 契约 / 架构
 │  ├─ PRD-uTopilot.md       #   产品需求文档 v3.48（唯一有效需求源）
 │  ├─ APP-PLATFORM.md       #   组件化应用平台契约（manifest / 内核 / 应用资产）
+│  ├─ AI-TEXT-ASSISTANT.md  #   AI 文字助手设计（surface / 动作 / 采纳，提案）
 │  ├─ ARCHITECTURE.md       #   工程架构与分层
 │  ├─ SHARED-CONTRACT.md    #   运行契约（Provider / 模板 / 主题 / 热键 / 存储）
 │  ├─ prompt-optimization.md#   内置模板提示词的逐条优化记录
@@ -54,6 +55,7 @@ uTopilot/
 - [文档索引](docs/README.md)
 - [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.48）
 - [组件化应用平台契约](docs/APP-PLATFORM.md)
+- [AI 文字助手设计](docs/AI-TEXT-ASSISTANT.md)（提案，待并入 PRD §19）
 - [工程架构](docs/ARCHITECTURE.md)
 - [共享契约](docs/SHARED-CONTRACT.md)
 
