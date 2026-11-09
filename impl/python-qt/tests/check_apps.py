@@ -29,6 +29,12 @@ from app.core import registry                        # noqa: E402
 from app.core.ai import AIGateway                    # noqa: E402
 from app.core.plugin import AppContext, Manifest, ManifestError  # noqa: E402
 from app.core.storage import app_data_dir            # noqa: E402
+from app.core.prompts import load_defaults           # noqa: E402
+from app.core.text_ai import (                       # noqa: E402
+    CATALOG, MODE_CLIPBOARD, SCOPE_DOCUMENT, SCOPE_PARAGRAPH, SCOPE_SELECTION,
+    EmptyInput, MissingPrompt, TextAssistant, TextHub, TextSurface,
+    UnknownAction, render_constraints, validate_constraints,
+)
 
 theme.apply(app, "light")
 
@@ -1707,6 +1713,163 @@ def test_image_display_limits():
     assert uikit._image_viewer is not None, "主窗口没装配图片查看器"
 
 
+# ---------------- [11] AI 文字助手（§19 / TA-1~TA-12） ----------------
+
+class _FakeSurface(TextSurface):
+    """自检用最小 surface：不触碰任何真实页面，只验证契约。"""
+
+    app_id = "notes"
+    surface_id = "check.body"
+    label = "检查正文"
+
+    def __init__(self, text="", selection="", block="", constraints=None, readonly=False):
+        self._t, self._s, self._b = text, selection, block
+        self._c = constraints or {}
+        self.readonly = readonly
+        self.applied = []
+        self.widget = object()
+
+    def text(self):
+        return self._t
+
+    def selection(self):
+        return self._s
+
+    def block(self):
+        return self._b
+
+    def constraints(self):
+        return self._c
+
+    def owns(self, widget):
+        return widget is self.widget
+
+    def apply(self, text, mode):
+        self.applied.append((text, mode))
+        return True
+
+
+def test_text_scope_fallback():
+    """TA-5：无选中只能退到光标段落，绝不退成全文。"""
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_scope.json")
+
+    s = _FakeSurface(text="全文", selection="选中一段", block="光标段落")
+    p = ta.plan(s, "polish")
+    assert p.body == "选中一段" and p.scope_used == SCOPE_SELECTION, p
+
+    s2 = _FakeSurface(text="全文", selection="", block="光标段落")
+    p2 = ta.plan(s2, "polish")
+    assert p2.body == "光标段落" and p2.scope_used == SCOPE_PARAGRAPH, p2
+
+    s3 = _FakeSurface(text="整篇正文", selection="", block="")
+    try:
+        ta.plan(s3, "polish")
+    except EmptyInput:
+        pass
+    else:
+        raise AssertionError("无选中且无段落时应拒绝，不能把整篇发出去")
+
+    p4 = ta.plan(s2, "format")
+    assert p4.body == "全文" and p4.scope_used == SCOPE_DOCUMENT, p4
+    # 选区里的 U+2029 段落符要换回换行，否则送给模型的是怪符号
+    s5 = _FakeSurface(text="全文", selection="第一段\u2029第二段")
+    assert ta.plan(s5, "polish").body == "第一段\n第二段"
+
+
+def test_text_readonly_downgrade():
+    """TA-8：只读文本的动作降级为 clipboard，且不调用 apply。"""
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_ro.json")
+    s = _FakeSurface(text="答案正文", selection="答案正文", readonly=True)
+    p = ta.plan(s, "polish")
+    assert p.mode == MODE_CLIPBOARD, p.mode
+    r = ta.adopt(p, "改写后的答案")
+    assert r["ok"] is False and not s.applied, "只读 surface 不该被写入"
+
+
+def test_text_constraints_render():
+    """TA-6：内容要求由应用声明，渲染成自然语言；未知键要能被发现。"""
+    txt = render_constraints(
+        {"tone": "克制、书面", "length": "不超过原文",
+         "format": "Markdown，保留标题与列表",
+         "must_keep": ["数字", "代码块"], "must_avoid": "「以下是」"},
+        "笔记正文")
+    for word in ("语气：克制、书面", "篇幅：不超过原文", "格式：Markdown",
+                 "必须保留：数字、代码块", "禁止出现：「以下是」", "笔记正文"):
+        assert word in txt, (word, txt)
+    assert render_constraints({}, "x") == ""
+    assert validate_constraints({"tone": "x", "color": "红"}) == ["color"]
+
+
+def test_text_action_prompts():
+    """TA-4：动作 id 必须与应用提示词一一对应，缺一条就显式报错。"""
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_prompt.json")
+
+    for app_id in ("notes", "memo"):
+        ids = [x["id"] for x in load_defaults(app_id) if x.get("kind") == "action"]
+        assert ids, f"{app_id} 没有动作类提示词"
+        for pid in ids:
+            if pid not in CATALOG:          # extract / tidy 这类应用专属动作
+                continue
+            s = _FakeSurface(text="正文", selection="选中的正文", block="光标段落")
+            s.app_id = app_id
+            p = ta.plan(s, pid)
+            assert p.messages and p.messages[-1]["content"].strip(), pid
+
+    s = _FakeSurface(text="正文", selection="正文", block="正文")
+    try:
+        ta.plan(s, "rewrite")               # notes 还没声明 rewrite 的提示词
+    except MissingPrompt:
+        pass
+    else:
+        raise AssertionError("动作缺提示词时必须报 MissingPrompt（否则等于没加工）")
+
+    try:
+        ta.plan(s, "根本不存在的动作")
+    except UnknownAction:
+        pass
+    else:
+        raise AssertionError("未知动作应报 UnknownAction")
+
+
+def test_text_journal():
+    """TA-11：采纳日志只记元数据，环形截断，不落原文。"""
+    path = config.DATA_DIR / "check_ta_log.json"
+    if path.exists():
+        path.unlink()
+    ta = TextAssistant(journal_path=path, journal_limit=2)
+    s = _FakeSurface(text="这段原文绝不能出现在日志里",
+                     selection="这段原文绝不能出现在日志里")
+    for _ in range(3):
+        p = ta.plan(s, "polish")
+        r = ta.adopt(p, "改写后的正文也不能进日志")
+        assert r["ok"] is True and r["logged"] is True
+
+    rows = ta.read_journal()
+    assert len(rows) == 2, rows
+    raw = path.read_text("utf-8")
+    assert "绝不能出现在日志里" not in raw and "改写后的正文" not in raw, "日志里出现了正文"
+    assert rows[-1]["action"] == "polish" and rows[-1]["adopted"] is True
+
+
+def test_text_hub():
+    """TA-2：surface 注册唯一、归属判定、非法声明被拦。"""
+    hub = TextHub()
+    s = _FakeSurface(text="x")
+    assert hub.attach(s)
+    assert hub.get("check.body") is s
+    assert hub.owner_of(s.widget) is s
+    assert hub.owner_of(object()) is None
+
+    assert not hub.attach(_FakeSurface()), "重复 surface_id 应被拒绝"
+    assert hub.problems, "重复注册没被记录成问题"
+
+    bad = _FakeSurface()
+    bad.surface_id = ""
+    assert not hub.attach(bad), "空 surface_id 应被拒绝"
+
+    assert hub.detach(s) and hub.get("check.body") is None
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -1761,6 +1924,13 @@ def main():
     check("图片尺寸上限与看原图", test_image_display_limits)
     print("[10] 复制与菜单")
     check("悬停复制角标与整段复制", test_copy_chips)
+    print("[11] AI 文字助手")
+    check("取文范围与段落降级", test_text_scope_fallback)
+    check("只读文本降级为复制", test_text_readonly_downgrade)
+    check("内容要求渲染", test_text_constraints_render)
+    check("动作与提示词一一对应", test_text_action_prompts)
+    check("采纳日志不记原文", test_text_journal)
+    check("surface 注册与归属", test_text_hub)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

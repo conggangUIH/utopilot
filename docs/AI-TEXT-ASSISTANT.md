@@ -1,7 +1,7 @@
 # AI 文字助手（AI-TEXT）
 
-> 版本：v0.1 草案（2026-11-09）
-> 状态：**设计提案**，尚未并入 PRD；确认后按 §12 的草案并入 PRD §19 并同步四处版本
+> 版本：v1.0（2026-11-09，P0 已落地）
+> 状态：**已并入 PRD §19**（v3.49）；内核契约 `core/text_ai.py` 已实现，交互壳 P1~P3 待做
 > 对应实现：`impl/python-qt/`
 > 关联：PRD §18 组件化应用平台、[APP-PLATFORM.md](APP-PLATFORM.md) §6 提示词、`app/core/ai.py`
 
@@ -219,12 +219,15 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | `polish` | 润色 | selection | replace | 用词、语病、口语化 | 原意、信息量、事实 |
 | `rewrite` | 重写 | selection | replace | 句式与结构，可指定风格 | 意图、关键事实 |
 | `continue` | 续写 | document | append | ——（只新增） | 原文一字不动，承接语气 |
-| `summarize` | 摘要 | document | insert | 压缩为要点 | 数字、结论、待办 |
+| `summary` | 摘要 | document | insert | 压缩为要点 | 数字、结论、待办 |
 | `translate` | 翻译 | selection | replace | 语言 | 专有名词、代码、链接 |
 
 **`polish` 与 `rewrite` 必须在提示词里划清边界**，否则模型输出几乎一样、用户分不清：
 前者只允许改表达（错别字、语病、口水词），后者允许改结构（拆分长句、调整顺序、
 换更正式的说法）。这条差异要写进各自的 system prompt，而不是靠名字暗示。
+
+动作 id 一律沿用应用里**已经发布过的写法**（`summary` 而不是 `summarize`）：提示词的用户
+差异按 id 存储，改 id 会让用户已经改过的提示词变成取不到的孤儿（PR-3）。
 
 `translate` 的目标语言来自应用设置（`text_ai.targetLang`，默认「跟随原文」→ 中英互译），
 不在动作里写死。
@@ -327,23 +330,24 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | `notes` | 删 `run_ai` / `_insert_ai` / `_replace_ai` / `ai_menu`，加 `NotesSurface` | 行为不变，动作从 4 个增至 6 个 |
 | `memo` | 同上，删自己那套 | 行为不变 |
 | `chat` | **P2 评估**：输入框是否注册（提问润色）与答案区只读 surface | 只读 surface 只出「复制/重写后复制」 |
-| `_template` / `scaffold_app.py` | 生成 surface 骨架 + 一个 `summarize` 示例动作 | 新应用自带 AI，不用写一行请求代码 |
+| `_template` / `scaffold_app.py` | 生成 surface 骨架 + 一个 `summary` 示例动作 | 新应用自带 AI，不用写一行请求代码 |
 | `tests/check_apps.py` | 增：action↔prompt 一一对应、surface_id 唯一、只读 surface 动作降级、apply 失败有兜底 | 自检项数增加并全绿 |
 
 ## 11. 分阶段路线
 
 | 阶段 | 内容 | 可验收的产出 | 不改什么 |
 |---|---|---|---|
-| **P0** | 契约与内核（`core/text_ai.py`）+ 自检 + 本文档并入 PRD | 自检通过，`notes` 仍走旧路径 | 不动 UI、不动应用 |
+| **P0** | 契约与内核（`core/text_ai.py`）+ 自检 + 本文档并入 PRD | ✅ 已完成：自检 41→47，`notes` 仍走旧路径 | 不动 UI、不动应用 |
 | **P1** | 宿主壳三件套（浮条 / 命令面板 / 结果卡），先只接 `notes` | 选中一段就能润色，原文不被自动改 | 不动 `memo`、不动问答 |
 | **P2** | 迁移 `memo`，补 `rewrite` / `translate`，脚手架生成 surface，`AIPanel` 转兼容 | 两个应用零重复代码，动作行为一致 | 不动提示词归属 |
 | **P3** | 原地 ghost text、采纳率面板、自定义动作（用户新增 template 类动作） | 能看到「哪个动作被采纳最多」 | 不动数据契约 |
 
 每阶段结束跑 `tests/check_apps.py` 并单独提交（项目约定：一个阶段一个 commit）。
 
-## 12. PRD 增补草案（§19）
+## 12. PRD §19 落点（已并入 v3.49）
 
-> 以下内容确认后并入 `docs/PRD-uTopilot.md`，版本 v3.49，并同步四处版本号。
+> 以下内容已并入 `docs/PRD-uTopilot.md` §19，并同步四处版本号（PRD 头、根 `README.md` 两处、
+> `docs/README.md`、`impl/python-qt/README.md`）。此处保留为设计说明，规则以 PRD 为准。
 
 ### §19 AI 文字助手（AI-TEXT）
 

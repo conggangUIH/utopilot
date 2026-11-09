@@ -25,6 +25,7 @@ from ..core import registry, uikit
 from ..core.ai import AIGateway
 from ..core.plugin import AppContext
 from ..core.prompts import PromptHub
+from ..core.text_ai import TextHub
 from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, ImageViewer, InputDialog, ProviderDialog
@@ -102,6 +103,8 @@ class MainWindow(FramelessWindow):
         # 内置问答排最前；组件应用按 manifest.order 升序；系统页固定在后。
         self.registry = registry.discover(logger=lambda t: _log_app_lines([t]))
         self.ai = getattr(controller, "ai", None) or AIGateway(self)
+        # 文字 surface 注册表：全场一份，应用经 AppContext 往里注册（§19 TA-2）
+        self.text_hub = TextHub()
         chat_entry = registry.AppEntry(
             manifest=registry.Manifest(
                 id="chat", name="问答", icon="💬", order=10,
@@ -177,6 +180,7 @@ class MainWindow(FramelessWindow):
             ai=self.ai,
             prompts=self.prompt_hub.store(app_id),
             settings=AppSettings(app_id),
+            text_ai=self.text_hub,
             _toast=self.toast,
             _open_page=lambda p: self.goto(p),
             _open_app_hub=self._open_app_hub_from_app,

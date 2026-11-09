@@ -1,0 +1,493 @@
+"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-12）。
+
+职责边界
+- **有**：取文范围解析（含 TA-5 的段落降级）、内容要求渲染、提示词取用与缺失判定、
+  只读降级、采纳记录；
+- **没有**：UI（浮条 / 命令面板 / 结果卡在 `app/ui`）、线程与路由（`AIGateway`）、
+  写入（应用自己的 `surface.apply`）。
+
+应用只声明一个 `TextSurface`（五个方法），不再自己拼 messages、不再自己建 AI 面板。
+动作是数据（`TextAction`），同一份声明同时喂给浮条、命令面板与快捷键。
+"""
+import json
+import time
+import weakref
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from .. import config
+from . import storage
+from .prompts import PromptStore
+
+# ---------------------------------------------------------------- 枚举
+SCOPE_SELECTION = "selection"
+SCOPE_PARAGRAPH = "paragraph"
+SCOPE_DOCUMENT = "document"
+SCOPES = (SCOPE_SELECTION, SCOPE_PARAGRAPH, SCOPE_DOCUMENT)
+
+MODE_REPLACE = "replace"
+MODE_INSERT = "insert"
+MODE_APPEND = "append"
+MODE_CLIPBOARD = "clipboard"
+MODES = (MODE_REPLACE, MODE_INSERT, MODE_APPEND, MODE_CLIPBOARD)
+
+# 内容要求的固定顺序与中文名（顺序即渲染顺序，不随 dict 插入序漂移）
+CONSTRAINT_LABELS = (
+    ("tone", "语气"),
+    ("length", "篇幅"),
+    ("language", "语言"),
+    ("format", "格式"),
+    ("must_keep", "必须保留"),
+    ("must_avoid", "禁止出现"),
+)
+CONSTRAINT_KEYS = tuple(k for k, _ in CONSTRAINT_LABELS)
+
+JOURNAL_MAX = 500
+
+
+# ---------------------------------------------------------------- 异常
+class AssistError(ValueError):
+    """文字助手的可预期拒绝：都带一句能直接展示给用户的 hint。"""
+
+    def __init__(self, message: str, hint: str = ""):
+        super().__init__(message)
+        self.message = message
+        self.hint = hint
+
+
+class UnknownAction(AssistError):
+    """动作 id 不在该 surface 的可用集里。"""
+
+
+class MissingPrompt(AssistError):
+    """动作没有对应的提示词 —— TA-4 要拦住的正是这种情况。"""
+
+
+class EmptyInput(AssistError):
+    """取文为空：没有选中、段落也是空的。"""
+
+
+# ---------------------------------------------------------------- 动作
+@dataclass(frozen=True)
+class TextAction:
+    """一个文本动作的声明（数据，不是按钮）。
+
+    `scope` 决定取哪段文本，`mode` 决定结果怎么写回。两者都不该由 UI 层临时决定，
+    否则同一个「润色」在浮条和菜单里会取到不同的范围。
+    """
+
+    id: str
+    label: str
+    alias: Tuple[str, ...] = ()
+    scope: str = SCOPE_SELECTION
+    mode: str = MODE_REPLACE
+    stream: bool = True
+    hint: str = ""
+
+    def __post_init__(self):
+        if not (self.id or "").strip():
+            raise ValueError("TextAction.id 不能为空")
+        if not (self.label or "").strip():
+            raise ValueError(f"TextAction[{self.id}] label 不能为空")
+        if self.scope not in SCOPES:
+            raise ValueError(f"TextAction[{self.id}] scope 非法：{self.scope!r}")
+        if self.mode not in MODES:
+            raise ValueError(f"TextAction[{self.id}] mode 非法：{self.mode!r}")
+
+    def matches(self, word: str) -> bool:
+        w = (word or "").strip().lower()
+        if not w:
+            return False
+        pool = (self.id, self.label) + tuple(self.alias)
+        return any(w in str(x).lower() for x in pool)
+
+
+# 跨应用通用的动作目录。
+# id 必须沿用历史上已经发布的写法（notes 用 format/polish/summary/continue），
+# 改 id 会让用户已经改过的提示词变成取不到的孤儿（PR-3 的差异存储按 id 对齐）。
+CATALOG: Dict[str, TextAction] = {a.id: a for a in (
+    TextAction("format", "智能排版", ("排版", "format"),
+               SCOPE_DOCUMENT, MODE_REPLACE,
+               hint="只调结构，信息不增不减"),
+    TextAction("polish", "润色", ("polish", "通顺", "改通顺"),
+               SCOPE_SELECTION, MODE_REPLACE,
+               hint="只改表达，保留原意与事实"),
+    TextAction("rewrite", "重写", ("rewrite", "换个说法", "改写"),
+               SCOPE_SELECTION, MODE_REPLACE,
+               hint="可改结构，保留意图与关键事实"),
+    TextAction("summary", "摘要", ("summarize", "总结", "提炼"),
+               SCOPE_DOCUMENT, MODE_INSERT,
+               hint="压缩为要点，插入到光标处"),
+    TextAction("continue", "续写", ("continue", "接着写", "往下写"),
+               SCOPE_DOCUMENT, MODE_APPEND,
+               hint="承接末尾继续写，原文不动"),
+    TextAction("translate", "翻译", ("translate", "译文"),
+               SCOPE_SELECTION, MODE_REPLACE,
+               hint="中英互译，专有名词与代码不动"),
+)}
+
+
+def catalog_actions() -> List[TextAction]:
+    """内置动作（按声明顺序，供浮条/命令面板渲染）。"""
+    return list(CATALOG.values())
+
+
+def resolve_action(surface, action) -> TextAction:
+    """把 id / 中文名 / TextAction 解析成该 surface 真正可用的动作。
+
+    先查 surface 自己声明的集合（应用专属动作如「提取待办」在这里），
+    再回退内置目录。找不到就抛 `UnknownAction`，绝不静默当成「原样返回」。
+    """
+    if isinstance(action, TextAction):
+        pool = surface.actions or tuple(CATALOG.values())
+        if action.id not in {a.id for a in pool}:
+            raise UnknownAction(
+                f"「{surface.label}」不支持动作「{action.label}」",
+                "换一个动作，或让应用补上这条动作声明")
+        return action
+
+    word = str(action or "").strip()
+    if not word:
+        raise UnknownAction("没有指定动作", "选择一个动作再试")
+
+    pool = list(surface.actions) if surface.actions else list(CATALOG.values())
+    for act in pool:
+        if act.id == word:
+            return act
+    for act in pool:
+        if act.matches(word):
+            return act
+    # 内置目录兜底：应用显式声明了 actions 时，内置动作依然可用（除非应用刻意收窄）
+    for act in CATALOG.values():
+        if act.id == word:
+            return act
+    for act in CATALOG.values():
+        if act.matches(word):
+            return act
+    raise UnknownAction(f"未知动作：{word}", "从动作列表里选一个")
+
+
+# ---------------------------------------------------------------- 文本表面
+class TextSurface:
+    """应用声明的文本上下文。子类只实现「这段文字是什么」。
+
+    只读 surface（问答答案、AI 生成结果）也能接入：动作会自动降级为
+    `clipboard`，结果只复制、不写回（TA-8）。
+    """
+
+    app_id = ""
+    surface_id = ""          # 全局唯一，形如 "notes.body"
+    label = ""               # 「笔记正文」
+    readonly = False
+    actions: Tuple[TextAction, ...] = ()   # 空 = 取内置目录全部
+
+    # ---------- 取文 ----------
+    def text(self) -> str:
+        """全文。"""
+        return ""
+
+    def selection(self) -> str:
+        """选中文本；没有选中返回空串（不要返回全文）。"""
+        return ""
+
+    def block(self) -> str:
+        """光标所在段落；拿不到返回空串。"""
+        return ""
+
+    # ---------- 语义 ----------
+    def constraints(self) -> Dict[str, Any]:
+        """内容要求：tone / length / language / format / must_keep / must_avoid。"""
+        return {}
+
+    def owns(self, widget) -> bool:
+        """这个 QWidget 是否属于本 surface（宿主据此决定浮条出现位置）。"""
+        return False
+
+    # ---------- 回写 ----------
+    def apply(self, text: str, mode: str) -> bool:
+        """把结果写回。只读 surface 不实现（返回 False）。"""
+        return False
+
+    # ---------- 自省 ----------
+    def available_actions(self) -> List[TextAction]:
+        return list(self.actions) if self.actions else list(CATALOG.values())
+
+
+def validate_surface(surface) -> List[str]:
+    """surface 声明是否合法；返回问题列表（空 = 通过）。"""
+    errs: List[str] = []
+    sid = str(getattr(surface, "surface_id", "") or "")
+    if not sid:
+        errs.append("surface_id 不能为空")
+    elif "." not in sid:
+        errs.append(f"surface_id 建议写成「应用.区域」：{sid}")
+    if not str(getattr(surface, "label", "") or "").strip():
+        errs.append(f"「{sid or '?'}」缺少 label")
+    if not str(getattr(surface, "app_id", "") or "").strip():
+        errs.append(f"「{sid or '?'}」缺少 app_id")
+    seen = set()
+    for act in getattr(surface, "actions", ()) or ():
+        if act.id in seen:
+            errs.append(f"「{sid}」动作 id 重复：{act.id}")
+        seen.add(act.id)
+    return errs
+
+
+# ---------------------------------------------------------------- 注册表
+class TextHub:
+    """surface 注册表 + 焦点归属判定。
+
+    宿主只持有它，不 import 任何具体 surface；应用通过 `AppContext.text_ai`
+    注册自己的 surface。用弱引用持有，页面销毁后不留悬挂引用。
+    """
+
+    def __init__(self):
+        self._refs: Dict[str, Any] = {}
+        self._strong: Dict[str, Any] = {}
+        self.problems: List[str] = []
+
+    # ---------- 生命周期 ----------
+    def attach(self, surface) -> bool:
+        errs = validate_surface(surface)
+        if errs:
+            self.problems.extend(errs)
+            return False
+        if surface.surface_id in self._live():
+            self.problems.append(f"surface_id 重复注册：{surface.surface_id}")
+            return False
+        try:
+            self._refs[surface.surface_id] = weakref.ref(surface)
+        except TypeError:                       # 定义了 __slots__ 且无 __weakref__
+            self._strong[surface.surface_id] = surface
+        return True
+
+    def detach(self, surface) -> bool:
+        sid = surface if isinstance(surface, str) else getattr(surface, "surface_id", "")
+        hit = self._refs.pop(sid, None) is not None
+        hit = self._strong.pop(sid, None) is not None or hit
+        return hit
+
+    def get(self, surface_id: str) -> Optional[TextSurface]:
+        return self._live().get(surface_id)
+
+    def all(self) -> List[TextSurface]:
+        return list(self._live().values())
+
+    def owner_of(self, widget) -> Optional[TextSurface]:
+        """焦点控件属于哪个 surface；没有就返回 None（宿主据此不弹浮条）。"""
+        if widget is None:
+            return None
+        for surface in self._live().values():
+            try:
+                if surface.owns(widget):
+                    return surface
+            except Exception:                  # noqa: BLE001 - 单个 surface 出错不该影响其它
+                continue
+        return None
+
+    def _live(self) -> Dict[str, TextSurface]:
+        out: Dict[str, TextSurface] = {}
+        for sid, ref in list(self._refs.items()):
+            obj = ref() if callable(ref) else None
+            if obj is None:
+                self._refs.pop(sid, None)
+            else:
+                out[sid] = obj
+        out.update(self._strong)
+        return out
+
+
+# ---------------------------------------------------------------- 取文与拼装
+def resolve_body(surface, scope: str) -> Tuple[str, str]:
+    """按 scope 取文；返回 `(正文, 实际使用的范围)`。
+
+    TA-5：`selection` 没有选中时只能退到**光标所在段落**，绝不退成全文——
+    用户选了一段却看到整篇被改，是这类功能最典型的事故。
+    """
+    if scope == SCOPE_DOCUMENT:
+        return (surface.text() or ""), SCOPE_DOCUMENT
+
+    if scope == SCOPE_PARAGRAPH:
+        blk = surface.block() or ""
+        if blk.strip():
+            return blk, SCOPE_PARAGRAPH
+        return (surface.selection() or ""), SCOPE_SELECTION
+
+    sel = (surface.selection() or "")
+    if sel.strip():
+        return _clean(sel), SCOPE_SELECTION
+    blk = surface.block() or ""
+    if blk.strip():
+        return blk, SCOPE_PARAGRAPH
+    return "", SCOPE_SELECTION
+
+
+def _clean(text: str) -> str:
+    """Qt 的选区用 U+2029 表示段落分隔，送模型前换回换行。"""
+    return (text or "").replace("\u2029", "\n")
+
+
+def validate_constraints(data: Optional[Dict[str, Any]]) -> List[str]:
+    """返回无法识别的内容要求键（自检用；运行期直接忽略，不阻断请求）。"""
+    if not isinstance(data, dict):
+        return ["内容要求必须是 dict"]
+    return [k for k in data.keys() if k not in CONSTRAINT_KEYS]
+
+
+def render_constraints(data: Optional[Dict[str, Any]], label: str = "") -> str:
+    """把内容要求渲染成一段自然语言（模型对自然语言的服从度高于 JSON）。"""
+    if not isinstance(data, dict) or not data:
+        return ""
+    rows: List[str] = []
+    for key, name in CONSTRAINT_LABELS:
+        val = data.get(key)
+        if val is None:
+            continue
+        if isinstance(val, (list, tuple, set)):
+            parts = [str(x).strip() for x in val if str(x).strip()]
+            if not parts:
+                continue
+            val = "、".join(parts)
+        val = str(val).strip()
+        if not val:
+            continue
+        rows.append(f"- {name}：{val}")
+    if not rows:
+        return ""
+    head = f"内容要求（由「{label}」声明，必须遵守）：" if label else "内容要求（必须遵守）："
+    return head + "\n" + "\n".join(rows)
+
+
+def assemble_system(base: str, surface, action: TextAction) -> str:
+    """system = 应用的提示词 + 应用声明的内容要求。"""
+    parts: List[str] = []
+    b = (base or "").strip()
+    if b:
+        parts.append(b)
+    c = render_constraints(surface.constraints(), surface.label)
+    if c:
+        parts.append(c)
+    return "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------- 一次加工
+@dataclass
+class AssistPlan:
+    """一次待执行的加工：取文、动作、拼好的 messages 都在这里，UI 只读。"""
+
+    surface: TextSurface
+    action: TextAction
+    body: str
+    scope_used: str
+    mode: str
+    messages: List[Dict[str, str]] = field(default_factory=list)
+    started_at: float = 0.0
+
+    @property
+    def chars_in(self) -> int:
+        return len(self.body)
+
+
+class TextAssistant:
+    """文字助手的执行链：取文 → 拼装 → 请求 → 采纳 → 记录。
+
+    不 import `app.ui`；不认识任何具体应用；不决定界面长什么样。
+    """
+
+    def __init__(self, gateway=None, journal_path=None, journal_limit: int = JOURNAL_MAX):
+        self.gateway = gateway
+        self.journal_path = Path(journal_path) if journal_path else (
+            Path(config.DATA_DIR) / "text_ai_log.json")
+        self.journal_limit = max(1, int(journal_limit))
+
+    # ---------- 计划 ----------
+    def plan(self, surface, action) -> AssistPlan:
+        act = resolve_action(surface, action)
+        body, used = resolve_body(surface, act.scope)
+        if not body.strip():
+            raise EmptyInput(
+                "没有可加工的文本",
+                "先选中一段文字，或把光标放在要改的那一段里")
+
+        store = PromptStore(surface.app_id)
+        if store.get(act.id) is None:
+            # `PromptStore.prompt()` 缺失时会静默退化成「正文原样发出」——
+            # 那等于点了按钮什么也没做。这里必须拦成显式错误（TA-4）。
+            raise MissingPrompt(
+                f"「{surface.label}」没有声明动作「{act.label}」的提示词",
+                f"在应用面板的提示词分区里补一条 id={act.id} 的动作")
+
+        p = store.prompt(act.id, body)
+        system = assemble_system(p["system"], surface, act)
+        messages: List[Dict[str, str]] = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": p["user"]})
+
+        mode = MODE_CLIPBOARD if surface.readonly else act.mode
+        return AssistPlan(surface=surface, action=act, body=body, scope_used=used,
+                          mode=mode, messages=messages)
+
+    # ---------- 请求 ----------
+    def start(self, plan: AssistPlan, gateway=None):
+        gw = gateway or self.gateway
+        if gw is None:
+            raise RuntimeError("TextAssistant 没有可用的 AIGateway")
+        plan.started_at = time.monotonic()
+        task = gw.run(plan.messages, app_id=plan.surface.app_id)
+        task.start()
+        return task
+
+    # ---------- 采纳 ----------
+    def adopt(self, plan: AssistPlan, text: str) -> Dict[str, Any]:
+        """写回并记账。只读 surface 不写（mode 已是 clipboard，由壳负责复制）。"""
+        text = text or ""
+        ok = False
+        error = ""
+        if plan.surface.readonly:
+            error = "只读文本不写回"
+        elif not text.strip():
+            error = "结果为空"
+        else:
+            try:
+                ok = bool(plan.surface.apply(text, plan.mode))
+                if not ok:
+                    error = "应用拒绝写入"
+            except Exception as e:              # noqa: BLE001 - 写入失败要有落点，不能抛给 UI
+                error = f"{type(e).__name__}: {e}"
+
+        ms = int((time.monotonic() - plan.started_at) * 1000) if plan.started_at else 0
+        logged = self._append({
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "app": plan.surface.app_id,
+            "surface": plan.surface.surface_id,
+            "action": plan.action.id,
+            "scope": plan.scope_used,
+            "chars_in": plan.chars_in,
+            "chars_out": len(text),
+            "ms": ms,
+            "adopted": ok,
+            "mode": plan.mode,
+        })
+        return {"ok": ok, "mode": plan.mode, "chars_out": len(text),
+                "error": error, "logged": logged}
+
+    # ---------- 日志（只记元数据，不记原文） ----------
+    def read_journal(self) -> List[Dict[str, Any]]:
+        try:
+            raw = json.loads(Path(self.journal_path).read_text("utf-8"))
+        except Exception:                       # noqa: BLE001 - 缺失/畸形都当空表
+            return []
+        return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+
+    def _append(self, rec: Dict[str, Any]) -> bool:
+        try:
+            data = self.read_journal()
+            data.append(rec)
+            data = data[-self.journal_limit:]
+            storage.atomic_write(self.journal_path,
+                                 json.dumps(data, ensure_ascii=False, indent=1))
+            return True
+        except Exception:                       # noqa: BLE001 - 记账失败不影响采纳结果
+            return False

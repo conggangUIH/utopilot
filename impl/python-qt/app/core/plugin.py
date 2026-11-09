@@ -79,6 +79,7 @@ class AppContext:
     ai: Any                                   # core.ai.AIGateway
     prompts: Any = None                       # core.prompts.PromptStore（按 app_id 隔离）
     settings: Any = None                      # core.settings.AppSettings（按 app_id 隔离）
+    text_ai: Any = None                       # core.text_ai.TextHub（文本 surface 注册表，§19）
     _toast: Optional[Callable[[str, str], None]] = None
     _open_page: Optional[Callable[[str], None]] = None
     _open_app_hub: Optional[Callable[[str, int], None]] = None
@@ -93,6 +94,10 @@ class AppContext:
         if self.settings is None:
             from .settings import AppSettings
             self.settings = AppSettings(self.app_id)
+        # 文字 surface 注册表同样自建：宿主注入时全场共用一份（§19 TA-2）
+        if self.text_ai is None:
+            from .text_ai import TextHub
+            self.text_ai = TextHub()
 
     # ---------- 宿主能力 ----------
     def toast(self, text: str, kind: str = "info"):
