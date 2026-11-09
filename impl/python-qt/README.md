@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.53，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.54，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -154,6 +154,7 @@ self.ai.run(p["system"], p["user"])           # 交给 AI 网关
 用户把 `{{input}}` 删了 → 正文自动追加到末尾。**所以 AI 按钮不会因为提示词被删而失效。**
 
 用户改动只存**差异**到 `data/apps/<id>/prompts.json`，出厂更新后未被改动的项自动跟上；面板里有「恢复默认」。
+组件应用的面板还能「＋ 新增动作」：填名称 / 作用范围 / 结果处理，条目同样落在 `custom` 段并带 `action_scope` / `action_mode`；内核把它解析成 `TextAction`，✨ 菜单、浮条「更多」与命令面板共用同一份列表（§19 TA-17）。
 
 ### 应用的设置（`settings.py`）
 
@@ -205,7 +206,7 @@ DEFAULTS = [
 
 ## 自检
 
-组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板 / 就地建议 / 采纳率统计，共 68 项）：
+组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板 / 就地建议 / 采纳率统计 / 用户自建动作，共 74 项）：
 
 ```bat
 .venv\Scripts\python.exe tests\check_apps.py

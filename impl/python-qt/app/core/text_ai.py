@@ -1,8 +1,8 @@
-"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-16）。
+"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-17）。
 
 职责边界
 - **有**：取文范围解析（含 TA-5 的段落降级）、内容要求渲染、提示词取用与缺失判定、
-  只读降级、采纳记录与只读聚合；
+  只读降级、用户自建动作解析、采纳记录与只读聚合；
 - **没有**：UI（浮条 / 命令面板 / 结果卡 / 统计卡在 `app/ui`）、线程与路由（`AIGateway`）、
   写入（应用自己的 `surface.apply`）。
 
@@ -18,19 +18,20 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .. import config
 from . import storage
-from .prompts import PromptStore
+from .prompts import (ACTION_MODES, ACTION_SCOPES, CUSTOM_ACTION_PREFIX,
+                      KIND_ACTION, PromptStore)
 
 # ---------------------------------------------------------------- 枚举
 SCOPE_SELECTION = "selection"
 SCOPE_PARAGRAPH = "paragraph"
 SCOPE_DOCUMENT = "document"
-SCOPES = (SCOPE_SELECTION, SCOPE_PARAGRAPH, SCOPE_DOCUMENT)
+SCOPES = ACTION_SCOPES
 
 MODE_REPLACE = "replace"
 MODE_INSERT = "insert"
 MODE_APPEND = "append"
 MODE_CLIPBOARD = "clipboard"
-MODES = (MODE_REPLACE, MODE_INSERT, MODE_APPEND, MODE_CLIPBOARD)
+MODES = ACTION_MODES
 
 # 内容要求的固定顺序与中文名（顺序即渲染顺序，不随 dict 插入序漂移）
 CONSTRAINT_LABELS = (
@@ -133,14 +134,47 @@ def catalog_actions() -> List[TextAction]:
     return list(CATALOG.values())
 
 
-def resolve_action(surface, action) -> TextAction:
+def parse_custom_actions(items) -> List[TextAction]:
+    """把提示词仓库里的用户自建动作条目解析成 `TextAction`（TA-17 / DT-14）。
+
+    这是一道**入口侧校验**：手工改坏的 JSON、缺字段、非法枚举、与出厂动作
+    撞 id 的条目一律跳过，绝不生成点了没反应的按钮（ERR-R4）。
+    """
+    out: List[TextAction] = []
+    seen = set()
+    for it in items or ():
+        if not isinstance(it, dict) or it.get("isBuiltin"):
+            continue
+        if str(it.get("kind") or "") != KIND_ACTION:
+            continue
+        pid = str(it.get("id") or "").strip()
+        scope = str(it.get("action_scope") or "")
+        mode = str(it.get("action_mode") or "")
+        if (not pid.startswith(CUSTOM_ACTION_PREFIX) or pid in CATALOG
+                or pid in seen or scope not in SCOPES or mode not in MODES):
+            continue
+        label = str(it.get("name") or "").strip() or pid
+        hint = str(it.get("output_schema_hint") or "").strip()
+        try:
+            out.append(TextAction(pid, label, (label, "自建"), scope, mode,
+                                 hint=hint or "用户自建动作"))
+        except ValueError:
+            continue
+        seen.add(pid)
+    return out
+
+
+def resolve_action(surface, action, extra: Iterable[TextAction] = ()) -> TextAction:
     """把 id / 中文名 / TextAction 解析成该 surface 真正可用的动作。
 
     先查 surface 自己声明的集合（应用专属动作如「提取待办」在这里），
-    再回退内置目录。找不到就抛 `UnknownAction`，绝不静默当成「原样返回」。
+    再回退内置目录。`extra` 是内核从提示词仓库解析出的用户自建动作（TA-17）：
+    它与出厂动作共用同一条执行链，不另开一条分支。
+    找不到就抛 `UnknownAction`，绝不静默当成「原样返回」。
     """
+    pool = (list(surface.actions) if surface.actions else list(CATALOG.values()))
+    pool += list(extra or ())
     if isinstance(action, TextAction):
-        pool = surface.actions or tuple(CATALOG.values())
         if action.id not in {a.id for a in pool}:
             raise UnknownAction(
                 f"「{surface.label}」不支持动作「{action.label}」",
@@ -150,8 +184,6 @@ def resolve_action(surface, action) -> TextAction:
     word = str(action or "").strip()
     if not word:
         raise UnknownAction("没有指定动作", "选择一个动作再试")
-
-    pool = list(surface.actions) if surface.actions else list(CATALOG.values())
     for act in pool:
         if act.id == word:
             return act
@@ -446,20 +478,29 @@ class TextAssistant:
             self._stores[aid] = store
         return store
 
-    def actions_for(self, surface) -> List[TextAction]:
-        """本次真正能用的动作 = surface 声明（或内置目录）∩ 该应用真有提示词的。
+    def custom_actions(self, surface) -> List[TextAction]:
+        """该应用的用户自建动作（读盘失败按空表，不影响出厂动作）。"""
+        try:
+            return parse_custom_actions(self.store_for(surface).items("action"))
+        except Exception:                       # noqa: BLE001
+            return []
 
-        TA-4 的入口侧版本：只声明了 4 条提示词的笔记应用，不该在浮条上摆出
-        6 个按钮让其中两个一点就报错。过滤放在内核，新应用不用做任何对齐工作。
+    def actions_for(self, surface) -> List[TextAction]:
+        """本次真正能用的动作 = (surface 声明或内置目录 + 用户自建动作) ∩ 真有提示词。
+
+        TA-4 / TA-13 的入口侧版本：只声明了 4 条提示词的应用，不该在浮条上
+        摆出 6 个按钮；用户自建动作也走同一份过滤（TA-17）。过滤放在内核，
+        浮条 / ✨ 菜单 / 命令面板 / 计划执行不用各写一遍。
         """
-        pool = surface.available_actions()
         store = self.store_for(surface)
         try:
             # 一次 `items()` 取全表，不要逐条 `get()`：后者每条都重新读一遍盘，
             # 而这段代码在「鼠标一选中」就执行。
-            have = {x["id"] for x in store.items("action")}
+            items = store.items("action")
+            have = {x["id"] for x in items if isinstance(x, dict)}
         except Exception:                      # noqa: BLE001 - 读不出来就退回声明本身
-            return list(pool)
+            return list(surface.available_actions())
+        pool = list(surface.available_actions()) + parse_custom_actions(items)
         return [a for a in pool if a.id in have]
 
     def ghost_action_for(self, surface):
@@ -478,7 +519,7 @@ class TextAssistant:
 
     # ---------- 计划 ----------
     def plan(self, surface, action) -> AssistPlan:
-        act = resolve_action(surface, action)
+        act = resolve_action(surface, action, extra=self.custom_actions(surface))
         body, used = resolve_body(surface, act.scope)
         if not body.strip():
             raise EmptyInput(
@@ -559,6 +600,7 @@ class TextAssistant:
             "app": plan.surface.app_id,
             "surface": plan.surface.surface_id,
             "action": plan.action.id,
+            "action_label": plan.action.label,
             "scope": plan.scope_used,
             "chars_in": plan.chars_in,
             "chars_out": len(text),
@@ -598,6 +640,7 @@ class TextAssistant:
         ms_sum = chars_sum = 0
         by_action: Dict[str, List[int]] = {}
         by_app: Dict[str, List[int]] = {}
+        action_labels: Dict[str, str] = {}
         last_ts = ""
 
         def num(v) -> int:
@@ -617,6 +660,9 @@ class TextAssistant:
                 last_ts = ts
             aid = str(r.get("action") or "")
             app = str(r.get("app") or "")
+            label = str(r.get("action_label") or "").strip()
+            if label and aid and aid not in action_labels:
+                action_labels[aid] = label
             a = by_action.setdefault(aid, [0, 0])
             a[0] += 1
             a[1] += ok
@@ -632,8 +678,10 @@ class TextAssistant:
                     "rate": (yes / n if n else None),
                 }
                 if with_label:
-                    # 应用自定义动作（P3-3）不在内置目录里，显示 id 本身即可。
-                    item["label"] = CATALOG[key].label if key in CATALOG else key
+                    # 用户自建动作优先显示用户起的名字；旧日志没有 label 字段时
+                    # 退回内置目录，再退回 id（DT-12：日志不含任何正文片段）。
+                    item["label"] = (action_labels.get(key)
+                                     or (CATALOG[key].label if key in CATALOG else key))
                 out.append(item)
             return sorted(out, key=lambda x: (-x["total"], x["id"]))
 

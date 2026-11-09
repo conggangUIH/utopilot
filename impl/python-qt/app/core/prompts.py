@@ -18,8 +18,11 @@
 设计约束：
 - 出厂默认由应用在 `app/apps/<id>/prompts.py::DEFAULTS` 声明，本模块只读取；
 - 用户改动只存**差异**（overrides），升级出厂文案后未被改过的项自动跟着升级；
-- 动作类提示词（`kind="action"`）不允许删除或新增 —— 页面上的 AI 按钮是代码
-  写死的，凭空多一条会变成「点了没用的死条目」；只允许编辑与恢复默认。
+- **出厂**动作类提示词（`kind="action"`）不允许删除 / 新增 / 改 id：页面上的 AI 按钮
+  是代码写死的，凭空多一条会变成「点了没用的死条目」；只允许编辑与恢复默认。
+- 例外（v3.54 / TA-17）：用户自建动作落在 `custom` 段，须带 `action_scope` /
+  `action_mode`、id 以 `custom_` 开头；内核解析成 `TextAction` 后才进入动作入口，
+  所以不会变成死按钮。可新增、可编辑、可删除。
 """
 import importlib
 from typing import Any, Dict, List, Optional
@@ -27,6 +30,12 @@ from typing import Any, Dict, List, Optional
 CHAT = "chat"
 KIND_TEMPLATE = "template"
 KIND_ACTION = "action"
+
+# 用户自建动作的声明字段（单一真源：text_ai.py 直接引用这三组常量，
+# 避免两处各写一份枚举后悄悄漂移）。
+CUSTOM_ACTION_PREFIX = "custom_"
+ACTION_SCOPES = ("selection", "paragraph", "document")
+ACTION_MODES = ("replace", "insert", "append", "clipboard")
 
 # 合并后对外的统一字段（store.templates 的字段名保持一致，避免双份结构）
 FIELDS = ("system_prompt", "user_template", "output_schema_hint")
@@ -63,6 +72,9 @@ def _norm(raw: Dict[str, Any], app_id: str, builtin: bool, overridden: bool = Fa
         "output_schema_hint": raw.get("output_schema_hint") or "",
         "isBuiltin": bool(builtin),
         "overridden": bool(overridden),
+        # 自建动作的作用范围 / 结果处理（TA-17）；普通提示词为空串。
+        "action_scope": str(raw.get("action_scope") or ""),
+        "action_mode": str(raw.get("action_mode") or ""),
     }
 
 
@@ -197,7 +209,8 @@ class PromptStore:
         """保存一条提示词。
 
         - 出厂项：只把与出厂不同的字段写入 overrides（改回原样即等同恢复默认）；
-        - 动作类：只能改已有项，不允许新增（避免死条目）；
+        - 出厂动作：只能改已有项，不允许新增（避免死条目）；
+        - 用户自建动作：写入 custom，必须带合法的 scope / mode（TA-17 / DT-14）；
         - 问答模板：走 `store.upsert_template`，与旧数据结构保持一致。
         """
         pid = str(item.get("id") or "").strip()
@@ -210,15 +223,27 @@ class PromptStore:
         raw = self._raw()
         base = next((x for x in self.builtins() if x["id"] == pid), None)
         if base is None:
-            if str(item.get("kind") or KIND_TEMPLATE) == KIND_ACTION:
-                raise ValueError("动作类提示词由应用声明，不支持新增")
+            kind = str(item.get("kind") or KIND_TEMPLATE)
+            old = next((x for x in raw["custom"] if x.get("id") == pid), {}) or {}
+            if kind == KIND_ACTION:
+                # 编辑表单不一定回传声明字段（PromptForm 只认识文案）：
+                # 从已存条目补全，避免保存一次之后动作就"消失"。
+                scope = str(item.get("action_scope") or old.get("action_scope") or "")
+                mode = str(item.get("action_mode") or old.get("action_mode") or "")
+                if (not pid.startswith(CUSTOM_ACTION_PREFIX)
+                        or scope not in ACTION_SCOPES or mode not in ACTION_MODES):
+                    raise ValueError(
+                        "自定义动作需要 custom_ 开头的 id，以及合法的作用范围 / 结果处理")
             entry = {
-                "id": pid, "kind": item.get("kind") or KIND_TEMPLATE,
+                "id": pid, "kind": kind,
                 "name": item.get("name") or "未命名提示词",
                 "icon": item.get("icon") or "✨",
             }
             for k in FIELDS:
                 entry[k] = item.get(k) or ("" if k != "user_template" else "{{input}}")
+            if kind == KIND_ACTION:
+                entry["action_scope"] = scope
+                entry["action_mode"] = mode
             raw["custom"] = [x for x in raw["custom"] if x.get("id") != pid] + [entry]
         else:
             diff = {}
@@ -257,9 +282,12 @@ class PromptStore:
         return self.get(pid) or {}
 
     def remove(self, pid: str) -> bool:
-        """删除。出厂项不删（改回默认请用 `restore`），动作类一律不删。"""
+        """删除。出厂项与出厂动作不删；用户自建动作可删（TA-17）。"""
         it = self.get(pid)
-        if it is None or it.get("isBuiltin") or it.get("kind") == KIND_ACTION:
+        if it is None or it.get("isBuiltin"):
+            return False
+        if (it.get("kind") == KIND_ACTION
+                and not str(it.get("id") or "").startswith(CUSTOM_ACTION_PREFIX)):
             return False
         if self.app_id == CHAT:
             from .. import store

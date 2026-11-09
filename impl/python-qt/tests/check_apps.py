@@ -2595,6 +2595,212 @@ def test_text_stats_confirm_and_theme():
         th.apply(app, "light")
 
 
+# ---------------------------------------------------------------- 用户自建动作（TA-17）
+CUSTOM_APP = "custom_probe"
+
+
+def _custom_store():
+    """独立应用 id：用例不碰 notes / memo 的提示词文件，避免污染既有断言。"""
+    from app.core.prompts import PromptStore
+    st = PromptStore(CUSTOM_APP)
+    st.doc.save({"overrides": {}, "custom": []})
+    return st
+
+
+def _custom_item(pid="custom_table", name="改成表格", scope="selection",
+                 mode="replace", **kw):
+    d = {"id": pid, "kind": "action", "name": name, "icon": "✨",
+         "system_prompt": "把正文整理成 Markdown 表格", "user_template": "{{input}}",
+         "output_schema_hint": "", "action_scope": scope, "action_mode": mode}
+    d.update(kw)
+    return d
+
+
+def test_custom_action_store_roundtrip():
+    """DT-14：自建动作声明要能往返，坏数据拒收，编辑不丢声明，删除只删用户项。"""
+    from app.core.prompts import PromptStore
+    st = _custom_store()
+    st.save(_custom_item())
+    it = st.get("custom_table")
+    assert it and it["action_scope"] == "selection" and it["action_mode"] == "replace"
+    assert it["isBuiltin"] is False and it["kind"] == "action"
+    assert "custom_table" in {x["id"] for x in st.items("action")}
+
+    # 模拟编辑区只回传文案字段（PromptForm.collect 不认识 scope/mode）
+    st.save({"id": "custom_table", "kind": "action", "name": "改成表格 v2",
+             "system_prompt": "新文案", "user_template": "{{input}}"})
+    it2 = st.get("custom_table")
+    assert it2["name"] == "改成表格 v2"
+    assert it2["action_scope"] == "selection" and it2["action_mode"] == "replace", it2
+
+    for bad in (_custom_item(pid="custom_bad", mode=""),
+                _custom_item(pid="custom_bad", scope="whole"),
+                _custom_item(pid="custom_bad", mode="delete"),
+                _custom_item(pid="polish")):
+        try:
+            st.save(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"非法声明不该落盘：{bad}")
+    assert st.get("custom_bad") is None and st.get("polish") is None
+
+    assert st.remove("custom_table") is True
+    assert st.get("custom_table") is None
+    assert PromptStore("notes").remove("polish") is False, "出厂动作仍不可删"
+
+
+def test_custom_action_kernel_pool():
+    """TA-17：内核解析坏条目不成死按钮，动作按应用隔离。"""
+    from app.core.text_ai import parse_custom_actions
+    good = _custom_item()
+    raw = [
+        dict(good, isBuiltin=False),
+        {"id": "custom_bad", "kind": "action", "isBuiltin": False,
+         "action_scope": "selection"},                       # 缺 mode
+        dict(_custom_item(pid="custom_what", scope="whole"), isBuiltin=False),
+        dict(_custom_item(pid="custom_why", mode="delete"), isBuiltin=False),
+        dict(_custom_item(pid="polish"), isBuiltin=False),  # 撞出厂 id / 前缀
+        dict(good, id="custom_builtin", isBuiltin=True),    # 出厂项不进自建池
+        None, "not-a-dict",
+    ]
+    acts = parse_custom_actions(raw)
+    assert [a.id for a in acts] == ["custom_table"], [a.id for a in acts]
+    assert acts[0].label == "改成表格" and acts[0].scope == SCOPE_SELECTION
+
+    st = _custom_store()
+    st.save(good)
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_custom_pool.json")
+    s = _FakeSurface(text="全文", selection="选中", block="段落")
+    s.app_id = CUSTOM_APP
+    assert [a.id for a in ta.actions_for(s)] == ["custom_table"]
+    n = _FakeSurface(text="全文", selection="选中", block="段落")
+    n.app_id = "notes"
+    assert "custom_table" not in [a.id for a in ta.actions_for(n)], "动作不能跨应用串味"
+
+
+def test_custom_action_plan_and_apply():
+    """自建动作走同一条 plan/start/adopt 链：声明决定范围与回写，只读自动降级。"""
+    import json
+    st = _custom_store()
+    st.save(_custom_item(scope="document", mode="append"))
+    path = config.DATA_DIR / "check_custom_plan.json"
+    if path.exists():
+        path.unlink()
+    ta = TextAssistant(journal_path=path)
+
+    s = _FakeSurface(text="全文内容", selection="选中", block="段落")
+    s.app_id = CUSTOM_APP
+    p = ta.plan(s, "custom_table")
+    assert p.action.label == "改成表格" and p.scope_used == SCOPE_DOCUMENT
+    assert p.mode == "append" and p.body == "全文内容"
+    assert "全文内容" in p.messages[-1]["content"]
+    assert "把正文整理成" in p.messages[0]["content"], p.messages[0]
+    assert ta.plan(s, "改成表格").action.id == "custom_table", "中文名也要能解析"
+
+    r = ta.adopt(p, "表格结果")
+    assert r["ok"] is True and r["mode"] == "append"
+    assert s.applied == [("表格结果", "append")], s.applied
+    raw = path.read_text("utf-8")
+    log = json.loads(raw)
+    assert log[0]["action_label"] == "改成表格", log[0]
+    assert "全文内容" not in raw and "表格结果" not in raw, "日志不记原文"
+
+    ro = _FakeSurface(text="全文内容", selection="选中", block="段落", readonly=True)
+    ro.app_id = CUSTOM_APP
+    assert ta.plan(ro, "custom_table").mode == MODE_CLIPBOARD
+
+    try:
+        ta.plan(s, "custom_missing")
+    except UnknownAction:
+        pass
+    else:
+        raise AssertionError("没写提示词的动作必须报 UnknownAction")
+
+
+def test_custom_action_menu_and_palette():
+    """TA-17：✨ 菜单、浮条动作池与命令面板都读同一份 actions_for。"""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QWidget
+    from app.ui.assist import AssistHost
+
+    st = _custom_store()
+    st.save(_custom_item())
+    win = QWidget()
+    win.resize(900, 600)
+    s = _FakeSurface(text="全文", selection="选中", block="段落")
+    s.app_id = CUSTOM_APP
+    s.surface_id = "custom_probe.body"
+    s.label = "自检正文"
+    hub = TextHub()
+    assert hub.attach(s)
+    host = AssistHost(win, hub=hub,
+                      assistant=TextAssistant(
+                          journal_path=config.DATA_DIR / "check_custom_host.json"))
+    try:
+        acts = host.actions_for(s)
+        assert [a.id for a in acts] == ["custom_table"], [a.id for a in acts]
+        menu = host.menu_for(s.widget(), win)
+        assert [a.data() for a in menu.actions()] == ["custom_table"]
+        host.palette.show_for(s, [s], acts)
+        labels = [host.palette.list.item(i).data(Qt.UserRole + 1)
+                  for i in range(host.palette.list.count())]
+        assert labels == ["改成表格"], labels
+        # 搜索别名同样命中自建动作
+        host.palette.search.setText("改成表格")
+        host.palette._filter("改成表格")
+        assert host.palette.list.count() == 1
+    finally:
+        host.detach()
+        hub.detach(s)
+
+
+def test_custom_action_dialog_and_hub():
+    """表单校验 + 组件应用才有「＋ 新增动作」，列表标出「自建动作」。"""
+    from PyQt5.QtWidgets import QPushButton
+    from app.core.prompts import PromptStore
+    from app.core.settings import AppSettings
+    from app.ui.app_hub import AppHubPanel
+    from app.ui.prompt_dialog import CustomActionDialog
+
+    dlg = CustomActionDialog()
+    dlg.accept()
+    assert dlg.result() != 1, "名称为空不该创建"
+    dlg.name.setText("改成表格")
+    dlg.accept()
+    assert dlg.result() != 1, "动作要求为空不该创建"
+    dlg.req.setPlainText("把文本改成表格")
+    dlg.accept()
+    v = dlg.values()
+    assert dlg.result() == 1 and v["name"] == "改成表格"
+    assert v["scope"] == "selection" and v["mode"] == "replace", v
+
+    st = _custom_store()
+    panel = AppHubPanel("自检应用", "🧩", st, AppSettings(CUSTOM_APP),
+                        app_data_dir(CUSTOM_APP))
+    assert "＋ 新增动作" in [b.text() for b in panel.findChildren(QPushButton)]
+    st.save(_custom_item())
+    panel._reload_prompts()
+    labels = [panel.list.item(i).text() for i in range(panel.list.count())]
+    assert any("改成表格" in x and "自建动作" in x for x in labels), labels
+
+    chat = AppHubPanel("问答", "💬", PromptStore("chat"), AppSettings("chat"),
+                       app_data_dir("chat"), is_chat=True)
+    assert "＋ 新增动作" not in [b.text() for b in chat.findChildren(QPushButton)],         "问答是模板应用，不该出现自建动作入口"
+
+
+def test_custom_action_stats_label():
+    """统计卡显示用户起的名字；旧日志没有 label 字段时照常回退 id。"""
+    ta, _path = _stats_case()
+    ta._append(dict(_rec("custom_table", True), action_label="改成表格"))
+    ta._append(dict(_rec("custom_table", False), action_label="改成表格"))
+    row = next(x for x in ta.stats()["by_action"] if x["id"] == "custom_table")
+    assert row["label"] == "改成表格" and row["total"] == 2 and row["rate"] == 0.5, row
+    ta._append(_rec("extract", True))
+    old = next(x for x in ta.stats()["by_action"] if x["id"] == "extract")
+    assert old["label"] == "extract", "旧日志缺 label 不该炸"
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -2680,6 +2886,13 @@ def main():
     check("清空后统计归零且可续写", test_text_stats_clear)
     check("设置页统计卡渲染与不裁字", test_text_stats_card_renders)
     check("清空二次确认与主题换色", test_text_stats_confirm_and_theme)
+    print("[15] 用户自建动作（TA-17）")
+    check("自建动作声明往返与非法回退", test_custom_action_store_roundtrip)
+    check("内核解析与跨应用隔离", test_custom_action_kernel_pool)
+    check("执行链、只读降级与日志标签", test_custom_action_plan_and_apply)
+    check("菜单与命令面板同源", test_custom_action_menu_and_palette)
+    check("表单校验与应用面板入口", test_custom_action_dialog_and_hub)
+    check("统计显示用户起的动作名", test_custom_action_stats_label)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

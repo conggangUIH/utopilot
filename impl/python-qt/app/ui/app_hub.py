@@ -9,6 +9,7 @@
 宿主负责「换视图 + 顶部搜索框 + 返回去哪」，本模块只管面板自己。分区用一排可选中的
 幽灵按钮（QTabWidget 没有主题化样式，会退回系统原生外观，违反 TH-6）。
 """
+import uuid
 from pathlib import Path
 
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
@@ -19,7 +20,7 @@ from PyQt5.QtWidgets import (
 
 from .app_settings import SettingsForm
 from .dialogs import ConfirmDialog
-from .prompt_dialog import PromptForm
+from .prompt_dialog import CustomActionDialog, PromptForm
 from .widgets import ElideLabel, safe_icon
 
 PARTS = ("设置", "提示词", "数据")
@@ -190,8 +191,15 @@ class AppHubPanel(QWidget):
             b_new = QPushButton("＋ 新建模板", left, objectName="GhostMini")
             b_new.clicked.connect(self._new_prompt)
             lv.addWidget(b_new)
+        else:
+            # 用户自建动作（TA-17）：入口只在组件应用的提示词分区，问答是模板应用，
+            # 没有可回写的正文，不给它加动作。
+            b_action = QPushButton("＋ 新增动作", left, objectName="GhostMini")
+            b_action.clicked.connect(self._new_action)
+            lv.addWidget(b_action)
         tip = QLabel("右键可设为默认 / 复制 / 删除。" if self.is_chat
-                     else "页面上的每个 AI 动作各用一条提示词。", left, objectName="Tiny")
+                     else "每个 AI 动作各用一条提示词；「＋ 新增动作」会同时出现在菜单、浮条与命令面板。",
+                     left, objectName="Tiny")
         tip.setWordWrap(True)
         lv.addWidget(tip)
         h.addWidget(left)
@@ -231,8 +239,10 @@ class AppHubPanel(QWidget):
             # 用户没亲手改过时会被问住；这里要表达的是属性——这条文案不是出厂那份。
             ic = safe_icon(it.get("icon"), "", blank=True)   # 缺字形就不画，别留方块
             label = f"{ic}  {it.get('name')}" if ic else str(it.get("name") or "")
-            row = QListWidgetItem(f"{star}{label}"
-                                  + ("  ·  自定义" if it.get("overridden") else ""))
+            suffix = "  ·  自定义" if it.get("overridden") else ""
+            if it.get("action_scope") and not it.get("isBuiltin"):
+                suffix += "  ·  自建动作"
+            row = QListWidgetItem(f"{star}{label}{suffix}")
             row.setData(Qt.UserRole, it["id"])
             # 列表会被省略，全文必须能通过悬停看到
             tips = [str(it.get("name") or "")]
@@ -261,18 +271,20 @@ class AppHubPanel(QWidget):
         is_action = item.get("kind") == "action"
 
         menu = QMenu(self)
-        if self.is_chat:
+        if self.is_chat and not is_action:
             if item.get("is_default"):
                 menu.addAction("取消默认", lambda: self._set_default(""))
             else:
                 menu.addAction("★ 设为默认", lambda: self._set_default(pid))
             menu.addSeparator()
             menu.addAction("复制为新模板", lambda: self._copy_prompt(pid))
+        is_custom = (not is_builtin and is_action
+                     and str(pid or "").startswith("custom_"))
         act_del = menu.addAction("删除", lambda: self._delete_prompt(pid))
-        # 「内置不可删」「动作不可删」都禁用而不是消失，避免用户以为功能没了
-        act_del.setEnabled(not is_builtin and not is_action)
+        # 出厂项不可删；用户自建动作可删（TA-17）。禁用而不是消失，避免用户以为功能没了。
+        act_del.setEnabled(is_custom or (not is_builtin and not is_action))
         if not act_del.isEnabled():
-            act_del.setToolTip("动作类提示词由应用声明，内置项只能改不能删（W1-T2 / PR-5）")
+            act_del.setToolTip("出厂动作与内置模板不可删除；只有用户自建项可删（W1-T2 / PR-5 / TA-17）")
         menu.addSeparator()
         act_restore = menu.addAction("恢复默认文案", lambda: self._restore(pid))
         act_restore.setEnabled(is_builtin or bool(item.get("overridden")))
@@ -362,6 +374,35 @@ class AppHubPanel(QWidget):
         self.state.setText("自定义 · 与出厂文案不同" if item.get("overridden")
                            else "出厂文案")
         self._sync_restore()
+
+    def _new_action(self):
+        """新增一条用户自建动作：写进本应用 prompts.json 的 custom 段（TA-17）。
+
+        宿主不缓存这个列表：菜单、浮条「更多」与命令面板每次都走
+        `TextAssistant.actions_for()` 现取，所以创建完不用重启就立即可用。
+        """
+        self._flush_prompt()
+        dlg = CustomActionDialog(self)
+        if dlg.exec_() != 1:
+            return
+        v = dlg.values()
+        pid = "custom_" + uuid.uuid4().hex[:8]
+        try:
+            self.prompts.save({
+                "id": pid, "kind": "action", "name": v["name"], "icon": "✨",
+                "system_prompt": v["system"], "user_template": "{{input}}",
+                "output_schema_hint": "",
+                "action_scope": v["scope"], "action_mode": v["mode"],
+            })
+        except ValueError as e:
+            self.state.setText(f"⚠ {e}")
+            return
+        self._new = False
+        self._cur = pid
+        self._reload_prompts()
+        self._select_prompt(pid)
+        self.state.setText("动作已创建：菜单 / 浮条 / 命令面板立即可用")
+        self.changed.emit()
 
     def _new_prompt(self):
         self._flush_prompt()
@@ -486,7 +527,9 @@ class AppHubPanel(QWidget):
         if not item.get("isBuiltin"):
             # 「自定义」在本模块专指「内置项被改过」；这里是用户新建的模板，
             # 说成自定义会与前者混淆，直接讲清它没有出厂文案。
-            self.state.setText("这是新建的模板，没有出厂文案可恢复")
+            self.state.setText("这是自建动作，没有出厂文案可恢复"
+                               if item.get("action_scope")
+                               else "这是新建的模板，没有出厂文案可恢复")
             return
         if ConfirmDialog("恢复出厂", f"「{item.get('name')}」当前的改动会被丢弃，"
                                     "恢复为出厂文案。", ok_text="恢复", parent=self).exec_() != 1:
