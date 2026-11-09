@@ -29,7 +29,7 @@ from .data import (
 )
 
 # 声明与提示词必须一一对应：多声明一条就是「点了没反应的死按钮」（§19 TA-3 / PR-5）。
-# 前三条是备忘专属（整篇），后三条是平台通用动作（选区）；清单类内容不做
+# 前三条是备忘专属（整篇），后四条是平台通用动作（选区）；清单类内容不做
 # 「摘要 / 续写」——把待办压成要点或接着往下编，都是语义上不成立的动作。
 MEMO_ACTIONS = (
     TextAction("format", "智能排版", ("排版",), SCOPE_DOCUMENT, MODE_REPLACE,
@@ -41,7 +41,11 @@ MEMO_ACTIONS = (
     TextAction("polish", "润色", ("polish", "通顺", "改通顺"), SCOPE_SELECTION, MODE_REPLACE,
                hint="只改表达，条数与完成状态不动"),
     TextAction("rewrite", "重写", ("rewrite", "换个说法", "改写"), SCOPE_SELECTION, MODE_REPLACE,
-               hint="可改结构，任务含义与条数不动"),
+               hint="可改结构，任务含义与条数不动",
+               fallback_scope=SCOPE_DOCUMENT),
+    TextAction("proofread", "纠错", ("错别字", "校对", "改错"), SCOPE_SELECTION, MODE_REPLACE,
+               hint="只改错别字与标点，其余逐字不动",
+               fallback_scope=SCOPE_DOCUMENT),
     TextAction("translate", "翻译", ("translate", "译文"), SCOPE_SELECTION, MODE_REPLACE,
                hint="中英互译，勾选语法与专有名词不动"),
 )
@@ -762,7 +766,11 @@ class MemoBodySurface(TextSurface):
             elif self._scope == "paragraph" and self._blk is not None:
                 QTextCursor(self._blk).insertText(text)
             else:
-                ed.setPlainText(text)
+                # 不用 setPlainText：它会清空撤销栈，让「采纳整篇重写」无法撤回，
+                # 还会把光标弹回文档开头（TA-12 / TA-19）。
+                cur = QTextCursor(ed.document())
+                cur.select(QTextCursor.Document)
+                cur.insertText(text)
         elif mode == MODE_INSERT:
             insert_block_text(ed, text)
         elif mode == MODE_APPEND:

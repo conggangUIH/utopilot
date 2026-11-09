@@ -1,8 +1,8 @@
 # AI 文字助手（AI-TEXT）
 
-> 版本：v1.6（2026-11-09，P0 + P1 + P2 + P3-1 + P3-2 全部落地）
-> 状态：**已并入 PRD §19**（v3.55）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
-> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；就地建议、采纳率面板、用户自建动作与问答答案区只读 surface 均已落地，P3 收官
+> 版本：v1.7（2026-11-09，P0~P3 全部落地，v3.56 补「纠错」与重写范围修复）
+> 状态：**已并入 PRD §19**（v3.56）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
+> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；就地建议、采纳率面板、用户自建动作与问答答案区只读 surface 均已落地，P3 收官；v3.56 新增 `proofread` 纠错并修掉「重写只输出一行」
 > 对应实现：`impl/python-qt/`
 > 关联：PRD §18 组件化应用平台、[APP-PLATFORM.md](APP-PLATFORM.md) §6 提示词、`app/core/ai.py`
 
@@ -222,15 +222,21 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | id | 文案 | 默认 scope | 默认 mode | 必须改变的 | 必须保留的 |
 |---|---|---|---|---|---|
 | `format` | 智能排版 | document | replace | 段落结构、标题层级、列表 | 全部信息与措辞 |
-| `polish` | 润色 | selection | replace | 用词、语病、口语化 | 原意、信息量、事实 |
-| `rewrite` | 重写 | selection | replace | 句式与结构，可指定风格 | 意图、关键事实 |
+| `proofread` | 纠错 | selection（无选中→document） | replace | 错别字、标点、语法、明显笔误 | 其余文字逐字不动、段落与篇幅 |
+| `polish` | 润色 | selection | replace | 用词、语病、口语化 | 原意、信息量、句子顺序与段落结构 |
+| `rewrite` | 重写 | selection（无选中→document） | replace | 句式、段落与标题结构 | 意图、关键事实、段落数与篇幅量级 |
 | `continue` | 续写 | document | append | ——（只新增） | 原文一字不动，承接语气 |
 | `summary` | 摘要 | document | insert | 压缩为要点 | 数字、结论、待办 |
 | `translate` | 翻译 | selection | replace | 语言 | 专有名词、代码、链接 |
 
-**`polish` 与 `rewrite` 必须在提示词里划清边界**，否则模型输出几乎一样、用户分不清：
-前者只允许改表达（错别字、语病、口水词），后者允许改结构（拆分长句、调整顺序、
-换更正式的说法）。这条差异要写进各自的 system prompt，而不是靠名字暗示。
+**三个改写类动作必须正交**，差异要写进各自的 system prompt，而不是靠名字暗示：
+`proofread` 只改「错」（错别字 / 标点 / 语法 / 笔误，其余逐字不动，无错原样返回）；
+`polish` 只改「表达」（逐句微调，不动句子顺序与段落结构）；
+`rewrite` 改「结构」（可重排段落与标题，但信息量、段落数与篇幅量级不减）。
+v3.55 之前 `polish` 与 `rewrite` 同为 `selection + replace`、只差一句「可否改结构」，
+模型面对短输入输出几乎一样。v3.56 起 `rewrite` / `proofread` 额外声明
+`fallback_scope=document`：无选中时取全文（结果卡标题标明「整篇」、预览后采纳、回写保留撤销栈），
+其余动作仍按 TA-5 退到光标段落；三者一律禁止把多段压成一句 / 一行（TA-19）。
 
 动作 id 一律沿用应用里**已经发布过的写法**（`summary` 而不是 `summarize`）：提示词的用户
 差异按 id 存储，改 id 会让用户已经改过的提示词变成取不到的孤儿（PR-3）。
@@ -350,6 +356,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | **P2** | 命令面板（可搜索 / 无选区入口）、`rewrite` / `translate` 补到内置应用、`AIPanel` 移除、`chat` 评估移到 P3 | ✅ 已完成：自检 53→57，notes / memo 各六动作 | 不动提示词归属 |
 | **P3-1** | 就地 ghost text（`Ctrl+Shift+G` / Tab / Esc）、`MediaTextEdit.set_ghost()`、`TextAssistant.dismiss()` | ✅ 已完成：自检 57→63，notes 声明 `continue` | 不动提示词归属、不新增动作 |
 | **P3-2** | 采纳率面板（内核 `stats()` + 设置页只读统计卡）、用户自建动作、`chat` 只读 surface | ✅ 全部落地：v3.53（63→68）、v3.54（68→74，TA-17）、v3.55 只读答案（74→80，TA-18） | 不动问答模板、不放加工入口 |
+| **P3-3** | 修「重写只输出一行」、拉开润色 / 重写 / 纠错三者边界、新增 `proofread` | ✅ v3.56：自检 80→86，`fallback_scope` 由动作显式声明 | 不动 TA-5 的默认降级、不给只读答案区加纠错 |
 
 每阶段结束跑 `tests/check_apps.py` 并单独提交（项目约定：一个阶段一个 commit）。
 
@@ -391,7 +398,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 - §2.4 数据目录（新增 `data/text_ai_log.json`）
 - §2.4 / §14.4 数据契约（DT-12 日志、DT-13 只读统计、DT-14 用户自建动作、DT-15 问答答案动作）
 - §18.6 / PR-5（出厂动作仍不可增删；用户自建动作可增删，须带 scope/mode）
-- §16 验收清单（TA-1~TA-18）
+- §16 验收清单（TA-1~TA-19）
 
 ## 13. 不做什么
 
@@ -402,19 +409,21 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | 停笔就自动发请求 | 反复产生费用与打扰，且用户没表达意图（TA-15） |
 | 中央提示词库 | 违反 PR-7：提示词是应用资产，不是平台配置 |
 | 把所有 `QLineEdit` 都接上 | 配置项与搜索框不是创作对象，弹浮条是噪音 |
-| 一次导入全文重写 | 长文本成本高、可控性差；先做选区与段落，全文只给排版/摘要 |
+| 无预览 / 不可撤销的整篇重写 | 长文本成本高、可控性差；v3.56 起「重写 / 纠错」允许无选中时取全文，但必须标明范围、预览后采纳、走 `QTextCursor` 保留撤销栈 |
 | 统计里展示正文 / 上传行为数据 | 日志本就不记原文，做用户画像会越过隐私边界（TA-10 / TA-16） |
 
 ## 14. 验收清单
 
 - [ ] 笔记正文选中一段 → 浮条出现 → 润色 → 结果卡显示 → 采用 → 只有选区被替换
 - [ ] 未选中任何文本 → 润色只作用于光标所在段落，其余正文逐字不变
-- [ ] 查询「重写」与「润色」：同一段文本的输出差异符合各自定义（结构可变 vs 只改表达）
+- [ ] 查询「纠错」「润色」「重写」：同一段文本的输出差异符合各自定义（只改错 / 只改表达 / 可改结构），三者都不把多段压成一句
+- [ ] 多段笔记未选中执行「重写」→ 取全文、结果卡标题显示「整篇」、采纳后 `Ctrl+Z` 能撤回；未选中执行「润色」仍只改光标段落
+- [ ] 「纠错」对没有错别字的段落原样返回；三处入口（浮条「更多」/ ✨ 菜单 / 命令面板）都能搜到它
 - [ ] 删除正在编辑的笔记后点「采用」→ 结果进剪贴板 + 明确提示，不丢内容
 - [x] 问答答案区（只读）可执行「重写」，按钮为「复制结果」，结果不改动答案（v3.55 / TA-18）
 - [ ] 设置页、搜索框、状态栏不出现任何浮条入口
 - [ ] 无 API Key 时，动作入口仍可点，点击后给「去配置模型」的落点（沿用 AI_ACTIONS）
-- [ ] 新增一个应用：只写 `TextSurface` + `prompts.py`，不写任何 `ai.run`，六个动作可用
+- [ ] 新增一个应用：只写 `TextSurface` + `prompts.py`，不写任何 `ai.run`，七个动作可用
 - [ ] `data/text_ai_log.json` 存在且不含任何原文片段
 - [ ] 笔记行尾 `Ctrl+Shift+G` 出现灰字建议时，`toPlainText()` / 撤销栈 / 磁盘文件都与请求前逐字相同（TA-15）
 - [ ] `Tab` 按 `continue` 的 append 语义追加完整结果；`Esc` / 继续输入 / 点别处放弃后无残留灰字且记 `adopted=false`

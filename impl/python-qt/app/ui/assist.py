@@ -84,6 +84,8 @@ def action_tip(act) -> str:
     范围写在 tooltip 里比事后解释便宜。
     """
     scope = SCOPE_NAMES.get(act.scope, act.scope)
+    if getattr(act, "fallback_scope", ""):
+        scope += f"（无选中→{SCOPE_NAMES.get(act.fallback_scope, act.fallback_scope)}）"
     head = f"{act.label}（{scope}）"
     return f"{head}：{act.hint}" if act.hint else head
 
@@ -281,7 +283,7 @@ class AssistPalette(QFrame):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setTextElideMode(Qt.ElideRight)
         self.list.setItemDelegate(_PaletteDelegate(self))
-        self.list.setFixedHeight(min(292, 6 * _PaletteDelegate.ROW_H + 8))
+        self.list.setFixedHeight(7 * _PaletteDelegate.ROW_H + 16)
         self.list.itemActivated.connect(self._activate)
         self.list.installEventFilter(self)
         v.addWidget(self.list)
@@ -332,10 +334,11 @@ class AssistPalette(QFrame):
         """列表高度跟着**可见条目数**变。
 
         只在初始化时算一次会出现两个毛病：过滤到 1 项后留一大片空白；
-        6 项时差几像素触发滚动条，滚动条又吃掉副行宽度（TH-18 的省略提前）。
+        条目数到上限时差几像素触发滚动条，滚动条又吃掉副行宽度（TH-18 的省略提前）。
         +16 是给 QListWidget 的 frame / viewport 边距留的余量。
+        上限 7 覆盖 v3.56 起的七条内置动作；再多（用户自建动作）才允许滚动。
         """
-        rows = min(6, max(1, count))
+        rows = min(7, max(1, count))
         self.list.setFixedHeight(rows * _PaletteDelegate.ROW_H + 16)
         self.adjustSize()
         self.resize(self.WIDTH, self.sizeHint().height())
@@ -368,6 +371,8 @@ class AssistPalette(QFrame):
 
     def _sub_of(self, act) -> str:
         scope = SCOPE_NAMES.get(act.scope, act.scope)
+        if getattr(act, "fallback_scope", ""):
+            scope += " / 整篇"      # 无选中时的实际范围，别让用户以为只改一行
         return f"{scope} · {act.hint}" if act.hint else scope
 
     def _refresh_target(self):

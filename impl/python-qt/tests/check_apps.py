@@ -2057,6 +2057,10 @@ def test_assist_palette_lists_all_actions():
         acts = host.actions_for(page._surface)
         assert ids == [a.id for a in acts], (ids, [a.id for a in acts])
         assert len(ids) > 4, "面板没补上浮条 4 个按钮之外的动作"
+        # v3.56 起内置动作有七条（新增「纠错」）：七项必须一屏列全，
+        # 否则滚动条会吃掉副行宽度，把「/ 整篇」省略掉（TH-18 / TA-14）。
+        assert len(ids) == 7, ids
+        assert p.list.verticalScrollBar().maximum() == 0, "七项时不该出现滚动条"
         menu = build_menu(page._surface, acts, parent=page)
         assert [a.data() for a in menu.actions()] == ids, "菜单与面板不是同一份动作声明"
     finally:
@@ -3099,12 +3103,162 @@ def main():
     check("复制结果按钮与采纳记账", test_chat_answer_clipboard_adopt)
     check("关闭结果卡记放弃", test_chat_answer_dismiss_logged)
     check("菜单与面板同源 / 只读不弹浮条", test_chat_answer_palette_and_no_bar)
+    print("[17] 改写动作边界与纠错（TA-19）")
+    check("无选中重写取整篇 / 润色仍退段落", test_rewrite_no_selection_takes_document)
+    check("整篇替换保留撤销栈", test_whole_document_replace_is_undoable)
+    check("纠错四入口同源 / 只读不含", test_proofread_same_source_all_entries)
+    check("三动作提示词正交且不压缩", test_three_rewrite_prompts_distinct)
+    check("自建动作不得整篇兜底", test_custom_action_no_document_fallback)
+    check("范围在提示与结果卡可见", test_fallback_scope_visible_in_ui)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
     for _, name, err in failed:
         print(f"  ✗ {name}: {err}")
     return 1 if failed else 0
+
+
+# ---------------------------------------------------------------- [17] v3.56 改写边界与纠错
+def test_rewrite_no_selection_takes_document():
+    """TA-5 / TA-19：无选中时重写 / 纠错取整篇，润色仍只退到光标段落。"""
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v356_scope.json")
+    whole = "第一段讲背景。\n第二段讲方案。\n第三段讲验收。"
+    s = _FakeSurface(text=whole, selection="", block="第二段讲方案。")
+
+    p_rw = ta.plan(s, "rewrite")
+    assert p_rw.scope_used == SCOPE_DOCUMENT, p_rw.scope_used
+    assert p_rw.body == whole, repr(p_rw.body)          # 旧行为只拿到 10 字的一行
+    p_pf = ta.plan(s, "proofread")
+    assert p_pf.scope_used == SCOPE_DOCUMENT and p_pf.body == whole
+    p_po = ta.plan(s, "polish")
+    assert p_po.scope_used == SCOPE_PARAGRAPH and p_po.body == "第二段讲方案。", p_po
+
+    # 有选中时仍优先选区，绝不因为兜底而整篇替换
+    s2 = _FakeSurface(text="全文", selection="选中一句", block="光标段落")
+    assert ta.plan(s2, "rewrite").scope_used == SCOPE_SELECTION
+    # 兜底只在全文非空时生效，空文档仍按 EmptyInput 拒绝
+    s3 = _FakeSurface(text="", selection="", block="")
+    try:
+        ta.plan(s3, "rewrite")
+    except EmptyInput:
+        pass
+    else:
+        raise AssertionError("空文档不该发起重写请求")
+
+
+def test_whole_document_replace_is_undoable():
+    """TA-12 / TA-19：整篇替换走 QTextCursor，保留撤销栈。"""
+    from app.apps.notes.page import NotesPage
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.new_note()
+    ed = page.editor
+    whole = "第一段讲背景。\n第二段讲方案。\n第三段讲验收。"
+    ed.setPlainText(whole)
+    page._flush()
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v356_undo.json")
+    plan = ta.plan(page._surface, "rewrite")
+    assert plan.scope_used == SCOPE_DOCUMENT, plan.scope_used
+    newer = "重写后的第一段。\n重写后的第二段。\n重写后的第三段。"
+    res = ta.adopt(plan, newer)
+    assert res["ok"] is True, res
+    assert ed.toPlainText() == newer, ed.toPlainText()
+    assert ed.document().isUndoAvailable(), "setPlainText 会清空撤销栈，整篇采纳必须可撤回"
+    ed.undo()
+    assert ed.toPlainText() == whole, "Ctrl+Z 应能撤回整篇重写"
+
+
+def test_proofread_same_source_all_entries():
+    """TA-13 / TA-17 / TA-19：纠错在四个入口同源，只读答案区不提供。"""
+    from PyQt5.QtCore import Qt
+    from app.apps.notes.page import NotesPage
+    from app.apps.memo.page import MemoPage
+    from app.ui.assist import AssistHost, build_menu
+    from app.ui.chat_surface import ChatAnswerSurface
+
+    assert "proofread" in CATALOG and CATALOG["proofread"].fallback_scope == SCOPE_DOCUMENT
+    for cls, aid in ((NotesPage, "notes"), (MemoPage, "memo")):
+        ctx = make_ctx(aid)
+        page = cls(ctx)
+        page.show()
+        app.processEvents()
+        host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+        try:
+            acts = host.actions_for(page._surface)
+            assert "proofread" in [a.id for a in acts], aid
+            menu = build_menu(page._surface, acts, parent=page)
+            assert "proofread" in [a.data() for a in menu.actions()], aid
+            host.open_palette()
+            p = host.palette
+            ids = [p.list.item(i).data(Qt.UserRole) for i in range(p.list.count())]
+            assert "proofread" in ids, (aid, ids)
+            assert "整篇" in p._sub_of(CATALOG["rewrite"]), "面板副行要显示无选中时的范围"
+            p.search.setText("错别字")
+            visible = [p.list.item(i).data(Qt.UserRole) for i in range(p.list.count())
+                       if not p.list.item(i).isHidden()]
+            assert visible == ["proofread"], (aid, visible)
+        finally:
+            host.detach()
+    assert "proofread" not in [a.id for a in ChatAnswerSurface.actions], \
+        "只读答案区由模型生成，不给它加逐字纠错"
+
+
+def test_three_rewrite_prompts_distinct():
+    """TA-19：纠错 / 润色 / 重写三者边界写进提示词，且都不压缩正文。"""
+    from app.apps.notes import prompts as np
+    from app.apps.memo import prompts as mp
+    d = {p["id"]: p for p in np.DEFAULTS}
+    assert {"proofread", "polish", "rewrite"} <= set(d)
+    assert "逐字" in d["proofread"]["system_prompt"] and "原样" in d["proofread"]["system_prompt"]
+    assert "不改句子顺序" in d["polish"]["system_prompt"]
+    assert "重排段落" in d["rewrite"]["system_prompt"]
+    for pid in ("proofread", "polish", "rewrite"):
+        assert "{{input}}" in d[pid]["user_template"], pid
+        assert "一句 / 一行" in d[pid]["system_prompt"], (pid, "必须禁止压缩成一行")
+    m = {p["id"]: p for p in mp.DEFAULTS}
+    assert "proofread" in m and "- [ ]" in m["proofread"]["system_prompt"]
+    assert "不把" in m["polish"]["system_prompt"] and "不把" in m["rewrite"]["system_prompt"]
+    assert CATALOG["rewrite"].fallback_scope == SCOPE_DOCUMENT
+    assert CATALOG["polish"].fallback_scope == ""
+
+
+def test_custom_action_no_document_fallback():
+    """TA-5 / TA-17：用户自建动作不得静默获得「整篇替换」能力。"""
+    from app.core.text_ai import MODE_REPLACE, TextAction, parse_custom_actions, resolve_body
+    items = [{"id": "custom_check", "kind": "action", "name": "自建校对",
+              "action_scope": "selection", "action_mode": "replace", "isBuiltin": False}]
+    acts = parse_custom_actions(items)
+    assert len(acts) == 1 and acts[0].fallback_scope == ""
+    try:
+        TextAction("bad", "坏动作", scope="selection", mode=MODE_REPLACE,
+                   fallback_scope="paragraph")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("非 document 的整篇兜底必须被拒绝")
+    s = _FakeSurface(text="全文", selection="", block="光标段落")
+    body, used = resolve_body(s, "selection", acts[0].fallback_scope)
+    assert body == "光标段落" and used == SCOPE_PARAGRAPH
+
+
+def test_fallback_scope_visible_in_ui():
+    """TA-19：范围要在 tooltip 与结果卡标题里写明，不能偷偷扩到整篇。"""
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtWidgets import QWidget
+    from app.ui.assist import AssistReview, action_tip
+    assert "整篇" in action_tip(CATALOG["rewrite"])
+    assert "整篇" in action_tip(CATALOG["proofread"])
+    assert "整篇" not in action_tip(CATALOG["polish"])
+    s = _FakeSurface(text="第一段\n第二段", selection="", block="第二段")
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v356_card.json")
+    plan = ta.plan(s, "rewrite")
+    root = QWidget()
+    root.setFixedSize(760, 520)
+    review = AssistReview(root)
+    review.begin(plan, QPoint(380, 180))
+    # ElideLabel 在布局前会按当前宽度先省略一次，全文用公开的 full_text() 读
+    assert "整篇" in review.title.full_text(), review.title.full_text()
+    assert review.apply_btn.isEnabled() is False, "预览生成前不能采纳"
 
 
 if __name__ == "__main__":

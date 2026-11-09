@@ -21,7 +21,7 @@
 uTopilot/
 ├─ README.md                # 项目总览（本文件）
 ├─ docs/                    # 【共享】需求 / 契约 / 架构
-│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.55（唯一有效需求源）
+│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.56（唯一有效需求源）
 │  ├─ APP-PLATFORM.md       #   组件化应用平台契约（manifest / 内核 / 应用资产）
 │  ├─ AI-TEXT-ASSISTANT.md  #   AI 文字助手设计（PRD §19 详版，P0~P3-2 全部落地）
 │  ├─ ARCHITECTURE.md       #   工程架构与分层
@@ -37,7 +37,7 @@ uTopilot/
 │     ├─ app/ui/            #   宿主：窗口与页面
 │     ├─ app/core/          #   内核：AI 网关 / 插件契约 / 注册表 / 提示词 / 设置 / 存储
 │     ├─ app/apps/          #   应用：notes / memo / _template（自包含界面 + 提示词 + 设置）
-│     ├─ tests/check_apps.py#   离屏自检 80 项
+│     ├─ tests/check_apps.py#   离屏自检 86 项
 │     └─ tools/scaffold_app.py  # 应用脚手架
 └─ archive/
    └─ electron/             # 已归档的 Electron 实现（只读）
@@ -53,9 +53,9 @@ uTopilot/
 ## 文档
 
 - [文档索引](docs/README.md)
-- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.55）
+- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.56）
 - [组件化应用平台契约](docs/APP-PLATFORM.md)
-- [AI 文字助手设计](docs/AI-TEXT-ASSISTANT.md)（PRD §19 详版，P0~P3-2 全部落地）
+- [AI 文字助手设计](docs/AI-TEXT-ASSISTANT.md)（PRD §19 详版，P0~P3 全部落地，v3.56 补纠错与重写范围修复）
 - [工程架构](docs/ARCHITECTURE.md)
 - [共享契约](docs/SHARED-CONTRACT.md)
 

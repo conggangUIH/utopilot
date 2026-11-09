@@ -22,8 +22,9 @@ class ChatAnswerSurface(TextSurface):
     ghost_action = ""
     # id 沿用内置目录（提示词与日志按 id 对齐），只把面向答案的名称与提示换掉。
     actions = (
+        # 只读答案区不适用「无选中取整篇」兜底：取文范围由轮次决定（TA-18 / TA-19）。
         replace(CATALOG["rewrite"], label="重写答案",
-                hint="只改表达与结构，事实与代码不动"),
+                hint="只改表达与结构，事实与代码不动", fallback_scope=""),
         replace(CATALOG["summary"], label="提炼要点",
                 hint="压缩成要点列表，不补充新信息"),
         replace(CATALOG["translate"], label="中英互译",

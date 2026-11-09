@@ -1,8 +1,8 @@
-"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-18）。
+"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-19）。
 
 职责边界
-- **有**：取文范围解析（含 TA-5 的段落降级）、内容要求渲染、提示词取用与缺失判定、
-  只读降级、用户自建动作解析、采纳记录与只读聚合；
+- **有**：取文范围解析（含 TA-5 的段落降级与 TA-19 的显式整篇兜底）、内容要求渲染、
+  提示词取用与缺失判定、只读降级、用户自建动作解析、采纳记录与只读聚合；
 - **没有**：UI（浮条 / 命令面板 / 结果卡 / 统计卡在 `app/ui`）、线程与路由（`AIGateway`）、
   写入（应用自己的 `surface.apply`）。
 
@@ -85,6 +85,9 @@ class TextAction:
     mode: str = MODE_REPLACE
     stream: bool = True
     hint: str = ""
+    # TA-19：无选中时是否允许取整篇。空串 = 按 TA-5 退到光标段落；
+    # 只有显式声明 document 的出厂动作（重写 / 纠错）才允许，用户自建动作不开放。
+    fallback_scope: str = ""
 
     def __post_init__(self):
         if not (self.id or "").strip():
@@ -95,6 +98,8 @@ class TextAction:
             raise ValueError(f"TextAction[{self.id}] scope 非法：{self.scope!r}")
         if self.mode not in MODES:
             raise ValueError(f"TextAction[{self.id}] mode 非法：{self.mode!r}")
+        if self.fallback_scope and self.fallback_scope != SCOPE_DOCUMENT:
+            raise ValueError(f"TextAction[{self.id}] 整篇兜底只能声明 document")
 
     def matches(self, word: str) -> bool:
         w = (word or "").strip().lower()
@@ -116,7 +121,12 @@ CATALOG: Dict[str, TextAction] = {a.id: a for a in (
                hint="只改表达，保留原意与事实"),
     TextAction("rewrite", "重写", ("rewrite", "换个说法", "改写"),
                SCOPE_SELECTION, MODE_REPLACE,
-               hint="可改结构，保留意图与关键事实"),
+               hint="可改结构，保留意图与关键事实",
+               fallback_scope=SCOPE_DOCUMENT),
+    TextAction("proofread", "纠错", ("proofread", "错别字", "校对", "改错"),
+               SCOPE_SELECTION, MODE_REPLACE,
+               hint="只改错别字与语病，其余逐字不动",
+               fallback_scope=SCOPE_DOCUMENT),
     TextAction("summary", "摘要", ("summarize", "总结", "提炼"),
                SCOPE_DOCUMENT, MODE_INSERT,
                hint="压缩为要点，插入到光标处"),
@@ -156,6 +166,8 @@ def parse_custom_actions(items) -> List[TextAction]:
         label = str(it.get("name") or "").strip() or pid
         hint = str(it.get("output_schema_hint") or "").strip()
         try:
+            # 自建动作不传 fallback_scope：无选中时仍按 TA-5 退到段落，
+            # 不能让用户写的动作静默获得「整篇替换」能力（TA-19）。
             out.append(TextAction(pid, label, (label, "自建"), scope, mode,
                                  hint=hint or "用户自建动作"))
         except ValueError:
@@ -364,11 +376,13 @@ class TextHub:
 
 
 # ---------------------------------------------------------------- 取文与拼装
-def resolve_body(surface, scope: str) -> Tuple[str, str]:
+def resolve_body(surface, scope: str, fallback_scope: str = "") -> Tuple[str, str]:
     """按 scope 取文；返回 `(正文, 实际使用的范围)`。
 
-    TA-5：`selection` 没有选中时只能退到**光标所在段落**，绝不退成全文——
+    TA-5：`selection` 没有选中时默认只退到**光标所在段落**，绝不偷偷退成全文——
     用户选了一段却看到整篇被改，是这类功能最典型的事故。
+    TA-19 的唯一例外：动作显式声明 `fallback_scope=document` 时，无选中取整篇，
+    结果卡标题会标明「整篇」且仍须预览后采纳；用户自建动作不能声明该兜底。
     """
     if scope == SCOPE_DOCUMENT:
         return (surface.text() or ""), SCOPE_DOCUMENT
@@ -382,6 +396,12 @@ def resolve_body(surface, scope: str) -> Tuple[str, str]:
     sel = (surface.selection() or "")
     if sel.strip():
         return _clean(sel), SCOPE_SELECTION
+    if fallback_scope == SCOPE_DOCUMENT:
+        # 调 text() 会把 surface 的 _scope 记成 document，采纳时按同一范围整篇替换。
+        whole = surface.text() or ""
+        if whole.strip():
+            return _clean(whole), SCOPE_DOCUMENT
+        return "", SCOPE_SELECTION
     blk = surface.block() or ""
     if blk.strip():
         return blk, SCOPE_PARAGRAPH
@@ -520,7 +540,7 @@ class TextAssistant:
     # ---------- 计划 ----------
     def plan(self, surface, action) -> AssistPlan:
         act = resolve_action(surface, action, extra=self.custom_actions(surface))
-        body, used = resolve_body(surface, act.scope)
+        body, used = resolve_body(surface, act.scope, act.fallback_scope)
         if not body.strip():
             raise EmptyInput(
                 "没有可加工的文本",

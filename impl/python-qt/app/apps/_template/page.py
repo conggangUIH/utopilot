@@ -320,7 +320,11 @@ class AppBodySurface(TextSurface):
             elif self._scope == "paragraph" and self._blk is not None:
                 QTextCursor(self._blk).insertText(text)
             else:
-                ed.setPlainText(text)
+                # 不用 setPlainText：它会清空撤销栈，让「采纳整篇重写」无法撤回，
+                # 还会把光标弹回文档开头（TA-12 / TA-19）。
+                cur = QTextCursor(ed.document())
+                cur.select(QTextCursor.Document)
+                cur.insertText(text)
         elif mode == MODE_INSERT:
             insert_block_text(ed, text)
         elif mode == MODE_APPEND:
