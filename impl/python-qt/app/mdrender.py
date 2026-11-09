@@ -333,11 +333,19 @@ def render(md, images=None, max_w=680, base=None, resolve=None, max_h=None):
                 items.append((indent, mm.group(3)))
                 i += 1
             lis = []
+            # 有序列表必须把序号画出来：一律画成「·」的话，「1. 2. 3.」和
+            # 并列要点长得一模一样，而「智能排版」最常产出的正是有序步骤。
+            counters = {}
             for indent, txt in items:
                 pad = 18 + indent * 18
-                bullet = (
-                    f"<span style='color:{t['primary']}'>{'•' if not ordered else '·'}</span>"
-                )
+                if ordered:
+                    counters[indent] = counters.get(indent, 0) + 1
+                    bullet = (
+                        f"<span style='color:{t['primary']}'>"
+                        f"{counters[indent]}.</span>"
+                    )
+                else:
+                    bullet = f"<span style='color:{t['primary']}'>•</span>"
                 lis.append(
                     f"<div style='margin:3px 0 3px {pad}px;line-height:1.75;color:{t['text']}'>"
                     f"{bullet}&nbsp;{_inline(txt)}</div>"

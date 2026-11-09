@@ -1,13 +1,14 @@
 """备忘录应用页面（PRD §18.4 MM-1~MM-8）。
 
-左栏：快速新增 + 筛选 + 可勾选清单；右栏：标题 / 完成 / 重要 / 正文（编辑·预览）+ AI 面板。
-与笔记共用 `ListDetailPage`、`MarkdownView`、`AIPanel`，差别只在数据结构与交互。
+左栏：快速新增 + 筛选 + 可勾选清单；右栏：标题 / 完成 / 重要 / 正文（编辑·预览）。
+与笔记共用 `ListDetailPage` 与 `MarkdownView`，AI 能力则通过 §19 的文本面接入——
+本页只声明「哪个控件是正文」和三条自己的动作，不再自己请求模型。
 """
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QKeySequence
+from PyQt5.QtCore import QPoint, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtGui import QKeySequence, QTextCursor
 from PyQt5.QtWidgets import (
     QButtonGroup, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QListWidgetItem, QMenu, QPushButton, QShortcut, QStackedWidget,
@@ -16,14 +17,27 @@ from PyQt5.QtWidgets import (
 
 from ... import media
 from ...core.storage import now_ms
-from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
+from ...core.text_ai import (
+    MODE_APPEND, MODE_INSERT, MODE_REPLACE, SCOPE_DOCUMENT, SCOPE_SELECTION,
+    TextAction, TextSurface,
+)
+from ...core.uikit import ListDetailPage, MarkdownView, insert_block_text
 from ...ui.dialogs import ConfirmDialog
 from ...ui.widgets import ElideLabel, EmptyState, MediaTextEdit
 from .data import (
     MemoRepo, display_title, from_checklist, plain_preview, sub_line, to_checklist,
 )
 
-AI_TITLE = {"format": "智能排版", "extract": "提取待办", "tidy": "整理归类"}
+# 本应用只有这三条动作提示词（app/apps/memo/prompts.py），所以只声明这三条。
+# 声明与提示词必须一一对应：多声明一条就是「点了没反应的死按钮」（§19 TA-3 / PR-5）。
+MEMO_ACTIONS = (
+    TextAction("format", "智能排版", ("排版",), SCOPE_DOCUMENT, MODE_REPLACE,
+               hint="只调结构，信息不增不减"),
+    TextAction("extract", "提取待办", ("待办", "extract"), SCOPE_DOCUMENT, MODE_APPEND,
+               hint="把正文里的待办抽成清单，追加到末尾"),
+    TextAction("tidy", "整理归类", ("整理", "tidy"), SCOPE_DOCUMENT, MODE_REPLACE,
+               hint="同类合并、分好组，不删原意"),
+)
 FILTERS = [("all", "全部"), ("open", "未完成"), ("done", "已完成")]
 
 
@@ -104,6 +118,11 @@ class MemoPage(ListDetailPage):
         self._build_left()
         self._build_right()
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.manual_save)
+
+        # 文本面注册（§19 TA-2）：动作在本页声明，链路在宿主
+        self._rev = 0
+        self._surface = MemoBodySurface(self)
+        self.ctx.text_ai.attach(self._surface)
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -223,11 +242,9 @@ class MemoPage(ListDetailPage):
         bar.addWidget(self.prio_btn)
 
         self.ai_btn = QPushButton("✨ AI", editor, objectName="GhostMini")
-        ai_menu = QMenu(self.ai_btn)
-        ai_menu.addAction("智能排版", lambda: self.run_ai("format"))
-        ai_menu.addAction("提取待办", lambda: self.run_ai("extract"))
-        ai_menu.addAction("整理归类", lambda: self.run_ai("tidy"))
-        self.ai_btn.setMenu(ai_menu)
+        self.ai_btn.setToolTip("对选中的文字或整条正文做 AI 加工")
+        # 每次点击现向宿主要菜单：动作清单以 surface 声明为准（§19 TA-3）
+        self.ai_btn.clicked.connect(self._show_ai_menu)
         bar.addWidget(self.ai_btn)
 
         self.btn_edit = QPushButton("编辑", editor, objectName="GhostMini")
@@ -260,12 +277,6 @@ class MemoPage(ListDetailPage):
         self.body_stack.addWidget(self.editor)
         self.body_stack.addWidget(self.preview)
         v.addWidget(self.body_stack, 1)
-
-        self.ai = AIPanel(ctx=self.ctx, parent=editor,
-                          title="AI 助手", apply_text="追加到正文", second_text="替换正文")
-        self.ai.applied.connect(self._insert_ai)
-        self.ai.second_applied.connect(self._replace_ai)
-        v.addWidget(self.ai)
 
         self.stack.addWidget(empty)
         self.stack.addWidget(editor)
@@ -410,9 +421,9 @@ class MemoPage(ListDetailPage):
         self._save_timer.stop()
         self._dirty = False
         self._cur_id = memo["id"] if memo else ""
+        self._rev += 1                     # 换了一条也算内容变了（§19 TA-11）
         if memo is None:
             self.stack.setCurrentWidget(self.empty_page)
-            self.ai.dismiss()
         else:
             self.stack.setCurrentWidget(self.editor_page)
             self.title_edit.setText(memo.get("title") or "")
@@ -433,6 +444,7 @@ class MemoPage(ListDetailPage):
         if self._loading or not self._cur_id:
             return
         self._dirty = True
+        self._rev += 1                     # 内容版本，采纳前用它比对
         self.meta.setText("未保存…")
         self._save_timer.start()
 
@@ -556,46 +568,21 @@ class MemoPage(ListDetailPage):
         self.ctx.toast("已删除备忘录", "ok")
 
     # ================= AI =================
-    def run_ai(self, kind):
-        memo = self.repo.get(self._cur_id)
-        if memo is None:
-            self.ctx.toast("请先选择一条备忘录", "warn")
-            return
-        self._flush()
-        content = "\n".join(x for x in [self.title_edit.text().strip(),
-                                        self.editor.toPlainText().strip()] if x)
-        if not content:
-            self.ctx.toast("先写点内容，AI 才知道要整理什么", "warn")
-            return
-        self.ai.set_actions(apply_text="追加到正文", second_text="替换正文")
-        # 提示词属于本应用（app/apps/memo/prompts.py），可逐条改写或恢复默认
-        item = self.ctx.prompts.get(kind) or {}
-        p = self.ctx.prompts.prompt(kind, content)
-        self.ai.title.setText(f"AI 助手 · {item.get('name') or AI_TITLE.get(kind, '')}")
-        self.ai.run(p["system"], p["user"])
+    # ================= AI（§19 TA-1~TA-12） =================
+    def _show_ai_menu(self):
+        """工具栏 ✨：动作清单来自本页的 `MemoBodySurface` 声明。
 
-    def _insert_ai(self, text):
-        if not self._cur_id:
+        旧版在这里直接把三条动作写进 `QMenu`，于是「菜单里有哪些」和
+        「提示词里有哪些」靠人记着同步；现在两处由同一份声明生成。
+        """
+        menu = self.ctx.text_menu_for(self.editor, self)
+        if menu is None:
+            self.ctx.toast("文字助手不可用", "warn")
             return
-        body = self.editor.toPlainText()
-        sep = "" if not body.strip() or body.endswith("\n") else "\n\n"
-        self.editor.setPlainText(body + sep + text.strip() + "\n")
-        self._touch()
-        self._flush()
-        self.ctx.toast("已追加到正文", "ok")
-
-    def _replace_ai(self, text):
-        if not self._cur_id:
+        if not menu.actions():
             return
-        if self.ctx.settings.get("confirm_replace", True):
-            dlg = ConfirmDialog("替换正文", "将用 AI 生成的内容替换当前正文，原内容会被覆盖。",
-                                ok_text="替换", parent=self)
-            if dlg.exec_() != QDialog.Accepted:
-                return
-        self.editor.setPlainText(text)
-        self._touch()
-        self._flush()
-        self.ctx.toast("已替换正文", "ok")
+        menu.exec_(self.ai_btn.mapToGlobal(QPoint(0, self.ai_btn.height() + 4)))
+        menu.deleteLater()          # 每次点击都新建菜单，用完就回收
 
     # ================= 图片（RD-12） =================
     def insert_image(self, payload):
@@ -700,5 +687,84 @@ class MemoPage(ListDetailPage):
 
     def apply_theme(self):
         self.preview.apply_theme()
-        self.ai.view.apply_theme()
         self.list.viewport().update()
+
+
+class MemoBodySurface(TextSurface):
+    """备忘录正文的文本面（§19 TA-1）。
+
+    与笔记的差别在内容要求：备忘录是「一条一条」的，模型按清单格式输出才贴得回去。
+    `extract` 动作要的是可以勾选的 `- [ ]` 条目，不是散文。
+    """
+
+    app_id = "memo"
+    surface_id = "memo.body"
+    label = "备忘正文"
+    actions = MEMO_ACTIONS
+
+    def __init__(self, page):
+        self.page = page
+        self._sel = None
+        self._blk = None
+        self._scope = ""
+
+    def widget(self):
+        return self.page.editor
+
+    def text(self):
+        self._scope = "document"
+        return self.page.editor.toPlainText()
+
+    def selection(self):
+        cur = self.page.editor.textCursor()
+        if not cur.hasSelection():
+            self._sel = None
+            return ""
+        self._scope = "selection"
+        self._sel = QTextCursor(cur)
+        return cur.selectedText()
+
+    def block(self):
+        cur = self.page.editor.textCursor()
+        self._scope = "paragraph"
+        self._blk = QTextCursor(cur)
+        self._blk.select(QTextCursor.BlockUnderCursor)
+        return cur.block().text()
+
+    def constraints(self):
+        return {
+            "format": "Markdown；一条待办一行，用 - [ ] / - [x] 表示未完成与已完成",
+            "tone": "简短直白，一条只讲一件事",
+            "must_avoid": ["合并成一段散文", "「以下是…」这类前后缀"],
+        }
+
+    def revision(self):
+        return f"{self.page._cur_id}:{self.page._rev}"
+
+    def apply(self, text, mode):
+        ed = self.page.editor
+        if not self.page._cur_id:
+            return False
+
+        if mode == MODE_REPLACE:
+            # 范围决定替换哪儿，理由同笔记（§19 TA-5）
+            if self._scope == "selection" and self._sel is not None:
+                QTextCursor(self._sel).insertText(text)
+            elif self._scope == "paragraph" and self._blk is not None:
+                QTextCursor(self._blk).insertText(text)
+            else:
+                ed.setPlainText(text)
+        elif mode == MODE_INSERT:
+            insert_block_text(ed, text)
+        elif mode == MODE_APPEND:
+            body = ed.toPlainText()
+            sep = "" if not body.strip() or body.endswith("\n") else "\n\n"
+            ed.setPlainText(body + sep + text.strip() + "\n")
+        else:
+            return False
+
+        self._sel = None
+        self._blk = None
+        self.page._touch()
+        self.page._flush()
+        return True

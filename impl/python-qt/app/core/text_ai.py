@@ -200,9 +200,30 @@ class TextSurface:
         """内容要求：tone / length / language / format / must_keep / must_avoid。"""
         return {}
 
+    def widget(self):
+        """本 surface 的主编辑控件（浮条据此定位、工具栏据此取动作）。
+
+        返回 None 时宿主退化成「按焦点控件定位」，但那样在浮层场景下容易弹错位置，
+        所以接入的应用应该实现它（多数情况就是 `return self.editor`）。
+        """
+        return None
+
+    def revision(self) -> str:
+        """内容版本（TA-11）：plan 记下它，采纳前比对。
+
+        为什么需要：结果卡是浮层，用户完全可能在看结果的十几秒里切了另一条笔记、
+        或又改了几笔。此时把答案写回去，覆盖的是**别的内容**——这是不可撤销的，
+        比「白跑一次请求」严重得多。默认空串表示不校验（只读文本、一次性控件）。
+        """
+        return ""
+
     def owns(self, widget) -> bool:
         """这个 QWidget 是否属于本 surface（宿主据此决定浮条出现位置）。"""
-        return False
+        w = self.widget()
+        if w is None or widget is None:
+            return False
+        # 复合控件（图片编辑器之类）的焦点可能落在内部子控件上，所以要判祖先
+        return widget is w or (hasattr(w, "isAncestorOf") and w.isAncestorOf(widget))
 
     # ---------- 回写 ----------
     def apply(self, text: str, mode: str) -> bool:
@@ -383,6 +404,7 @@ class AssistPlan:
     mode: str
     messages: List[Dict[str, str]] = field(default_factory=list)
     started_at: float = 0.0
+    stamp: str = ""                     # 取文时的内容版本（TA-11）
 
     @property
     def chars_in(self) -> int:
@@ -400,6 +422,33 @@ class TextAssistant:
         self.journal_path = Path(journal_path) if journal_path else (
             Path(config.DATA_DIR) / "text_ai_log.json")
         self.journal_limit = max(1, int(journal_limit))
+        self._stores: Dict[str, PromptStore] = {}
+
+    # ---------- 可用动作 ----------
+    def store_for(self, surface) -> PromptStore:
+        """按 app_id 缓存提示词仓库：每次选中都读一遍盘会抖。"""
+        aid = str(getattr(surface, "app_id", "") or "")
+        store = self._stores.get(aid)
+        if store is None:
+            store = PromptStore(aid)
+            self._stores[aid] = store
+        return store
+
+    def actions_for(self, surface) -> List[TextAction]:
+        """本次真正能用的动作 = surface 声明（或内置目录）∩ 该应用真有提示词的。
+
+        TA-4 的入口侧版本：只声明了 4 条提示词的笔记应用，不该在浮条上摆出
+        6 个按钮让其中两个一点就报错。过滤放在内核，新应用不用做任何对齐工作。
+        """
+        pool = surface.available_actions()
+        store = self.store_for(surface)
+        try:
+            # 一次 `items()` 取全表，不要逐条 `get()`：后者每条都重新读一遍盘，
+            # 而这段代码在「鼠标一选中」就执行。
+            have = {x["id"] for x in store.items("action")}
+        except Exception:                      # noqa: BLE001 - 读不出来就退回声明本身
+            return list(pool)
+        return [a for a in pool if a.id in have]
 
     # ---------- 计划 ----------
     def plan(self, surface, action) -> AssistPlan:
@@ -410,7 +459,7 @@ class TextAssistant:
                 "没有可加工的文本",
                 "先选中一段文字，或把光标放在要改的那一段里")
 
-        store = PromptStore(surface.app_id)
+        store = self.store_for(surface)
         if store.get(act.id) is None:
             # `PromptStore.prompt()` 缺失时会静默退化成「正文原样发出」——
             # 那等于点了按钮什么也没做。这里必须拦成显式错误（TA-4）。
@@ -426,8 +475,9 @@ class TextAssistant:
         messages.append({"role": "user", "content": p["user"]})
 
         mode = MODE_CLIPBOARD if surface.readonly else act.mode
+        stamp = str(surface.revision() or "")
         return AssistPlan(surface=surface, action=act, body=body, scope_used=used,
-                          mode=mode, messages=messages)
+                          mode=mode, messages=messages, stamp=stamp)
 
     # ---------- 请求 ----------
     def start(self, plan: AssistPlan, gateway=None):
@@ -445,10 +495,16 @@ class TextAssistant:
         text = text or ""
         ok = False
         error = ""
+        stale = False
         if plan.surface.readonly:
             error = "只读文本不写回"
         elif not text.strip():
             error = "结果为空"
+        elif plan.stamp and str(plan.surface.revision() or "") not in ("", plan.stamp):
+            # TA-11：取文之后正文变了，就不写。宁可让用户重新生成一次，
+            # 也不能把这段答案盖到另一条笔记/另一段文字上。
+            stale = True
+            error = "正文在生成期间已变化，未写回"
         else:
             try:
                 ok = bool(plan.surface.apply(text, plan.mode))
@@ -471,7 +527,7 @@ class TextAssistant:
             "mode": plan.mode,
         })
         return {"ok": ok, "mode": plan.mode, "chars_out": len(text),
-                "error": error, "logged": logged}
+                "error": error, "stale": stale, "logged": logged}
 
     # ---------- 日志（只记元数据，不记原文） ----------
     def read_journal(self) -> List[Dict[str, Any]]:

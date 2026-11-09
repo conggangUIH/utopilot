@@ -516,6 +516,29 @@ QPlainTextEdit#MdEditor {
 QPlainTextEdit#MdEditor:focus { border: 1px solid $primary; }
 #AIPanel { background: $cardbg; border: 1px solid $border; border-radius: 10px; }
 #AIPanelTitle { color: $primary; font-size: 13px; font-weight: 600; }
+/* ---------- AI 文字助手浮层（PRD §19 / TA-6） ----------
+   浮条与结果卡都是主窗的子控件，共用一套选择器。不写无选择器的内联样式：
+   那会下传整棵子树，浮出来的菜单会被画成纯黑（TH-25）。 */
+#AssistBar { background: $card; border: 1px solid $border; border-radius: 9px; }
+QPushButton#AssistBtn {
+    background: transparent; border: none; color: $text;
+    padding: 5px 10px; border-radius: 6px; font-size: 12.5px;
+}
+QPushButton#AssistBtn:hover { background: $hover; color: $primary; }
+QPushButton#AssistBtn:pressed { background: $activebg; }
+/* 「更多」带菜单：不画系统三角，和全局幽灵按钮一致（TH-9 的同类处理） */
+QPushButton#AssistBtn::menu-indicator { image: none; width: 0px; }
+#AssistReview { background: $card; border: 1px solid $border; border-radius: 11px; }
+#AssistTitle { color: $primary; font-size: 13px; font-weight: 600; }
+#AssistMeta { color: $sub; font-size: 11.5px; }
+QTextBrowser#AssistText {
+    background: $inputbg; border: 1px solid $border; border-radius: 7px; padding: 6px;
+}
+QPushButton#AssistGhost {
+    background: transparent; border: none; color: $sub; padding: 4px 9px; border-radius: 6px;
+}
+QPushButton#AssistGhost:hover { background: $hover; color: $primary; }
+QPushButton#AssistGhost:disabled { color: $sub; background: transparent; }
 QTextBrowser#AIText { background: transparent; border: none; padding: 2px; }
 #EmptyHint { color: $sub; font-size: 13px; }
 /* 悬停复制角标（PRD v3.48 / CP-1）：常驻不可见，宿主 hover 时才显形。

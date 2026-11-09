@@ -26,6 +26,7 @@ from ..core.ai import AIGateway
 from ..core.plugin import AppContext
 from ..core.prompts import PromptHub
 from ..core.text_ai import TextHub
+from .assist import AssistHost
 from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, ImageViewer, InputDialog, ProviderDialog
@@ -105,6 +106,9 @@ class MainWindow(FramelessWindow):
         self.ai = getattr(controller, "ai", None) or AIGateway(self)
         # 文字 surface 注册表：全场一份，应用经 AppContext 往里注册（§19 TA-2）
         self.text_hub = TextHub()
+        # 文字助手宿主壳：选中浮条 / 结果卡 / 事件编排（§19 TA-6）。
+        # 它自己装 app 级事件过滤器，所以全场只能有一个——多建一个就会两个浮条同时弹。
+        self.assist = AssistHost(self, hub=self.text_hub, toast=self.toast)
         chat_entry = registry.AppEntry(
             manifest=registry.Manifest(
                 id="chat", name="问答", icon="💬", order=10,
@@ -181,6 +185,7 @@ class MainWindow(FramelessWindow):
             prompts=self.prompt_hub.store(app_id),
             settings=AppSettings(app_id),
             text_ai=self.text_hub,
+            text_menu=self.assist.menu_for,
             _toast=self.toast,
             _open_page=lambda p: self.goto(p),
             _open_app_hub=self._open_app_hub_from_app,
@@ -241,6 +246,12 @@ class MainWindow(FramelessWindow):
                     page.apply_theme()
                 except Exception:
                     pass
+        # 浮层不在页面树里，得单独刷：结果卡里是 Markdown 渲染，切暗色后
+        # 不重绘就是一块白底黑字压在深色界面上。
+        try:
+            self.assist.review.body.apply_theme()
+        except Exception:
+            pass
 
     # ================= 骨架 =================
     def _build_nav(self):
@@ -424,6 +435,7 @@ class MainWindow(FramelessWindow):
     def closeEvent(self, e):
         self.save_geometry("mainWin")
         self._deactivate_page(self._page)      # 隐藏前让当前应用落盘
+        self.assist.detach()                   # 摘掉 app 级事件过滤器，免得窗口没了还在收事件
         e.ignore()
         self.hide()                      # W1-R2：关闭 = 隐藏到托盘
         self.c.on_main_hidden()

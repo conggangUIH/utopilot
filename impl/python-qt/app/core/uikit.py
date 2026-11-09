@@ -29,6 +29,25 @@ def set_image_viewer(fn):
     _image_viewer = fn
 
 
+def insert_block_text(edit, text: str):
+    """把一段文本插到光标处，并保证它**独占一行**。
+
+    裸 `cursor.insertText()` 会让「- 要点一」直接粘在原句前面（变成
+    「- 要点一第一段」），用户还得手动补换行。AI 结果是整段内容，
+    不是句中补字，所以前后需要时就补 `\\n`。
+    """
+    text = (text or "").strip()
+    if not text:
+        return
+    cur = edit.textCursor()
+    block = cur.block().text()
+    pos = cur.positionInBlock()
+    lead = "" if pos <= 0 else "\n"
+    tail = "" if pos >= len(block) else "\n"
+    cur.insertText(lead + text + tail)
+    edit.setTextCursor(cur)
+
+
 class MarkdownView(QTextBrowser):
     """只读 Markdown 视图：记住原文，主题切换后重新渲染（APP-R7）。"""
 

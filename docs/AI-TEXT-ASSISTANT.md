@@ -1,7 +1,8 @@
 # AI 文字助手（AI-TEXT）
 
-> 版本：v1.0（2026-11-09，P0 已落地）
-> 状态：**已并入 PRD §19**（v3.49）；内核契约 `core/text_ai.py` 已实现，交互壳 P1~P3 待做
+> 版本：v1.1（2026-11-09，P0 + P1 已落地）
+> 状态：**已并入 PRD §19**（v3.50）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
+> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；命令面板与 ghost text 见 P2/P3
 > 对应实现：`impl/python-qt/`
 > 关联：PRD §18 组件化应用平台、[APP-PLATFORM.md](APP-PLATFORM.md) §6 提示词、`app/core/ai.py`
 
@@ -236,8 +237,8 @@ self.ctx.text_ai.attach(NotesSurface(self))
 
 | 档 | 形态 | 触发 | 适用 | 阶段 |
 |---|---|---|---|---|
-| A | **选中浮条** `AssistBar` | 选中 ≥2 字后出现，贴在选区上方 | 润色 / 重写 / 翻译 / 更多 | P1 |
-| B | **命令面板** `AssistPalette` | `Ctrl+Shift+J` | 全文类动作（排版 / 摘要 / 续写）、跨 surface 切换 | P1 |
+| A | **选中浮条** `AssistBar` | 选中非空文本后出现在选区下方 | 润色 / 智能排版 / 摘要 / 续写（超过 4 个进「更多」） | ✅ P1 |
+| B | **命令面板** `AssistPalette` | `Ctrl+Shift+J` | 全文类动作、跨 surface 切换 | P2（P1 由工具栏 ✨ 菜单覆盖同一份声明） |
 | C | **原地建议** ghost text | 动作完成后以灰色文本覆盖在原文上 | 短文本高频修改 | P3 |
 
 规则：
@@ -338,8 +339,8 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | 阶段 | 内容 | 可验收的产出 | 不改什么 |
 |---|---|---|---|
 | **P0** | 契约与内核（`core/text_ai.py`）+ 自检 + 本文档并入 PRD | ✅ 已完成：自检 41→47，`notes` 仍走旧路径 | 不动 UI、不动应用 |
-| **P1** | 宿主壳三件套（浮条 / 命令面板 / 结果卡），先只接 `notes` | 选中一段就能润色，原文不被自动改 | 不动 `memo`、不动问答 |
-| **P2** | 迁移 `memo`，补 `rewrite` / `translate`，脚手架生成 surface，`AIPanel` 转兼容 | 两个应用零重复代码，动作行为一致 | 不动提示词归属 |
+| **P1** | 宿主壳（浮条 / 动作菜单 / 结果卡）+ `notes`、`memo`、脚手架模板迁移 | ✅ 已完成：自检 47→53，两个应用零重复代码 | 未做命令面板与问答接入 |
+| **P2** | 命令面板（可搜索）、`rewrite` / `translate` 补到内置应用、`AIPanel` 转兼容后移除、`chat` 评估 | 全文动作有统一入口 | 不动提示词归属 |
 | **P3** | 原地 ghost text、采纳率面板、自定义动作（用户新增 template 类动作） | 能看到「哪个动作被采纳最多」 | 不动数据契约 |
 
 每阶段结束跑 `tests/check_apps.py` 并单独提交（项目约定：一个阶段一个 commit）。

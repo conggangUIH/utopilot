@@ -6,8 +6,8 @@
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtGui import QKeySequence
+from PyQt5.QtCore import QPoint, Qt, QTimer
+from PyQt5.QtGui import QKeySequence, QTextCursor
 from PyQt5.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QListWidgetItem, QMenu, QPushButton, QShortcut, QStackedWidget, QVBoxLayout, QWidget,
@@ -15,15 +15,14 @@ from PyQt5.QtWidgets import (
 
 from ... import media
 from ...core.storage import now_ms
-from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
+from ...core.text_ai import MODE_APPEND, MODE_INSERT, MODE_REPLACE, TextSurface
+from ...core.uikit import ListDetailPage, MarkdownView, insert_block_text
 from ...ui.dialogs import ConfirmDialog, InputDialog
 from ...ui.widgets import ElideLabel, EmptyState, MediaTextEdit, TwoLineDelegate
 from .data import (
     NoteRepo, display_title, from_json, from_markdown, plain_preview,
     safe_filename, sub_line, to_markdown, unique_name,
 )
-
-AI_TITLE = {"format": "智能排版", "polish": "润色", "summary": "摘要", "continue": "续写"}
 
 
 class NotesPage(ListDetailPage):
@@ -42,6 +41,13 @@ class NotesPage(ListDetailPage):
         self._build_left()
         self._build_right()
         self._bind_shortcuts()
+
+        # 文本面注册（§19 TA-2）：本页只声明「这段文字是什么」，
+        # 浮条 / 动作菜单 / 结果卡全由宿主装配——页面不再认识 AIPanel。
+        # `_rev` 是内容的版本号，采纳前用它拦住「看结果的功夫里正文被换掉了」。
+        self._rev = 0
+        self._surface = NotesBodySurface(self)
+        self.ctx.text_ai.attach(self._surface)
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -136,13 +142,10 @@ class NotesPage(ListDetailPage):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.ai_btn = QPushButton("✨ AI", editor, objectName="GhostMini")
-        self.ai_btn.setToolTip("交给 AI 加工选中笔记")
-        ai_menu = QMenu(self.ai_btn)
-        ai_menu.addAction("智能排版", lambda: self.run_ai("format"))
-        ai_menu.addAction("润色这段", lambda: self.run_ai("polish"))
-        ai_menu.addAction("生成摘要", lambda: self.run_ai("summary"))
-        ai_menu.addAction("接着写下去", lambda: self.run_ai("continue"))
-        self.ai_btn.setMenu(ai_menu)
+        self.ai_btn.setToolTip("对选中的文字或整篇做 AI 加工")
+        # 不 setMenu：动作菜单在每次点击时才向宿主生成。菜单是静态对象的话，
+        # 「有没有可加工的文字」这种状态会停在页面构造那一刻（§19 TA-3）。
+        self.ai_btn.clicked.connect(self._show_ai_menu)
 
         self.btn_edit = QPushButton("编辑", editor, objectName="GhostMini")
         self.btn_preview = QPushButton("预览", editor, objectName="GhostMini")
@@ -187,12 +190,6 @@ class NotesPage(ListDetailPage):
         self.body_stack.addWidget(self.editor)
         self.body_stack.addWidget(self.preview)
         v.addWidget(self.body_stack, 1)
-
-        self.ai = AIPanel(ctx=self.ctx, parent=editor,
-                          title="AI 助手", apply_text="插入到光标", second_text="替换正文")
-        self.ai.applied.connect(self._insert_ai)
-        self.ai.second_applied.connect(self._replace_ai)
-        v.addWidget(self.ai)
 
         self.stack.addWidget(empty)
         self.stack.addWidget(editor)
@@ -274,9 +271,9 @@ class NotesPage(ListDetailPage):
         self._save_timer.stop()
         self._dirty = False
         self._cur_id = note["id"] if note else ""
+        self._rev += 1                     # 换了一条笔记也算内容变了
         if note is None:
             self.stack.setCurrentWidget(self.empty_page)
-            self.ai.dismiss()
         else:
             self.stack.setCurrentWidget(self.editor_page)
             self.title_edit.setText(note.get("title") or "")
@@ -294,6 +291,9 @@ class NotesPage(ListDetailPage):
         if self._loading or not self._cur_id:
             return
         self._dirty = True
+        # 内容版本号：AI 结果卡在你「看结果」的时候如果正文被改过，
+        # 采纳时会被这个号拦住（§19 TA-11），不会把答案盖到别的笔记上。
+        self._rev += 1
         self.meta.setText("未保存…")
         self._save_timer.start()
 
@@ -471,51 +471,21 @@ class NotesPage(ListDetailPage):
         self.refresh(select=nid)
         self.ctx.toast("已重命名", "ok")
 
-    # ================= AI =================
-    def run_ai(self, kind):
-        note = self.repo.get(self._cur_id)
-        if note is None:
-            self.ctx.toast("请先选择一条笔记", "warn")
-            return
-        body = self.editor.toPlainText().strip()
-        if not body:
-            self.ctx.toast("笔记还是空的，先写点内容吧", "warn")
-            return
-        self._flush()
-        # 提示词属于本应用（app/apps/notes/prompts.py），用户可在「提示词」里逐条改写
-        item = self.ctx.prompts.get(kind) or {}
-        p = self.ctx.prompts.prompt(kind, body)
-        self.ai.set_actions(
-            apply_text="插入到光标" if kind != "continue" else "追加到末尾",
-            # 排版与润色是「整篇重写」，必须能给「替换正文」；续写/摘要只追加
-            second_text="替换正文" if kind in ("format", "polish") else "",
-        )
-        self.ai.title.setText(f"AI 助手 · {item.get('name') or AI_TITLE.get(kind, '')}")
-        self.ai.run(p["system"], p["user"])
+    # ================= AI（§19 TA-1~TA-12） =================
+    def _show_ai_menu(self):
+        """工具栏 ✨：向宿主要一份动作菜单，在按钮下方弹出。
 
-    def _insert_ai(self, text):
-        if not self._cur_id:
+        本页不知道有哪些动作、也不知道点了之后怎么请求——那些都在宿主。
+        它只回答一件事：哪个控件是本页的正文（`NotesBodySurface`）。
+        """
+        menu = self.ctx.text_menu_for(self.editor, self)
+        if menu is None:
+            self.ctx.toast("文字助手不可用", "warn")
             return
-        if self.ai.apply_btn.text() == "追加到末尾":
-            body = self.editor.toPlainText()
-            sep = "" if not body or body.endswith("\n") else "\n\n"
-            self.editor.setPlainText(body + sep + text.strip() + "\n")
-        else:
-            cursor = self.editor.textCursor()
-            cursor.insertText(text)
-            self.editor.setTextCursor(cursor)
-        self._touch()
-        self._flush()
-        self.ctx.toast("已写入笔记", "ok")
-
-    def _replace_ai(self, text):
-        if not self._cur_id:
+        if not menu.actions():
             return
-        self.editor.setPlainText(text)
-        self._touch()
-        self._flush()
-        self.ctx.toast("已替换正文", "ok")
-
+        menu.exec_(self.ai_btn.mapToGlobal(QPoint(0, self.ai_btn.height() + 4)))
+        menu.deleteLater()          # 每次点击都新建菜单，用完就回收
     # ================= 图片（RD-12） =================
     def insert_image(self, payload):
         """把剪贴板截图 / 本地图片收进 media/，返回要插入的 Markdown。
@@ -678,8 +648,96 @@ class NotesPage(ListDetailPage):
 
     def apply_theme(self):
         self.preview.apply_theme()
-        self.ai.view.apply_theme()
         self.list.viewport().update()
+
+
+class NotesBodySurface(TextSurface):
+    """笔记正文的文本面（§19 TA-1）。
+
+    五个取文方法 + 一个回写方法就是全部契约。页面不再拼 messages、不再建面板，
+    也不再自己记「该插入还是该替换」——那些由动作声明与本次取文范围决定。
+    """
+
+    app_id = "notes"
+    surface_id = "notes.body"
+    label = "笔记正文"
+
+    def __init__(self, page):
+        self.page = page
+        self._sel = None          # 选区快照
+        self._blk = None          # 段落快照
+        self._scope = ""          # 最近一次取文实际用的范围
+
+    # ---------- 取文 ----------
+    def widget(self):
+        return self.page.editor
+
+    def text(self):
+        self._scope = "document"
+        return self.page.editor.toPlainText()
+
+    def selection(self):
+        cur = self.page.editor.textCursor()
+        if not cur.hasSelection():
+            self._sel = None
+            return ""
+        self._scope = "selection"
+        self._sel = QTextCursor(cur)      # 快照：点浮条按钮时焦点会动
+        return cur.selectedText()
+
+    def block(self):
+        cur = self.page.editor.textCursor()
+        self._scope = "paragraph"
+        self._blk = QTextCursor(cur)
+        self._blk.select(QTextCursor.BlockUnderCursor)
+        return cur.block().text()
+
+    # ---------- 语义 ----------
+    def constraints(self):
+        """笔记正文是 Markdown，输出必须仍是 Markdown。
+
+        不声明这一条，模型会把「- 三项待办」润成一段散文——贴回编辑器就毁版了。
+        """
+        return {
+            "format": "Markdown（标题层级、列表、代码块按原文保留）",
+            "must_keep": ["原文的 Markdown 结构",
+                          "图片引用（形如 ![说明](media/xxx.png)）"],
+            "must_avoid": ["「以下是…」这类前后缀", "正文之外的说明"],
+        }
+
+    def revision(self):
+        return f"{self.page._cur_id}:{self.page._rev}"
+
+    # ---------- 回写 ----------
+    def apply(self, text, mode):
+        ed = self.page.editor
+        if not self.page._cur_id:
+            return False
+
+        if mode == MODE_REPLACE:
+            # 按本次实际取文范围决定替换哪儿：整篇、选区、还是一段。
+            # 只看 mode 不够——`polish` 在没选中时降级成段落，若这里当成
+            # 整篇替换，用户会看着光标所在的一句把整篇笔记换掉。
+            if self._scope == "selection" and self._sel is not None:
+                QTextCursor(self._sel).insertText(text)
+            elif self._scope == "paragraph" and self._blk is not None:
+                QTextCursor(self._blk).insertText(text)
+            else:
+                ed.setPlainText(text)
+        elif mode == MODE_INSERT:
+            insert_block_text(ed, text)
+        elif mode == MODE_APPEND:
+            body = ed.toPlainText()
+            sep = "" if not body or body.endswith("\n") else "\n\n"
+            ed.setPlainText(body + sep + text.strip() + "\n")
+        else:
+            return False
+
+        self._sel = None
+        self._blk = None
+        self.page._touch()
+        self.page._flush()
+        return True
 
 
 def _list_item(title, sub, nid, tip=""):

@@ -391,19 +391,29 @@ def test_ai_gateway_no_model():
     assert not gw.available()
 
 
-def test_ai_panel_no_model_guidance():
+def test_assist_no_model_guidance():
+    """无模型时结果卡必须给出「去配置模型」入口（ERR-R3 / §19 TA-9）。
+
+    §19 把 AI 面板换成了浮层结果卡，这条断言跟着契约走：不再检查 AIPanel 的按钮，
+    而是检查结果卡在 `no_model` 这类错误码上是否露出同一个出口。
+    """
     from app.apps.notes.page import NotesPage
-    page = NotesPage(make_ctx("notes"))
+    from app.core.text_ai import TextAssistant
+    from app.ui.assist import AssistHost
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
     page.new_note()
-    page.editor.setPlainText("一段待润色的文字")
-    page.run_ai("polish")
-    task = page.ai._task
-    assert task is not None
-    ok = wait_until(lambda: not task.is_running, 8)
-    assert ok, "AI 面板未在 8s 内结束"
-    wait_until(lambda: not page.ai.config_btn.isHidden(), 2)
-    assert not page.ai.config_btn.isHidden(), "无模型时未给出「去配置模型」入口"
-    page.ai.stop()
+    page.editor.setPlainText("一段待排版的文字")
+    host = AssistHost(page, hub=ctx.text_ai,
+                      assistant=TextAssistant(gateway=ctx.ai), toast=ctx.toast)
+    try:
+        task = host.run(page._surface, "format")
+        assert task is not None, "没有发起请求"
+        ok = wait_until(lambda: not task.is_running, 10)
+        assert ok, "文字助手未在 10s 内结束"
+        assert not host.review.config_btn.isHidden(), "无模型时未给出「去配置模型」入口"
+    finally:
+        host.detach()
 
 
 # ---------------------------------------------------------------- 主窗口
@@ -1727,7 +1737,10 @@ class _FakeSurface(TextSurface):
         self._c = constraints or {}
         self.readonly = readonly
         self.applied = []
-        self.widget = object()
+        self._w = object()
+
+    def widget(self):
+        return self._w
 
     def text(self):
         return self._t
@@ -1740,9 +1753,6 @@ class _FakeSurface(TextSurface):
 
     def constraints(self):
         return self._c
-
-    def owns(self, widget):
-        return widget is self.widget
 
     def apply(self, text, mode):
         self.applied.append((text, mode))
@@ -1857,7 +1867,7 @@ def test_text_hub():
     s = _FakeSurface(text="x")
     assert hub.attach(s)
     assert hub.get("check.body") is s
-    assert hub.owner_of(s.widget) is s
+    assert hub.owner_of(s._w) is s
     assert hub.owner_of(object()) is None
 
     assert not hub.attach(_FakeSurface()), "重复 surface_id 应被拒绝"
@@ -1868,6 +1878,154 @@ def test_text_hub():
     assert not hub.attach(bad), "空 surface_id 应被拒绝"
 
     assert hub.detach(s) and hub.get("check.body") is None
+
+
+def test_assist_bar_visibility():
+    """TA-5 / TA-6：浮条只在有选中时出现，并且认准自己的 surface。"""
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.show()
+    page.new_note()
+    page.editor.setPlainText("第一段\n\n第二段")
+    host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+    try:
+        cur = page.editor.textCursor()
+        cur.clearSelection()
+        page.editor.setTextCursor(cur)
+        host._maybe_show(page.editor)
+        assert host.bar.isHidden(), "没有选中却弹出了浮条"
+
+        page.editor.selectAll()
+        host._maybe_show(page.editor)
+        assert not host.bar.isHidden(), "选中后浮条没出现"
+        assert host.bar.surface is page._surface, "浮条挂到了别人的 surface 上"
+    finally:
+        host.detach()
+
+
+def test_assist_stale_guard():
+    """TA-11：取文之后正文变了，结果不许写回。
+
+    这正是「看着结果卡的十几秒里切了另一条笔记」的场景——不拦住的话，
+    答案会盖到另一条笔记上，而且不可撤销。
+    """
+    from app.apps.notes.page import NotesPage
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.new_note()
+    page.editor.setPlainText("原始内容")
+    page._flush()
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_stale.json")
+
+    plan = ta.plan(page._surface, "format")
+    page.editor.setPlainText("用户在等待时改成了别的内容")
+    res = ta.adopt(plan, "模型给的结果")
+    assert res["stale"] is True and res["ok"] is False, res
+    assert page.editor.toPlainText().startswith("用户在等待时"), "正文被覆盖了"
+
+
+def test_assist_apply_scope():
+    """TA-5：替换范围跟着本次取文范围走，不能一律整篇替换。"""
+    from app.apps.notes.page import NotesPage
+    from PyQt5.QtGui import QTextCursor
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.new_note()
+    page.editor.setPlainText("第一段\n\n第二段")
+    page._flush()
+    surf = page._surface
+
+    cur = page.editor.textCursor()
+    cur.movePosition(QTextCursor.Start)
+    page.editor.setTextCursor(cur)
+    surf.block()
+    assert surf.apply("改过的第一段", "replace")
+    body = page.editor.toPlainText()
+    assert "改过的第一段" in body and "第二段" in body, body
+
+    surf.text()
+    assert surf.apply("全新正文", "replace")
+    assert page.editor.toPlainText().strip() == "全新正文"
+
+    # 插入必须独占一行：裸 insertText 会让「- 要点」粘在原句前面
+    cur = page.editor.textCursor()
+    cur.movePosition(QTextCursor.Start)
+    page.editor.setTextCursor(cur)
+    assert surf.apply("- 要点一", "insert")
+    body = page.editor.toPlainText()
+    assert body.startswith("- 要点一\n"), repr(body)
+
+
+def test_assist_menu_same_source():
+    """TA-3：工具栏菜单与浮条共用同一份动作声明，不许各维护一套。"""
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost, build_menu
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+    try:
+        acts = host.actions_for(page._surface)
+        assert acts, "过滤后一个动作都不剩"
+        menu = build_menu(page._surface, acts, parent=page)
+        ids = [a.data() for a in menu.actions()]
+        assert ids == [a.id for a in acts], (ids, [a.id for a in acts])
+        assert len(ids) == len(set(ids)), f"动作 id 重复：{ids}"
+    finally:
+        host.detach()
+
+
+def test_assist_wired_in_host():
+    """端到端装配：主窗有 host、应用的 surface 进了注册表、应用拿得到动作菜单。
+
+    前面几条只验证契约与部件本身；这条验证「真的接上了」——少一环，
+    用户看到的就是「选中文字什么也没发生」。
+    """
+    from app.ui.main_window import MainWindow
+    w = MainWindow(_Ctl())
+    try:
+        assert w.assist is not None, "主窗没有装配文字助手"
+        assert w.assist.hub is w.text_hub, "助手与注册表不是同一份"
+        w.goto("notes")
+        page = w._pages["notes"]
+        ids = {s.surface_id for s in w.text_hub.all()}
+        assert "notes.body" in ids, ids
+        menu = page.ctx.text_menu_for(page.editor, page)
+        assert menu is not None and menu.actions(), "应用拿不到动作菜单"
+        picks = [a.data() for a in menu.actions()]
+        assert picks and all(picks), f"菜单项缺少动作 id：{picks}"
+    finally:
+        w.assist.detach()
+
+
+def test_app_surfaces_match_prompts():
+    """每个接入的 surface，**实际可用动作**与出厂提示词必须一一对应（TA-3 / TA-4）。
+
+    两个方向都要卡：多出来 = 死按钮（点了 MissingPrompt）；少了 =
+    提示词用户改了半天却没有入口用到它。`actions_for` 负责这层对齐，
+    所以断言要用它而不是 `available_actions()`（后者只是声明）。
+    """
+    from app.apps.memo.page import MemoPage
+    from app.apps.notes.page import NotesPage
+    from app.apps.memo import prompts as memo_prompts
+    from app.apps.notes import prompts as notes_prompts
+    from app.ui.assist import AssistHost
+
+    cases = (
+        (NotesPage, "notes", notes_prompts),
+        (MemoPage, "memo", memo_prompts),
+    )
+    for page_cls, app_id, mod in cases:
+        ctx = make_ctx(app_id)
+        page = page_cls(ctx)
+        host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+        try:
+            got = [a.id for a in host.actions_for(page._surface)]
+            want = [p["id"] for p in mod.DEFAULTS if p.get("kind") == "action"]
+            assert sorted(got) == sorted(want), (app_id, got, want)
+        finally:
+            host.detach()
 
 
 def main():
@@ -1888,7 +2046,7 @@ def main():
     print("[4] AI 网关")
     check("网关 parent 容错", test_ai_gateway_parent_tolerance)
     check("无模型降级", test_ai_gateway_no_model)
-    check("无模型引导入口", test_ai_panel_no_model_guidance)
+    check("无模型引导入口", test_assist_no_model_guidance)
     print("[5] 宿主")
     check("导航 / 搜索 / 主题", test_main_window_nav_and_search)
     check("首页有进列表的入口", test_home_history_entry)
@@ -1931,6 +2089,12 @@ def main():
     check("动作与提示词一一对应", test_text_action_prompts)
     check("采纳日志不记原文", test_text_journal)
     check("surface 注册与归属", test_text_hub)
+    check("浮条只在有选中时出现", test_assist_bar_visibility)
+    check("正文变动后不写回", test_assist_stale_guard)
+    check("替换范围跟随取文范围", test_assist_apply_scope)
+    check("菜单与浮条同源", test_assist_menu_same_source)
+    check("宿主装配与 surface 注册", test_assist_wired_in_host)
+    check("动作声明与提示词一致", test_app_surfaces_match_prompts)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

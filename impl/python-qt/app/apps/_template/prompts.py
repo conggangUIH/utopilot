@@ -15,7 +15,9 @@
 
 DEFAULTS = [
     {
-        "id": "summarize",
+        # id 必须与 `core/text_ai.CATALOG` 里的动作 id 对齐（摘要 = `summary`）。
+        # 写成 `summarize` 时动作解析不到，浮条上这个动作会直接消失（§19 TA-13）。
+        "id": "summary",
         "kind": "action",
         "name": "摘要",
         "icon": "📝",

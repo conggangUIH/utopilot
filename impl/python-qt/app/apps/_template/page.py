@@ -3,18 +3,21 @@
 改这三处就能变成自己的应用：
 1. `_load` / `_save` —— 存储结构（当前是 [{id,title,body,created_at,updated_at}]）
 2. `_render` —— 列表项显示什么
-3. `run_ai` —— AI 动作（提示词与回写方式）
+3. `AppBodySurface` —— 文本面声明。AI 动作由宿主按这份声明渲染到浮条与菜单上，
+   **不需要写任何 `ai.run`**（§19 TA-2）。
 
 宿主能力只经 `self.ctx` 获取：`ctx.ai` / `ctx.doc()` / `ctx.toast()` / `ctx.open_page()`。
 """
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QPoint, Qt, QTimer
+from PyQt5.QtGui import QTextCursor
 from PyQt5.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QPlainTextEdit,
     QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ...core.storage import new_id, now_ms
-from ...core.uikit import AIPanel, ListDetailPage, MarkdownView
+from ...core.text_ai import MODE_APPEND, MODE_INSERT, MODE_REPLACE, TextSurface
+from ...core.uikit import ListDetailPage, MarkdownView, insert_block_text
 from ...ui.dialogs import ConfirmDialog
 from ...ui.widgets import ElideLabel, EmptyState, TwoLineDelegate
 
@@ -32,6 +35,10 @@ class AppPage(ListDetailPage):
         self._query = ""
         self._rows = []
         self._build_ui()
+        # 文本面注册（§19 TA-2）：声明「哪个控件是正文」，AI 就接上了
+        self._rev = 0
+        self._surface = AppBodySurface(self)
+        self.ctx.text_ai.attach(self._surface)
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(800)
@@ -73,8 +80,9 @@ class AppPage(ListDetailPage):
         self.title_edit.setPlaceholderText("未命名")
         self.title_edit.textEdited.connect(self._touch)
         head.addWidget(self.title_edit, 1)
-        self.ai_btn = QPushButton("✨ AI 摘要", pane, objectName="GhostMini")
-        self.ai_btn.clicked.connect(self.run_ai)
+        self.ai_btn = QPushButton("✨ AI", pane, objectName="GhostMini")
+        self.ai_btn.setToolTip("对选中的文字或整篇做 AI 加工")
+        self.ai_btn.clicked.connect(self._show_ai_menu)
         head.addWidget(self.ai_btn)
         btn_set = QPushButton("⚙", pane, objectName="GhostMini")
         btn_set.setToolTip("应用设置与提示词")
@@ -107,10 +115,6 @@ class AppPage(ListDetailPage):
         modes.addWidget(self.btn_preview)
         modes.addStretch(1)
         v.addLayout(modes)
-
-        self.ai = AIPanel(ctx=self.ctx, parent=pane, title="AI 助手", apply_text="替换正文")
-        self.ai.applied.connect(self._apply_replace)
-        v.addWidget(self.ai)
 
         self.stack.addWidget(pane)
 
@@ -163,9 +167,9 @@ class AppPage(ListDetailPage):
         self._save_timer.stop()
         self._dirty = False
         self._cur_id = item["id"] if item else ""
+        self._rev += 1
         if item is None:
             self.stack.setCurrentIndex(0)
-            self.ai.dismiss()
         else:
             self.stack.setCurrentIndex(1)
             self.title_edit.setText(item.get("title") or "")
@@ -178,6 +182,7 @@ class AppPage(ListDetailPage):
         if self._loading or not self._cur_id:
             return
         self._dirty = True
+        self._rev += 1                     # 内容版本，采纳前用来拦「正文已变」
         self._save_timer.start()
 
     def _flush(self):
@@ -223,25 +228,21 @@ class AppPage(ListDetailPage):
             self.preview.set_markdown(self.editor.toPlainText())
         self.body_stack.setCurrentIndex(1 if preview else 0)
 
-    # ---------- AI ----------
-    def run_ai(self):
-        text = self.editor.toPlainText().strip()
-        if not text:
-            self.ctx.toast("先写点内容", "warn")
+    # ---------- AI（§19） ----------
+    def _show_ai_menu(self):
+        """动作清单由宿主按 `AppBodySurface` 的声明生成，本页不维护按钮表。"""
+        menu = self.ctx.text_menu_for(self.editor, self)
+        if menu is None:
+            self.ctx.toast("文字助手不可用", "warn")
             return
-        # 提示词来自本应用的 prompts.py，用户可在「提示词设置」里改写
-        p = self.ctx.prompts.prompt("summarize", text)
-        self.ai.run(p["system"], p["user"])
+        if not menu.actions():
+            return
+        menu.exec_(self.ai_btn.mapToGlobal(QPoint(0, self.ai_btn.height() + 4)))
+        menu.deleteLater()          # 每次点击都新建菜单，用完就回收
 
     def open_settings(self):
         """交给宿主在「应用」页内嵌呈现（PRD AL-2），应用不自己造窗口。"""
         self.ctx.open_app_settings(0)
-
-    def _apply_replace(self, text):
-        self.editor.setPlainText(text)
-        self._touch()
-        self._flush()
-        self.ctx.toast("已写入正文", "ok")
 
     # ---------- 宿主钩子 ----------
     def on_search(self, text):
@@ -254,5 +255,79 @@ class AppPage(ListDetailPage):
 
     def apply_theme(self):
         self.preview.apply_theme()
-        self.ai.view.apply_theme()
         self.list.viewport().update()
+
+
+class AppBodySurface(TextSurface):
+    """正文的文本面（§19 TA-1）。
+
+    换成自己的应用时，这个类通常只需要改 `app_id` / `surface_id` / `label`
+    与 `constraints()`——取文与回写的模式不用动。
+    """
+
+    app_id = "__APP_ID__"
+    surface_id = "__APP_ID__.body"
+    label = "正文"
+
+    def __init__(self, page):
+        self.page = page
+        self._sel = None
+        self._blk = None
+        self._scope = ""
+
+    def widget(self):
+        return self.page.editor
+
+    def text(self):
+        self._scope = "document"
+        return self.page.editor.toPlainText()
+
+    def selection(self):
+        cur = self.page.editor.textCursor()
+        if not cur.hasSelection():
+            self._sel = None
+            return ""
+        self._scope = "selection"
+        self._sel = QTextCursor(cur)
+        return cur.selectedText()
+
+    def block(self):
+        cur = self.page.editor.textCursor()
+        self._scope = "paragraph"
+        self._blk = QTextCursor(cur)
+        self._blk.select(QTextCursor.BlockUnderCursor)
+        return cur.block().text()
+
+    def constraints(self):
+        """这个应用对输出的额外要求；没有就返回 {}。"""
+        return {"format": "Markdown"}
+
+    def revision(self):
+        return f"{self.page._cur_id}:{self.page._rev}"
+
+    def apply(self, text, mode):
+        ed = self.page.editor
+        if not self.page._cur_id:
+            return False
+        # 三种模式都要处理：动作声明决定用哪种（摘要=插入、续写=追加、排版=替换），
+        # 只实现替换的话，模板自带的「摘要」点下去会写不回来。
+        if mode == MODE_REPLACE:
+            if self._scope == "selection" and self._sel is not None:
+                QTextCursor(self._sel).insertText(text)
+            elif self._scope == "paragraph" and self._blk is not None:
+                QTextCursor(self._blk).insertText(text)
+            else:
+                ed.setPlainText(text)
+        elif mode == MODE_INSERT:
+            insert_block_text(ed, text)
+        elif mode == MODE_APPEND:
+            body = ed.toPlainText()
+            sep = "" if not body or body.endswith("\n") else "\n\n"
+            ed.setPlainText(body + sep + text.strip() + "\n")
+        else:
+            return False
+        self._sel = None
+        self._blk = None
+        self.page._touch()
+        self.page._flush()
+        return True
