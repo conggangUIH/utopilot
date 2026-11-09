@@ -40,6 +40,18 @@ SCOPE_NAMES = {
     text_ai.SCOPE_DOCUMENT: "整篇",
 }
 
+
+def scope_name(act) -> str:
+    """动作实际会动多大一片（TA-5 / TA-21）。
+
+    `selection` 类动作的默认范围是「有选中改选中、没选中改整篇」，两档都要说出来 ——
+    只写「选中文本」会让用户以为没选中时什么都不会发生，只写「整篇」又掩盖了
+    选中时的局部修改。
+    """
+    if getattr(act, "scope", "") == text_ai.SCOPE_SELECTION:
+        return "选中文本 / 未选中则整篇"
+    return SCOPE_NAMES.get(act.scope, act.scope)
+
 # 浮条内联显示的动作数；再多就进「更多」菜单（窄窗口下六个按钮会撑出边界）
 BAR_INLINE = 4
 BAR_GAP = 8
@@ -83,10 +95,7 @@ def action_tip(act) -> str:
     用户点「润色」以为只改选中那句，结果整段被换掉，是这类功能最典型的误会；
     范围写在 tooltip 里比事后解释便宜。
     """
-    scope = SCOPE_NAMES.get(act.scope, act.scope)
-    if getattr(act, "fallback_scope", ""):
-        scope += f"（无选中→{SCOPE_NAMES.get(act.fallback_scope, act.fallback_scope)}）"
-    head = f"{act.label}（{scope}）"
+    head = f"{act.label}（{scope_name(act)}）"
     return f"{head}：{act.hint}" if act.hint else head
 
 
@@ -370,9 +379,8 @@ class AssistPalette(QFrame):
         self.search.clearFocus()
 
     def _sub_of(self, act) -> str:
-        scope = SCOPE_NAMES.get(act.scope, act.scope)
-        if getattr(act, "fallback_scope", ""):
-            scope += " / 整篇"      # 无选中时的实际范围，别让用户以为只改一行
+        # 副行写两档范围（选区 / 未选中则整篇），别让用户以为只改一行（TA-21）
+        scope = scope_name(act)
         return f"{scope} · {act.hint}" if act.hint else scope
 
     def _refresh_target(self):
@@ -383,9 +391,9 @@ class AssistPalette(QFrame):
         if sel:
             note = f"已选中 {len(sel)} 字 · 选区类动作只作用于选中内容"
         elif blk:
-            note = "未选中 · 选区类动作将作用于光标所在段落"
+            note = "未选中 · 选区类动作将作用于整篇（先选中可只改选中的部分）"
         else:
-            note = "未选中 · 请先选中文字或把光标放进某一段"
+            note = "未选中 · 文档为空，请先写点内容"
         self.status.setText(note)
 
     def _filter(self, word):

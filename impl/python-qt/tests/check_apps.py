@@ -1767,27 +1767,28 @@ class _FakeSurface(TextSurface):
 
 
 def test_text_scope_fallback():
-    """TA-5：无选中只能退到光标段落，绝不退成全文。"""
+    """TA-5 / TA-21：有选中只取选中；无选中取整篇（v3.58 起不再退段落）。"""
     ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_scope.json")
 
     s = _FakeSurface(text="全文", selection="选中一段", block="光标段落")
     p = ta.plan(s, "polish")
     assert p.body == "选中一段" and p.scope_used == SCOPE_SELECTION, p
 
-    s2 = _FakeSurface(text="全文", selection="", block="光标段落")
+    s2 = _FakeSurface(text="整篇正文", selection="", block="光标段落")
     p2 = ta.plan(s2, "polish")
-    assert p2.body == "光标段落" and p2.scope_used == SCOPE_PARAGRAPH, p2
+    assert p2.body == "整篇正文" and p2.scope_used == SCOPE_DOCUMENT, \
+        "无选中必须取整篇：退到段落会让笔记里「润色整篇」变成「改一行」"
 
-    s3 = _FakeSurface(text="整篇正文", selection="", block="")
+    s3 = _FakeSurface(text="", selection="", block="")
     try:
         ta.plan(s3, "polish")
     except EmptyInput:
         pass
     else:
-        raise AssertionError("无选中且无段落时应拒绝，不能把整篇发出去")
+        raise AssertionError("空文档应拒绝，不能发空请求")
 
     p4 = ta.plan(s2, "format")
-    assert p4.body == "全文" and p4.scope_used == SCOPE_DOCUMENT, p4
+    assert p4.body == "整篇正文" and p4.scope_used == SCOPE_DOCUMENT, p4
     # 选区里的 U+2029 段落符要换回换行，否则送给模型的是怪符号
     s5 = _FakeSurface(text="全文", selection="第一段\u2029第二段")
     assert ta.plan(s5, "polish").body == "第一段\n第二段"
@@ -3059,7 +3060,7 @@ def main():
     print("[10] 复制与菜单")
     check("悬停复制角标与整段复制", test_copy_chips)
     print("[11] AI 文字助手")
-    check("取文范围与段落降级", test_text_scope_fallback)
+    check("取文范围：有选中取选中 / 无选中取整篇", test_text_scope_fallback)
     check("只读文本降级为复制", test_text_readonly_downgrade)
     check("内容要求渲染", test_text_constraints_render)
     check("动作与提示词一一对应", test_text_action_prompts)
@@ -3104,11 +3105,11 @@ def main():
     check("关闭结果卡记放弃", test_chat_answer_dismiss_logged)
     check("菜单与面板同源 / 只读不弹浮条", test_chat_answer_palette_and_no_bar)
     print("[17] 改写动作边界与查错（TA-19）")
-    check("无选中重写取整篇 / 润色仍退段落", test_rewrite_no_selection_takes_document)
+    check("无选中重写与润色都取整篇", test_rewrite_no_selection_takes_document)
     check("整篇替换保留撤销栈", test_whole_document_replace_is_undoable)
     check("查错四入口同源 / 只读不含", test_proofread_same_source_all_entries)
     check("三动作提示词正交且不压缩", test_three_rewrite_prompts_distinct)
-    check("自建动作不得整篇兜底", test_custom_action_no_document_fallback)
+    check("自建动作与出厂动作取文同源", test_custom_action_scope_same_as_builtin)
     check("范围在提示与结果卡可见", test_fallback_scope_visible_in_ui)
     print("[18] 查错报告（TA-20 / v3.57）")
     check("report 计划拒绝写回正文", test_proofread_report_never_writes_back)
@@ -3117,6 +3118,13 @@ def main():
     check("宿主采纳 report 即复制并记账", test_report_host_accept_copies_and_logs)
     check("自建动作可声明 report", test_custom_action_report_mode)
     check("report 枚举三处同源", test_report_mode_contract_everywhere)
+    print("[19] 无选中即整篇（TA-21 / v3.58）")
+    check("内置目录无段落类动作", test_all_catalog_actions_take_document)
+    check("两个应用无选中都取整篇", test_both_apps_take_document_without_selection)
+    check("有选中时仍只取选区", test_selection_still_wins)
+    check("段落范围改成显式声明", test_paragraph_scope_is_opt_in)
+    check("面板文案写明整篇", test_scope_copy_says_whole_document)
+    check("fallback_scope 已彻底移除", test_no_fallback_scope_left)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
@@ -3127,7 +3135,7 @@ def main():
 
 # ---------------------------------------------------------------- [17] v3.56 改写边界与纠错
 def test_rewrite_no_selection_takes_document():
-    """TA-5 / TA-19 / TA-20：无选中时重写取整篇，润色仍只退到光标段落，
+    """TA-5 / TA-19 / TA-20 / TA-21：无选中时重写、润色都取整篇，
     查错固定整篇（诊断对象是整份文档，与选区无关）。"""
     ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v356_scope.json")
     whole = "第一段讲背景。\n第二段讲方案。\n第三段讲验收。"
@@ -3140,7 +3148,8 @@ def test_rewrite_no_selection_takes_document():
     assert p_pf.scope_used == SCOPE_DOCUMENT and p_pf.body == whole
     assert p_pf.mode == MODE_REPORT, p_pf.mode          # TA-20：诊断型，不写回
     p_po = ta.plan(s, "polish")
-    assert p_po.scope_used == SCOPE_PARAGRAPH and p_po.body == "第二段讲方案。", p_po
+    assert p_po.scope_used == SCOPE_DOCUMENT and p_po.body == whole, \
+        "润色无选中同样取整篇，否则「润色整篇」会变成「润色一行」"
 
     # 有选中时重写仍优先选区，绝不因为兜底而整篇替换；
     # 查错哪怕有选中也取整篇——它读的是整份文档，不是选区。
@@ -3189,7 +3198,7 @@ def test_proofread_same_source_all_entries():
 
     pf = CATALOG["proofread"]
     assert pf.scope == SCOPE_DOCUMENT and pf.mode == MODE_REPORT, (pf.scope, pf.mode)
-    assert pf.fallback_scope == "", "查错固定整篇，不需要无选中兜底"
+    assert pf.scope == SCOPE_DOCUMENT, "查错固定整篇，不看有没有选中"
     assert pf.label == "查错", pf.label
     for cls, aid in ((NotesPage, "notes"), (MemoPage, "memo")):
         ctx = make_ctx(aid)
@@ -3240,48 +3249,54 @@ def test_three_rewrite_prompts_distinct():
     assert "proofread" in m and "不改写任何条目" in m["proofread"]["system_prompt"]
     assert "未发现错误" in m["proofread"]["system_prompt"]
     assert "不把" in m["polish"]["system_prompt"] and "不把" in m["rewrite"]["system_prompt"]
-    assert CATALOG["rewrite"].fallback_scope == SCOPE_DOCUMENT
-    assert CATALOG["polish"].fallback_scope == ""
-    assert CATALOG["proofread"].fallback_scope == ""
+    # v3.58：不再用 fallback_scope 区分动作，取文统一按 TA-21
+    assert not hasattr(CATALOG["rewrite"], "fallback_scope")
+    for aid in ("polish", "rewrite", "translate"):
+        assert CATALOG[aid].scope == SCOPE_SELECTION, aid
 
 
-def test_custom_action_no_document_fallback():
-    """TA-5 / TA-17：用户自建动作不得静默获得「整篇替换」能力。"""
-    from app.core.text_ai import MODE_REPLACE, TextAction, parse_custom_actions, resolve_body
+def test_custom_action_scope_same_as_builtin():
+    """TA-17 / TA-21：自建动作与出厂动作同源——无选中都取整篇。
+
+    v3.58 之前自建动作被限制成「无选中只改一段」，结果用户自己写的动作
+    也会踩「只应答一行」，而且这种差异在界面上完全看不出来。
+    """
+    from app.core.text_ai import parse_custom_actions, resolve_body
     items = [{"id": "custom_check", "kind": "action", "name": "自建校对",
               "action_scope": "selection", "action_mode": "replace", "isBuiltin": False}]
     acts = parse_custom_actions(items)
-    assert len(acts) == 1 and acts[0].fallback_scope == ""
-    try:
-        TextAction("bad", "坏动作", scope="selection", mode=MODE_REPLACE,
-                   fallback_scope="paragraph")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("非 document 的整篇兜底必须被拒绝")
-    s = _FakeSurface(text="全文", selection="", block="光标段落")
-    body, used = resolve_body(s, "selection", acts[0].fallback_scope)
-    assert body == "光标段落" and used == SCOPE_PARAGRAPH
+    assert len(acts) == 1, acts
+    s = _FakeSurface(text="整篇正文", selection="", block="光标段落")
+    body, used = resolve_body(s, acts[0].scope)
+    assert body == "整篇正文" and used == SCOPE_DOCUMENT, (body, used)
+    # 显式声明 paragraph 的动作才只看一段
+    body2, used2 = resolve_body(s, "paragraph")
+    assert body2 == "光标段落" and used2 == SCOPE_PARAGRAPH, (body2, used2)
 
 
 def test_fallback_scope_visible_in_ui():
-    """TA-19 / TA-20：范围要在 tooltip 与结果卡标题里写明，不能偷偷扩到整篇；
-    查错的 tooltip 还必须写明「不改正文」。"""
+    """TA-20 / TA-21：范围要在 tooltip 与结果卡标题里写明。
+
+    选区类动作必须同时写出「选中时改选中、没选中改整篇」两档——
+    只写「选中文本」会让用户以为没选中时点了没反应。
+    """
     from PyQt5.QtCore import QPoint
     from PyQt5.QtWidgets import QWidget
     from app.ui.assist import AssistReview, action_tip
-    assert "整篇" in action_tip(CATALOG["rewrite"])
+    for aid in ("polish", "rewrite", "translate"):
+        tip = action_tip(CATALOG[aid])
+        assert "选中" in tip and "整篇" in tip, (aid, tip)
     assert "整篇" in action_tip(CATALOG["proofread"])
     assert "不改正文" in action_tip(CATALOG["proofread"])
-    assert "整篇" not in action_tip(CATALOG["polish"])
     s = _FakeSurface(text="第一段\n第二段", selection="", block="第二段")
     ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v356_card.json")
-    plan = ta.plan(s, "rewrite")
+    plan = ta.plan(s, "polish")
     root = QWidget()
     root.setFixedSize(760, 520)
     review = AssistReview(root)
     review.begin(plan, QPoint(380, 180))
     # ElideLabel 在布局前会按当前宽度先省略一次，全文用公开的 full_text() 读
+    # 润色现在无选中也取整篇，标题必须如实写出来（TA-21）
     assert "整篇" in review.title.full_text(), review.title.full_text()
     assert review.apply_btn.isEnabled() is False, "预览生成前不能采纳"
 
@@ -3390,6 +3405,105 @@ def test_report_mode_contract_everywhere():
     prd = (Path(__file__).resolve().parents[3] / "docs" / "PRD-uTopilot.md").read_text("utf-8")
     assert "| `proofread` | 查错 | document | report |" in prd, "PRD §19.4 动作表必须与实现一致"
     assert "action_mode` ∈ `replace/insert/append/clipboard/report`" in prd, "DT-14 枚举要含 report"
+
+
+# ---------------------------------------------------------------- [19] v3.58 无选中即整篇
+def test_all_catalog_actions_take_document():
+    """TA-21：内置目录里没有任何动作会在无选中时退到段落。"""
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v358_catalog.json")
+    whole = "第一段讲背景。\n第二段讲方案。\n第三段讲验收。"
+    s = _FakeSurface(text=whole, selection="", block="第二段讲方案。")
+    for act in CATALOG.values():
+        if act.scope != SCOPE_SELECTION:
+            continue
+        p = ta.plan(s, act.id)
+        assert p.scope_used == SCOPE_DOCUMENT, (act.id, p.scope_used)
+        assert p.body == whole, (act.id, p.body)
+    assert not [a for a in CATALOG.values() if a.scope == SCOPE_PARAGRAPH], \
+        "没有任何出厂动作该声明 paragraph：段落范围要用户选中才算数"
+
+
+def test_both_apps_take_document_without_selection():
+    """TA-21：笔记与备忘录的所有动作，无选中时都取整篇（真实页面验证）。"""
+    from app.apps.memo.page import MemoPage
+    from app.apps.notes.page import NotesPage
+    whole = "第一条：整理目录。\n第二条：统一命名。\n第三条：做备份。"
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v358_pages.json")
+    for app_id, Cls in (("notes", NotesPage), ("memo", MemoPage)):
+        ctx = make_ctx(app_id)
+        page = Cls(ctx)
+        if hasattr(page, "new_note"):
+            page.new_note()
+        else:
+            page._cur_id = "check-v358"
+        page.editor.setPlainText(whole)
+        cur = page.editor.textCursor()
+        cur.movePosition(cur.Start)
+        cur.movePosition(cur.NextBlock)      # 光标停在第二段，但一个字符都没选
+        page.editor.setTextCursor(cur)
+        for act in page._surface.actions:
+            p = ta.plan(page._surface, act.id)
+            assert p.scope_used == SCOPE_DOCUMENT, (app_id, act.id, p.scope_used)
+            assert p.body == whole, (app_id, act.id, p.body)
+
+
+def test_selection_still_wins():
+    """TA-5：有选中时只取选中——document 类动作除外（它本来就整篇）。"""
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v358_sel.json")
+    whole = "第一段。\n第二段。\n第三段。"
+    s = _FakeSurface(text=whole, selection="第二段。", block="第二段。")
+    for act in CATALOG.values():
+        p = ta.plan(s, act.id)
+        if act.scope == SCOPE_DOCUMENT:
+            assert p.scope_used == SCOPE_DOCUMENT, act.id
+        else:
+            assert p.scope_used == SCOPE_SELECTION, (act.id, p.scope_used)
+            assert p.body == "第二段。", (act.id, p.body)
+
+
+def test_paragraph_scope_is_opt_in():
+    """TA-21：`scope=paragraph` 保留但必须显式声明，且只认光标段落。"""
+    from app.core.text_ai import TextAction, resolve_body
+    act = TextAction("custom_para", "只改本段", scope=SCOPE_PARAGRAPH, mode="replace")
+    body, used = resolve_body(_FakeSurface(text="全文", selection="", block="光标段落"),
+                              act.scope)
+    assert body == "光标段落" and used == SCOPE_PARAGRAPH, (body, used)
+    # 段落为空时退回选区，不偷偷扩成整篇
+    body2, used2 = resolve_body(_FakeSurface(text="全文", selection="选中", block=""),
+                               act.scope)
+    assert body2 == "选中" and used2 == SCOPE_SELECTION
+
+
+def test_scope_copy_says_whole_document():
+    """TA-21：面板状态条与副行都要写明「未选中则整篇」，不能让用户以为只改一行。"""
+    from PyQt5.QtCore import Qt
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.new_note()
+    page.editor.setPlainText("第一段。\n第二段。")
+    page.show()
+    app.processEvents()
+    host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+    try:
+        host.open_palette()
+        p = host.palette
+        assert "整篇" in p.status.text(), p.status.text()
+        for aid in ("polish", "rewrite", "translate"):
+            assert "整篇" in p._sub_of(CATALOG[aid]), (aid, p._sub_of(CATALOG[aid]))
+    finally:
+        host.detach()
+
+
+def test_no_fallback_scope_left():
+    """TA-21：`fallback_scope` 这个「有的动作有兜底、有的没有」的概念已彻底移除。"""
+    root = Path(__file__).resolve().parents[1] / "app"
+    hits = []
+    for py in root.rglob("*.py"):
+        if "fallback_scope" in py.read_text("utf-8", errors="ignore"):
+            hits.append(py.name)
+    assert not hits, f"仍残留 fallback_scope：{hits}"
 
 
 if __name__ == "__main__":

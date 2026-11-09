@@ -96,10 +96,6 @@ class TextAction:
     mode: str = MODE_REPLACE
     stream: bool = True
     hint: str = ""
-    # TA-19：无选中时是否允许取整篇。空串 = 按 TA-5 退到光标段落；
-    # 只有显式声明 document 的出厂动作（当前只有重写）才允许，用户自建动作不开放。
-    # 查错固定 scope=document、结果不写回，不需要这个兜底（TA-20）。
-    fallback_scope: str = ""
 
     def __post_init__(self):
         if not (self.id or "").strip():
@@ -110,8 +106,6 @@ class TextAction:
             raise ValueError(f"TextAction[{self.id}] scope 非法：{self.scope!r}")
         if self.mode not in MODES:
             raise ValueError(f"TextAction[{self.id}] mode 非法：{self.mode!r}")
-        if self.fallback_scope and self.fallback_scope != SCOPE_DOCUMENT:
-            raise ValueError(f"TextAction[{self.id}] 整篇兜底只能声明 document")
 
     def matches(self, word: str) -> bool:
         w = (word or "").strip().lower()
@@ -133,8 +127,7 @@ CATALOG: Dict[str, TextAction] = {a.id: a for a in (
                hint="只改表达，保留原意与事实"),
     TextAction("rewrite", "重写", ("rewrite", "换个说法", "改写"),
                SCOPE_SELECTION, MODE_REPLACE,
-               hint="可改结构，保留意图与关键事实",
-               fallback_scope=SCOPE_DOCUMENT),
+               hint="可改结构，保留意图与关键事实"),
     # 文案不叫「纠错」：纠错暗示修改行为，而它是零写入的诊断动作（TA-20）。
     TextAction("proofread", "查错", ("proofread", "查错", "纠错", "错别字",
                                      "拼写", "语义", "校对", "找错", "检查错误"),
@@ -179,8 +172,8 @@ def parse_custom_actions(items) -> List[TextAction]:
         label = str(it.get("name") or "").strip() or pid
         hint = str(it.get("output_schema_hint") or "").strip()
         try:
-            # 自建动作不传 fallback_scope：无选中时仍按 TA-5 退到段落，
-            # 不能让用户写的动作静默获得「整篇替换」能力（TA-19）。
+            # 自建动作与出厂动作同源：取文同样按 TA-21（有选中取选中、无选中取整篇），
+            # 不再有「出厂动作能整篇、自建动作只改一段」这种看不见的差异。
             out.append(TextAction(pid, label, (label, "自建"), scope, mode,
                                  hint=hint or "用户自建动作"))
         except ValueError:
@@ -389,13 +382,17 @@ class TextHub:
 
 
 # ---------------------------------------------------------------- 取文与拼装
-def resolve_body(surface, scope: str, fallback_scope: str = "") -> Tuple[str, str]:
+def resolve_body(surface, scope: str) -> Tuple[str, str]:
     """按 scope 取文；返回 `(正文, 实际使用的范围)`。
 
-    TA-5：`selection` 没有选中时默认只退到**光标所在段落**，绝不偷偷退成全文——
-    用户选了一段却看到整篇被改，是这类功能最典型的事故。
-    TA-19 的唯一例外：动作显式声明 `fallback_scope=document` 时，无选中取整篇，
-    结果卡标题会标明「整篇」且仍须预览后采纳；用户自建动作不能声明该兜底。
+    TA-5 / TA-21（v3.58 反转）：只有两条默认——
+    - **有选中 → 只取选中**：用户选了一段却看到整篇被改，是这类功能最典型的事故；
+    - **无选中 → 取整篇**：用户什么都没选时，期望的是「处理整篇」，而不是
+      「处理光标碰巧所在的那一行」。v3.49~v3.57 的段落降级在笔记里等于「只改一句话」，
+      已经让「重写」「润色」两次表现成「只应答一行」。
+
+    `paragraph` 只在动作显式声明 `scope=paragraph` 时才走，不再做任何隐式兜底。
+    `text()` 会把 surface 的 `_scope` 记成 document，采纳时按同一范围整篇替换。
     """
     if scope == SCOPE_DOCUMENT:
         return (surface.text() or ""), SCOPE_DOCUMENT
@@ -409,15 +406,9 @@ def resolve_body(surface, scope: str, fallback_scope: str = "") -> Tuple[str, st
     sel = (surface.selection() or "")
     if sel.strip():
         return _clean(sel), SCOPE_SELECTION
-    if fallback_scope == SCOPE_DOCUMENT:
-        # 调 text() 会把 surface 的 _scope 记成 document，采纳时按同一范围整篇替换。
-        whole = surface.text() or ""
-        if whole.strip():
-            return _clean(whole), SCOPE_DOCUMENT
-        return "", SCOPE_SELECTION
-    blk = surface.block() or ""
-    if blk.strip():
-        return blk, SCOPE_PARAGRAPH
+    whole = surface.text() or ""
+    if whole.strip():
+        return _clean(whole), SCOPE_DOCUMENT
     return "", SCOPE_SELECTION
 
 
@@ -553,11 +544,11 @@ class TextAssistant:
     # ---------- 计划 ----------
     def plan(self, surface, action) -> AssistPlan:
         act = resolve_action(surface, action, extra=self.custom_actions(surface))
-        body, used = resolve_body(surface, act.scope, act.fallback_scope)
+        body, used = resolve_body(surface, act.scope)
         if not body.strip():
             raise EmptyInput(
                 "没有可加工的文本",
-                "先选中一段文字，或把光标放在要改的那一段里")
+                "先写点内容，或选中要处理的文字")
 
         store = self.store_for(surface)
         if store.get(act.id) is None:

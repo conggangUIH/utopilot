@@ -41,8 +41,7 @@ MEMO_ACTIONS = (
     TextAction("polish", "润色", ("polish", "通顺", "改通顺"), SCOPE_SELECTION, MODE_REPLACE,
                hint="只改表达，条数与完成状态不动"),
     TextAction("rewrite", "重写", ("rewrite", "换个说法", "改写"), SCOPE_SELECTION, MODE_REPLACE,
-               hint="可改结构，任务含义与条数不动",
-               fallback_scope=SCOPE_DOCUMENT),
+               hint="可改结构，任务含义与条数不动"),
     # 查错是诊断动作：通读整篇清单、只输出问题清单，不写回（TA-20）。
     TextAction("proofread", "查错", ("错别字", "校对", "查错", "拼写", "语义"),
                SCOPE_DOCUMENT, MODE_REPORT,
