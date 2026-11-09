@@ -250,6 +250,8 @@ class MainWindow(FramelessWindow):
         # 不重绘就是一块白底黑字压在深色界面上。
         try:
             self.assist.review.body.apply_theme()
+            # 就地建议的灰字按 token 取色，主题切换后要重画（TA-15）
+            self.assist.ghost.retheme()
         except Exception:
             pass
 

@@ -268,6 +268,9 @@ class AppBodySurface(TextSurface):
     app_id = "__APP_ID__"
     surface_id = "__APP_ID__.body"
     label = "正文"
+    # 默认不声明 `ghost_action`（TA-15）：这个模板只有「摘要」，且编辑器不是
+    # `MediaTextEdit`（没有 set_ghost）。新应用若要就地建议，换成 MediaTextEdit
+    # 并补一条 `continue` 动作提示词，再写 `ghost_action = "continue"`。
 
     def __init__(self, page):
         self.page = page
@@ -321,9 +324,15 @@ class AppBodySurface(TextSurface):
         elif mode == MODE_INSERT:
             insert_block_text(ed, text)
         elif mode == MODE_APPEND:
+            # 用光标追加，不用 setPlainText：后者会把光标重置到文档开头、
+            # 清空撤销栈——就地建议按 Tab 采纳后用户会突然「跳回开头」，
+            # 而且这一次采纳无法撤销（TA-15）。
             body = ed.toPlainText()
             sep = "" if not body or body.endswith("\n") else "\n\n"
-            ed.setPlainText(body + sep + text.strip() + "\n")
+            cur = QTextCursor(ed.document())
+            cur.movePosition(QTextCursor.End)
+            cur.insertText(sep + text.strip() + "\n")
+            ed.setTextCursor(cur)
         else:
             return False
         self._sel = None

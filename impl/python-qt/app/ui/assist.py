@@ -1,13 +1,14 @@
-"""AI 文字助手的宿主壳（PRD §19 / TA-1~TA-12）。
+"""AI 文字助手的宿主壳（PRD §19 / TA-1~TA-15）。
 
 内核 `core/text_ai.py` 不认 UI，应用只声明一个 `TextSurface`；本模块是唯一的桥：
 **谁弹出、弹在哪、结果怎么让用户过目**。
 
-三个部件职责不重叠：
+四个部件职责不重叠：
 
 - `AssistBar`    选中浮条：选中即出现，一点就走；
 - `build_menu()` 动作菜单：工具栏 ✨ 按钮与右键菜单共用同一份动作声明；
-- `AssistReview` 结果卡：流式显示，用户点「替换 / 插入 / 复制」才落回正文。
+- `AssistReview` 结果卡：流式显示，用户点「替换 / 插入 / 复制」才落回正文；
+- `GhostSuggestion` 就地建议：一行灰字，Tab 采纳 / Esc 放弃（TA-15）。
 
 浮条与结果卡都是**主窗口的子控件**，不是独立窗口。为什么不用 `Qt.Tool`：
 一旦成为独立顶层窗口，点按钮会激活它、编辑器随之失焦，选区高亮从画面上消失，
@@ -626,6 +627,142 @@ class AssistReview(QFrame):
         self.hint.setText("已复制")
 
 
+# ---------------------------------------------------------------- 就地建议
+class GhostSuggestion(QObject):
+    """就地建议（TA-15）：一次请求 → 一行灰字 → Tab / Esc。
+
+    它不是 QWidget，也没有自己的焦点：预览画在编辑器自己的 `paintEvent` 里
+    （`MediaTextEdit.set_ghost`），所以不抢焦点、不进文档、不进撤销栈。
+    这里只负责「什么时候显示、按了键之后走哪条既有链路」——取文、拼装、
+    请求、采纳全部复用 `TextAssistant`，不存在第四条 AI 链路。
+    """
+
+    HINT = "Tab 采纳 · Esc 放弃"
+
+    def __init__(self, assistant, toast=None):
+        super().__init__()
+        self.assistant = assistant
+        self._toast = toast
+        self.surface = None
+        self.editor = None
+        self.plan = None
+        self.text = ""
+        self.busy = False
+        self.task = None
+
+    # ---------- 状态 ----------
+    def active(self):
+        """请求中或已显示：用于防连发与入口互斥。"""
+        return self.editor is not None and (self.busy or bool(self.text))
+
+    def ready(self):
+        """已经显示出可采纳的建议（键盘分流只看这个状态）。"""
+        return self.editor is not None and bool(self.text) and not self.busy
+
+    def retheme(self):
+        if self.ready():
+            self._paint()
+
+    # ---------- 请求 ----------
+    def begin(self, surface, action_id, editor):
+        self.dismiss()
+        plan = self.assistant.plan(surface, action_id)
+        self.surface, self.editor, self.plan = surface, editor, plan
+        self.text = ""
+        self.busy = True
+        self._say("正在生成续写建议…", "info")
+        # 不接 delta：一行预览跟着 token 反复重绘会抖，且用户没要求看打字机。
+        # done 会带完整文本（与 AssistReview 一致）。
+        task = self.assistant.start(plan)
+        self.task = task
+        task.done.connect(self._on_done)
+        task.failed.connect(self._on_failed)
+        return plan
+
+    def _on_done(self, text, meta):
+        self.busy = False
+        self.text = (text or "").strip()
+        if not self.text:
+            self._say("模型没有返回内容", "warn")
+            self.dismiss()
+            return
+        self._paint()
+
+    def _on_failed(self, err):
+        self.busy = False
+        err = dict(err or {})
+        self._say(f"续写建议：{err.get('title') or err.get('body') or '请求失败'}", "warn")
+        self.dismiss()
+
+    def _paint(self):
+        if self.editor is None:
+            return
+        try:
+            self.editor.set_ghost(self.text, theme.tokens()["sub"], self.HINT)
+        except RuntimeError:                # 控件已销毁（切页 / 关窗）
+            self.dismiss()
+
+    # ---------- 用户决定 ----------
+    def accept(self):
+        """Tab：走 `adopt()`（含 revision 校验），不是自己 `insertText`。"""
+        plan, text = self.plan, self.text
+        if plan is None or not text:
+            self.dismiss()
+            return None
+        result = self.assistant.adopt(plan, text)
+        self._clear()                       # adopt 已记账，别再记一条放弃
+        if result.get("ok"):
+            self._say("已写入续写", "ok")
+        elif result.get("stale"):
+            self._say("正文已变化，建议没有写入", "warn")
+        else:
+            self._say(f"没有写入：{result.get('error') or '应用拒绝写入'}", "warn")
+        return result
+
+    def dismiss(self):
+        """Esc / 继续输入 / 点别处：清干净，并记一条 `adopted=false`。
+
+        只有「用户真的看到过建议」才记账；请求途中被打断没有可采纳的东西，
+        不该污染采纳率的分母。
+        """
+        plan, seen = self.plan, bool(self.text)
+        self._clear()
+        if plan is not None and seen:
+            self.assistant.dismiss(plan)
+
+    def _clear(self):
+        self._stop_task()
+        if self.editor is not None:
+            try:
+                self.editor.set_ghost("")
+            except RuntimeError:
+                pass
+        self.surface = self.editor = self.plan = None
+        self.text = ""
+        self.busy = False
+
+    def _stop_task(self):
+        task, self.task = self.task, None
+        if task is None:
+            return
+        # 同一个网关可能复用 task 对象：不摘连接的话，下一次请求回来会
+        # 把上一次的 _on_done 也唤醒一遍。
+        try:
+            task.done.disconnect(self._on_done)
+            task.failed.disconnect(self._on_failed)
+        except (TypeError, RuntimeError):
+            pass
+        if getattr(task, "is_running", False):
+            try:
+                task.stop()
+            except RuntimeError:
+                pass
+
+    def _say(self, text, kind="info"):
+        if self._toast is not None:
+            self._toast(text, kind)
+
+
 # ---------------------------------------------------------------- 编排
 class AssistHost(QObject):
     """把「选中 → 动作 → 结果 → 采纳」串起来，宿主只建一个。
@@ -658,6 +795,12 @@ class AssistHost(QObject):
         self.shortcut.setContext(Qt.WindowShortcut)
         self.shortcut.activated.connect(self.open_palette)
 
+        # 就地建议（TA-15）：显式触发，不在停笔时自动发请求。
+        self.ghost = GhostSuggestion(self.assistant, toast=self._toast)
+        self.ghost_shortcut = QShortcut(QKeySequence("Ctrl+Shift+G"), window)
+        self.ghost_shortcut.setContext(Qt.WindowShortcut)
+        self.ghost_shortcut.activated.connect(self.request_ghost)
+
         self._plan = None
         self._last_surface = None
         app = QApplication.instance()
@@ -679,6 +822,8 @@ class AssistHost(QObject):
                 pass
         try:
             self.shortcut.setEnabled(False)
+            self.ghost_shortcut.setEnabled(False)
+            self.ghost.dismiss()
             self.palette.hide()
             self.review.close_card()
             self.bar.hide()
@@ -729,6 +874,44 @@ class AssistHost(QObject):
         self._last_surface = surface
         self.palette.show_for(surface, visible, self.actions_for(surface))
 
+    def request_ghost(self):
+        """`Ctrl+Shift+G`：在光标行尾请求一条就地续写建议（TA-15）。
+
+        四道门都过才发请求：焦点真的在已注册的文本面上、应用声明了
+        `ghost_action` 且该动作真有提示词、编辑器可写可见、光标在行尾且没有选中。
+        任何一道不过都给一句能照做的话，而不是静默无反应。
+        """
+        if self.ghost.active():
+            self._say("已有一条建议：Tab 采纳，Esc 放弃", "info")
+            return
+        surface = self.hub.owner_of(QApplication.focusWidget()) if self.hub is not None else None
+        if surface is None:
+            self._say("先点进正文，把光标放到行尾再请求建议", "warn")
+            return
+        act = self.assistant.ghost_action_for(surface) if self.assistant is not None else None
+        if act is None:
+            self._say("这个文本面不提供就地续写建议", "warn")
+            return
+        ed = surface.widget()
+        if ed is None or not hasattr(ed, "set_ghost") or not ed.isVisible() or not ed.isEnabled():
+            self._say("把光标放到正在编辑的正文末尾再试", "warn")
+            return
+        try:
+            cur = ed.textCursor()
+            if cur.hasSelection() or cur.positionInBlock() != cur.block().length() - 1:
+                self._say("把光标放到行尾（不要选中文字）再请求建议", "warn")
+                return
+        except RuntimeError:
+            return
+        self.bar.hide()
+        self.palette.hide()
+        try:
+            self.ghost.begin(surface, act.id, ed)
+        except text_ai.AssistError as e:
+            self._say(f"{e.message}：{e.hint}" if e.hint else e.message, "warn")
+        except Exception as e:                       # noqa: BLE001 - 起请求失败要有落点
+            self._say(f"无法发起请求：{e}", "warn")
+
     def surface_for(self, widget) -> object:
         return self.hub.owner_of(widget) if self.hub is not None else None
 
@@ -765,6 +948,7 @@ class AssistHost(QObject):
         if self.assistant is None:
             self._say("文字助手不可用：缺少 AI 网关", "error")
             return None
+        self.ghost.dismiss()                # 换用别的动作 = 放弃当前建议（TA-15）
         try:
             plan = self.assistant.plan(surface, action)
         except text_ai.AssistError as e:
@@ -822,8 +1006,26 @@ class AssistHost(QObject):
             if t == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
                 if isinstance(obj, QWidget) and obj.window() is self.window:
                     QTimer.singleShot(0, lambda w=obj: self._maybe_show(w))
+            elif t == QEvent.KeyPress:
+                if self.ghost.ready():
+                    key = ev.key()
+                    if key in (Qt.Key_Tab, Qt.Key_Backtab):
+                        self.ghost.accept()
+                        return True
+                    if key == Qt.Key_Escape:
+                        self.ghost.dismiss()
+                        return True
+                    # 快捷键组合（Ctrl+C 之类）不打断；自己继续写字才视为放弃。
+                    if ev.modifiers() in (Qt.NoModifier, Qt.ShiftModifier) and (
+                            ev.text() or key in (
+                                Qt.Key_Return, Qt.Key_Enter, Qt.Key_Backspace,
+                                Qt.Key_Delete, Qt.Key_Left, Qt.Key_Right,
+                                Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End)):
+                        self.ghost.dismiss()
             elif t == QEvent.MouseButtonPress:
                 if isinstance(obj, QWidget):
+                    if self.ghost.ready():
+                        self.ghost.dismiss()
                     if self.palette.isVisible() and not (
                             obj is self.palette or self.palette.isAncestorOf(obj)):
                         self.palette.hide()
@@ -831,15 +1033,18 @@ class AssistHost(QObject):
                             obj is self.bar or self.bar.isAncestorOf(obj)):
                         self.bar.hide()
             elif t == QEvent.Wheel:
-                if isinstance(obj, QWidget) and self.bar.isVisible():
-                    if not (obj is self.bar or self.bar.isAncestorOf(obj)):
+                if isinstance(obj, QWidget):
+                    if self.ghost.ready():
+                        self.ghost.dismiss()
+                    if self.bar.isVisible() and not (
+                            obj is self.bar or self.bar.isAncestorOf(obj)):
                         self.bar.hide()
         except RuntimeError:                 # 控件已销毁（切页 / 关窗）
             return False
         return False
 
     def _maybe_show(self, widget):
-        if self.hub is None or self.palette.isVisible():
+        if self.hub is None or self.palette.isVisible() or self.ghost.active():
             return
         try:
             if not widget.isVisible():

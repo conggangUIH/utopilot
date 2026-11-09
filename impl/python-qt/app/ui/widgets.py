@@ -1745,6 +1745,88 @@ class MediaTextEdit(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._image_sink = None
+        self._ghost = ""
+        self._ghost_hint = ""
+        self._ghost_color = None
+        self._ghost_hint_color = None
+
+    def set_ghost(self, text, color=None, hint=""):
+        """就地建议的**预览**（PRD §19 / TA-15）：只画，不写文档。
+
+        绝不 `insertText`：那样预览会进 `toPlainText()`、进撤销栈、触发
+        `textChanged` 并被页面当成用户改稿落盘。这里只把文本存下来，由
+        `paintEvent` 在光标右侧画一行灰字。颜色由宿主按当前主题传入，
+        主题切换后重新调用一次即可。
+        """
+        self._ghost = str(text or "")
+        self._ghost_hint = str(hint or "")
+        if color is not None:
+            self._ghost_color = QColor(color)
+            faded = QColor(color)
+            faded.setAlpha(150)
+            self._ghost_hint_color = faded
+        else:
+            self._ghost_color = None
+            self._ghost_hint_color = None
+        self.viewport().update()
+
+    def ghost_text(self):
+        """当前预览对应的**完整**建议文本（不是被省略后的单行）。"""
+        return self._ghost
+
+    def ghost_paintable(self) -> bool:
+        """当前是否适合画预览（绘制条件只有这一处，自检也照它断言）。
+
+        只在**行尾**画：光标在句中时右侧是用户已经写好的字，灰字会压上去；
+        有选区时更是整片高亮都被盖住。
+        """
+        if not self._ghost or self.isReadOnly() or not self.isEnabled():
+            return False
+        cur = self.textCursor()
+        if cur.hasSelection():
+            return False
+        return cur.positionInBlock() == cur.block().length() - 1
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        self._paint_ghost()
+
+    def _paint_ghost(self):
+        if not self.ghost_paintable():
+            return
+        vp = self.viewport()
+        r = self.cursorRect()
+        if r.bottom() < 0 or r.top() > vp.height():
+            return
+        x = r.right() + 3
+        avail = vp.width() - x - 8
+        if avail <= 12:
+            return
+        fm = QFontMetrics(self.font())
+        lines = [ln for ln in self._ghost.splitlines() if ln.strip()]
+        first = lines[0] if lines else self._ghost.strip()
+        preview = first + (" …" if len(lines) > 1 else "")
+        hint = self._ghost_hint
+        hint_w = fm.horizontalAdvance(hint) + 10 if hint else 0
+        if hint and avail > hint_w + 24:
+            avail -= hint_w
+        else:
+            hint = ""
+        # 宽度不够必须省略，不能裁半个字（TH-18）
+        text = fm.elidedText(preview, Qt.ElideRight, max(12, avail))
+        base = self._ghost_color or QColor(self.palette().windowText().color())
+        painter = QPainter(vp)
+        try:
+            painter.setClipRect(vp.rect())
+            painter.setFont(self.font())
+            painter.setPen(base)
+            y = r.top() + (r.height() - fm.height()) // 2 + fm.ascent()
+            painter.drawText(x, y, text)
+            if hint:
+                painter.setPen(self._ghost_hint_color or base)
+                painter.drawText(x + fm.horizontalAdvance(text) + 10, y, hint)
+        finally:
+            painter.end()
 
     def set_image_sink(self, fn):
         """`fn(QImage | QPixmap | Path) -> str`：返回要插入的 Markdown，空串表示放弃。"""

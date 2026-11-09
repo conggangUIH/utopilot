@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.51，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.52，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -205,7 +205,7 @@ DEFAULTS = [
 
 ## 自检
 
-组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板，共 57 项）：
+组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板 / 就地建议，共 63 项）：
 
 ```bat
 .venv\Scripts\python.exe tests\check_apps.py

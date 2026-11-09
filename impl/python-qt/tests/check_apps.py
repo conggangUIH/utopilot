@@ -2155,6 +2155,260 @@ def test_assist_palette_preserves_selection():
         host.detach()
 
 
+# ---------------------------------------------------------------- 就地建议
+from PyQt5.QtCore import QObject, pyqtSignal       # noqa: E402
+
+
+class _FakeTask(QObject):
+    """不联网的 AITask：done / failed 手动发，覆盖建议与放弃两条路径。"""
+
+    done = pyqtSignal(str, dict)
+    failed = pyqtSignal(dict)
+
+    def __init__(self):
+        super().__init__()
+        self.is_running = False
+        self.started = 0
+
+    def start(self):
+        self.started += 1
+        self.is_running = True
+
+    def stop(self):
+        self.is_running = False
+
+
+class _FakeGateway:
+    def __init__(self):
+        self.task = _FakeTask()
+        self.messages = []
+
+    def run(self, messages, app_id=None):
+        self.messages.append((messages, app_id))
+        return self.task
+
+
+def _ghost_case():
+    """真实内核链路（plan / start / adopt）+ 假网关，只有网络是假的。"""
+    from PyQt5.QtGui import QTextCursor
+    from app.ui.assist import GhostSuggestion
+    from app.ui.widgets import MediaTextEdit
+
+    gw = _FakeGateway()
+    ta = TextAssistant(gateway=gw, journal_path=config.DATA_DIR / "check_ta_ghost.json")
+    surface = _FakeSurface(text="原文一段")
+    surface.ghost_action = "continue"
+    surface._rev = "r1"
+    surface.revision = lambda: surface._rev
+    ed = MediaTextEdit()
+    ed.setPlainText("原文一段")
+    cur = ed.textCursor()
+    cur.movePosition(QTextCursor.End)
+    ed.setTextCursor(cur)
+    ghost = GhostSuggestion(ta, toast=lambda *a, **k: None)
+    return gw, ta, surface, ed, ghost
+
+
+def test_ghost_declaration_and_filter():
+    """TA-15：由应用声明，且「声明 ∩ 真有提示词 ∩ 可写」才给入口。"""
+    from app.apps.memo.page import MemoBodySurface
+    from app.apps.notes.page import NotesBodySurface
+    from app.core.text_ai import validate_surface
+
+    assert NotesBodySurface.ghost_action == "continue"
+    assert MemoBodySurface.ghost_action == ""
+    src = (ROOT / "app/apps/_template/page.py").read_text("utf-8")
+    assert not re.search(r"^\s+ghost_action\s*=", src, re.M), "脚手架模板不该默认开启就地建议"
+
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_ghost_a.json")
+    ok = _FakeSurface(text="正文")
+    ok.ghost_action = "continue"
+    act = ta.ghost_action_for(ok)
+    assert act is not None and act.id == "continue", act
+
+    no_prompt = _FakeSurface(text="正文")
+    no_prompt.app_id = "memo"          # 备忘录出厂没有 continue 提示词
+    no_prompt.ghost_action = "continue"
+    assert ta.ghost_action_for(no_prompt) is None, "没提示词却放行了入口"
+
+    ro = _FakeSurface(text="正文", readonly=True)
+    ro.ghost_action = "continue"
+    assert ta.ghost_action_for(ro) is None, "只读文本不能就地写入"
+    assert ta.ghost_action_for(_FakeSurface(text="正文")) is None
+
+    bad = _FakeSurface(text="正文")
+    bad.ghost_action = "not_an_action"
+    assert any("ghost_action" in e for e in validate_surface(bad))
+
+
+def test_ghost_preview_does_not_touch_document():
+    """TA-15：预览只画，不进正文 / 撤销栈 / textChanged / 落盘。"""
+    from PyQt5.QtGui import QTextCursor
+    from app.ui.widgets import MediaTextEdit
+
+    ed = MediaTextEdit()
+    ed.setPlainText("第一行")
+    before = ed.toPlainText()
+    undo_before = ed.document().isUndoAvailable()
+    changes = []
+    ed.textChanged.connect(lambda: changes.append(1))
+    cur = ed.textCursor()
+    cur.movePosition(QTextCursor.End)
+    ed.setTextCursor(cur)
+
+    ed.set_ghost("这是续写建议\n第二段", "#6B7280", "Tab 采纳 · Esc 放弃")
+    assert ed.toPlainText() == before, "预览写进了文档"
+    assert ed.document().isUndoAvailable() == undo_before, "预览动了撤销栈"
+    assert not changes, "预览触发了 textChanged，会被页面当成改稿落盘"
+    assert ed.ghost_text() == "这是续写建议\n第二段", "应保留完整建议而不是省略后的预览"
+    assert ed.ghost_paintable() is True
+
+    cur = ed.textCursor()
+    cur.movePosition(QTextCursor.Start)
+    cur.movePosition(QTextCursor.Right)
+    ed.setTextCursor(cur)
+    assert not ed.ghost_paintable(), "光标在句中不该画灰字"
+    cur = ed.textCursor()
+    cur.select(QTextCursor.BlockUnderCursor)
+    ed.setTextCursor(cur)
+    assert not ed.ghost_paintable(), "有选区时不该盖住高亮"
+    ed.setReadOnly(True)
+    assert not ed.ghost_paintable()
+    ed.setReadOnly(False)
+    ed.set_ghost("")
+    assert ed.ghost_text() == "" and not ed.ghost_paintable()
+    assert ed.toPlainText() == before
+
+
+def test_ghost_request_gate():
+    """TA-15：焦点 / 声明 / 行尾 / 防连发四道门，备忘录不响应。"""
+    from PyQt5.QtGui import QTextCursor
+    from app.apps.memo.page import MemoPage
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost
+
+    def probe(page_cls, app_id):
+        ctx = make_ctx(app_id)
+        page = page_cls(ctx)
+        page.editor.setPlainText("第一行\n\n第二行")
+        cur = page.editor.textCursor()
+        cur.movePosition(QTextCursor.End)
+        page.editor.setTextCursor(cur)
+        page.show()
+        app.processEvents()
+        page.editor.setFocus()
+        app.processEvents()
+        host = AssistHost(page, hub=ctx.text_ai, toast=ctx.toast)
+        calls = []
+        host.ghost.begin = lambda s, a, e: calls.append((s, a, e))
+        return page, host, calls
+
+    page, host, calls = probe(NotesPage, "notes")
+    try:
+        assert host.hub.owner_of(app.focusWidget()) is page._surface, "焦点没落在笔记正文"
+        host.request_ghost()
+        assert len(calls) == 1 and calls[0][1] == "continue", calls
+
+        host.ghost.active = lambda: True
+        host.request_ghost()
+        assert len(calls) == 1, "请求中不该再发一条"
+        host.ghost.active = lambda: False
+
+        # 离屏平台下 setFocus 不保证改变 QApplication.focusWidget()，
+        # 直接替换归属判定来验证这道门，而不是赌焦点切换的时序。
+        saved = host.hub.owner_of
+        host.hub.owner_of = lambda w: None
+        host.request_ghost()
+        assert len(calls) == 1, "焦点不在文本面时不该发请求"
+        host.hub.owner_of = saved
+
+        page.editor.setFocus()
+        cur = page.editor.textCursor()
+        cur.movePosition(QTextCursor.Start)
+        cur.movePosition(QTextCursor.Right)
+        page.editor.setTextCursor(cur)
+        host.request_ghost()
+        assert len(calls) == 1, "光标不在行尾时不该发请求"
+    finally:
+        host.detach()
+
+    _mpage, mhost, mcalls = probe(MemoPage, "memo")
+    try:
+        mhost.request_ghost()
+        assert not mcalls, "清单类文本不该有就地续写"
+    finally:
+        mhost.detach()
+
+
+def test_ghost_accept_and_dismiss():
+    """Tab / Esc 走既有 adopt / dismiss，放弃也记账（采纳率有分母）。"""
+    from app.core.text_ai import MODE_APPEND
+
+    gw, ta, surface, ed, ghost = _ghost_case()
+    plan = ghost.begin(surface, "continue", ed)
+    assert plan.mode == MODE_APPEND, plan.mode
+    assert not ed.ghost_text(), "请求途中不该先画占位文字"
+    gw.task.done.emit("续写的一句。\n第二段续写。", {})
+    assert ghost.ready() and ed.ghost_text().startswith("续写的一句")
+    assert ed.toPlainText() == "原文一段", "显示建议动了正文"
+
+    result = ghost.accept()
+    assert result["ok"] is True, result
+    assert surface.applied and surface.applied[0][1] == MODE_APPEND, surface.applied
+    assert ed.ghost_text() == "" and not ghost.active()
+    assert ta.read_journal()[-1]["adopted"] is True
+
+    ghost.begin(surface, "continue", ed)
+    gw.task.done.emit("另一句建议", {})
+    ghost.dismiss()
+    assert ed.toPlainText() == "原文一段" and ed.ghost_text() == ""
+    assert not ghost.active()
+    assert ta.read_journal()[-1]["adopted"] is False, "放弃没记账，采纳率没有分母"
+    assert len(surface.applied) == 1, "放弃不该写回"
+
+
+def test_ghost_stale_guard():
+    """请求期间正文变了 → Tab 拒绝写回（TA-12 / TA-15）。"""
+    gw, ta, surface, ed, ghost = _ghost_case()
+    ghost.begin(surface, "continue", ed)
+    surface._rev = "r2"
+    gw.task.done.emit("基于旧正文的建议", {})
+    result = ghost.accept()
+    assert result["stale"] is True and result["ok"] is False, result
+    assert not surface.applied, "旧建议盖到了新正文上"
+    assert ed.toPlainText() == "原文一段"
+    assert ta.read_journal()[-1]["adopted"] is False
+
+
+def test_ghost_append_keeps_cursor_and_undo():
+    """采纳后光标留在末尾、写入可撤销（不能跳回开头且不可撤销）。"""
+    from app.apps.notes.page import NotesBodySurface
+    from app.core.text_ai import MODE_APPEND
+    from app.ui.widgets import MediaTextEdit
+
+    class _P:
+        def __init__(self):
+            self.editor = MediaTextEdit()
+            self.editor.setPlainText("原文一段")
+            self._cur_id = "n1"
+            self._rev = 0
+
+        def _touch(self):
+            self._rev += 1
+
+        def _flush(self):
+            pass
+
+    p = _P()
+    surface = NotesBodySurface(p)
+    assert surface.apply("续写的一句", MODE_APPEND) is True
+    ed = p.editor
+    assert ed.toPlainText().startswith("原文一段")
+    assert "续写的一句" in ed.toPlainText()
+    assert ed.textCursor().position() == len(ed.toPlainText()), "采纳后光标跳走了"
+    assert ed.document().isUndoAvailable(), "采纳结果无法撤销"
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -2227,6 +2481,13 @@ def main():
     check("命令面板搜索与别名", test_assist_palette_search)
     check("无焦点无选区仍可发起整篇动作", test_assist_palette_without_focus_and_selection)
     check("关面板后选区不丢 / Esc 关闭", test_assist_palette_preserves_selection)
+    print("[13] 就地建议（TA-15）")
+    check("就地建议由应用声明且入口侧过滤", test_ghost_declaration_and_filter)
+    check("预览不进正文 / 撤销栈 / 落盘", test_ghost_preview_does_not_touch_document)
+    check("四道门：焦点 / 声明 / 行尾 / 防连发", test_ghost_request_gate)
+    check("Tab 采纳与 Esc 放弃都记账", test_ghost_accept_and_dismiss)
+    check("正文变化后 Tab 拒绝写回", test_ghost_stale_guard)
+    check("追加不跳光标且可撤销", test_ghost_append_keeps_cursor_and_undo)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

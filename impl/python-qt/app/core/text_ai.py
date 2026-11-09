@@ -1,4 +1,4 @@
-"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-12）。
+"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-15）。
 
 职责边界
 - **有**：取文范围解析（含 TA-5 的段落降级）、内容要求渲染、提示词取用与缺失判定、
@@ -181,6 +181,10 @@ class TextSurface:
     label = ""               # 「笔记正文」
     readonly = False
     actions: Tuple[TextAction, ...] = ()   # 空 = 取内置目录全部
+    # 就地建议（TA-15）：写一个动作 id（如 "continue"）表示这个文本面适合被就地续写；
+    # 空串 = 不提供。为什么交给应用声明：清单 / 摘要类文本续写在语义上不成立，
+    # 宿主不能替应用判断「哪种文字适合接着写」。
+    ghost_action: str = ""
 
     # ---------- 取文 ----------
     def text(self) -> str:
@@ -252,6 +256,14 @@ def validate_surface(surface) -> List[str]:
         if act.id in seen:
             errs.append(f"「{sid}」动作 id 重复：{act.id}")
         seen.add(act.id)
+    ghost = str(getattr(surface, "ghost_action", "") or "")
+    if ghost:
+        try:
+            pool = {a.id for a in surface.available_actions()}
+        except Exception:                  # noqa: BLE001 - 声明异常不该让 attach 崩
+            pool = set(CATALOG)
+        if ghost not in pool:
+            errs.append(f"「{sid}」ghost_action「{ghost}」不在可用动作里")
     return errs
 
 
@@ -450,6 +462,20 @@ class TextAssistant:
             return list(pool)
         return [a for a in pool if a.id in have]
 
+    def ghost_action_for(self, surface):
+        """就地建议能不能用（TA-15）：应用声明 ∩ 真有提示词 ∩ 可写。
+
+        宿主按一次快捷键就问这里，别自己拼判断条件——否则「声明了 continue
+        但这个应用没写这条提示词」会变成一次点了没反应的死请求。
+        """
+        aid = str(getattr(surface, "ghost_action", "") or "")
+        if not aid or getattr(surface, "readonly", False):
+            return None
+        try:
+            return next((a for a in self.actions_for(surface) if a.id == aid), None)
+        except Exception:                  # noqa: BLE001
+            return None
+
     # ---------- 计划 ----------
     def plan(self, surface, action) -> AssistPlan:
         act = resolve_action(surface, action)
@@ -513,8 +539,22 @@ class TextAssistant:
             except Exception as e:              # noqa: BLE001 - 写入失败要有落点，不能抛给 UI
                 error = f"{type(e).__name__}: {e}"
 
+        logged = self._record(plan, text, ok)
+        return {"ok": ok, "mode": plan.mode, "chars_out": len(text),
+                "error": error, "stale": stale, "logged": logged}
+
+    def dismiss(self, plan: AssistPlan) -> bool:
+        """放弃也要记一条 `adopted=false`（TA-15）。
+
+        只记采纳的话，采纳率的分母是假的——用户看了一眼不要，在日志里等于
+        这次请求从没发生，采纳率面板会一直显示 100%。
+        """
+        return self._record(plan, "", False) if plan is not None else False
+
+    # ---------- 日志（只记元数据，不记原文） ----------
+    def _record(self, plan: AssistPlan, text: str, adopted: bool) -> bool:
         ms = int((time.monotonic() - plan.started_at) * 1000) if plan.started_at else 0
-        logged = self._append({
+        return self._append({
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "app": plan.surface.app_id,
             "surface": plan.surface.surface_id,
@@ -523,13 +563,10 @@ class TextAssistant:
             "chars_in": plan.chars_in,
             "chars_out": len(text),
             "ms": ms,
-            "adopted": ok,
+            "adopted": bool(adopted),
             "mode": plan.mode,
         })
-        return {"ok": ok, "mode": plan.mode, "chars_out": len(text),
-                "error": error, "stale": stale, "logged": logged}
 
-    # ---------- 日志（只记元数据，不记原文） ----------
     def read_journal(self) -> List[Dict[str, Any]]:
         try:
             raw = json.loads(Path(self.journal_path).read_text("utf-8"))

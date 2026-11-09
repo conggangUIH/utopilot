@@ -708,6 +708,8 @@ class MemoBodySurface(TextSurface):
     surface_id = "memo.body"
     label = "备忘正文"
     actions = MEMO_ACTIONS
+    # 不声明 ghost_action（TA-15）：备忘录是「一条一行」的清单，
+    # 在某一条后面就地续写在语义上不成立，宿主不会在这里响应 Ctrl+Shift+G。
 
     def __init__(self, page):
         self.page = page
@@ -764,9 +766,15 @@ class MemoBodySurface(TextSurface):
         elif mode == MODE_INSERT:
             insert_block_text(ed, text)
         elif mode == MODE_APPEND:
+            # 用光标追加，不用 setPlainText：后者会把光标重置到文档开头、
+            # 清空撤销栈——就地建议按 Tab 采纳后用户会突然「跳回开头」，
+            # 而且这一次采纳无法撤销（TA-15）。
             body = ed.toPlainText()
             sep = "" if not body.strip() or body.endswith("\n") else "\n\n"
-            ed.setPlainText(body + sep + text.strip() + "\n")
+            cur = QTextCursor(ed.document())
+            cur.movePosition(QTextCursor.End)
+            cur.insertText(sep + text.strip() + "\n")
+            ed.setTextCursor(cur)
         else:
             return False
 

@@ -1,8 +1,8 @@
 # AI 文字助手（AI-TEXT）
 
-> 版本：v1.2（2026-11-09，P0 + P1 + P2 已落地）
-> 状态：**已并入 PRD §19**（v3.51）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
-> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；命令面板已落地，ghost text / chat 只读接入见 P3
+> 版本：v1.3（2026-11-09，P0 + P1 + P2 + P3-1 已落地）
+> 状态：**已并入 PRD §19**（v3.52）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
+> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；就地建议（P3-1）已落地，采纳率面板 / chat 只读接入见 P3-2
 > 对应实现：`impl/python-qt/`
 > 关联：PRD §18 组件化应用平台、[APP-PLATFORM.md](APP-PLATFORM.md) §6 提示词、`app/core/ai.py`
 
@@ -123,6 +123,7 @@ class TextSurface:
     label: str             # "笔记正文"，出现在结果卡标题与命令面板
     readonly: bool = False # 只读文本（问答答案）→ 动作自动降级 clipboard
     actions: tuple = ()    # 该 surface 可用的 TextAction（默认取动作目录）
+    ghost_action: str = "" # 就地建议用的动作 id；空串 = 该文本面不提供（TA-15）
 
     def text(self) -> str: ...          # 全文
     def selection(self) -> str: ...     # 选中文本，无选中返回 ""
@@ -139,6 +140,7 @@ class TextSurface:
   「原文已变化，结果已复制到剪贴板」，不静默丢弃；
 - **准入判据**：只有「用户自己创作、且可以修改」的文本才注册 surface。配置项、
   搜索框、状态栏文字不注册——它们不是创作对象，弹浮条只会打扰。
+- `ghost_action` 由**应用**声明（如笔记写 `continue`）：备忘录是「一条一行」的清单、模板只有摘要，就地续写在语义上不成立，就不声明。宿主不能替应用决定哪种文本适合被续写。
 
 ### 5.3 内容要求：由应用给，宿主只负责渲染
 
@@ -183,7 +185,8 @@ def constraints(self) -> dict:
 - 结果先在 `AssistReview` 里以 Markdown 呈现，**原文一字未动**；
 - 「换个说法」= 同一动作重跑一次，不叠加、不拼接；
 - 采纳才调 `surface.apply(text, action.mode)`；
-- 关闭结果卡等价于放弃，不留残留状态。
+- 关闭结果卡等价于放弃，不留残留状态；
+- **就地建议（TA-15）是第四种结果呈现形态**，不是新动作：`GhostSuggestion` 复用同一个 `plan()/start()/adopt()`，只是把结果画成光标后的一行灰字（Tab 采纳 / Esc 放弃），预览不进文档、不进撤销栈、不落盘。
 
 采纳记录（只记元数据，不记原文）：
 
@@ -193,7 +196,7 @@ def constraints(self) -> dict:
  "ms": 1840, "adopted": true, "mode": "replace"}
 ```
 
-写入 `data/text_ai_log.json`，环形保留最近 500 条。用途只有一个：回答「哪个动作
+写入 `data/text_ai_log.json`，环形保留最近 500 条；**放弃也记一条 `adopted=false`**（`TextAssistant.dismiss()`），否则采纳率没有分母。用途只有一个：回答「哪个动作
 值得继续打磨」，不做用户画像、不上传。
 
 ### 5.5 注册与发现
@@ -239,7 +242,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 |---|---|---|---|---|
 | A | **选中浮条** `AssistBar` | 选中非空文本后出现在选区下方 | 润色 / 智能排版 / 摘要 / 续写（超过 4 个进「更多」） | ✅ P1 |
 | B | **命令面板** `AssistPalette` | `Ctrl+Shift+J`，无选区也能开 | 全部可用动作、中文名 / id / 别名搜索、显示取文状态、跨 surface 切换 | ✅ P2 |
-| C | **原地建议** ghost text | 动作完成后以灰色文本覆盖在原文上 | 短文本高频修改 | P3 |
+| C | **就地建议** `GhostSuggestion` | `Ctrl+Shift+G` 显式请求，光标行尾画一行灰字（首行预览 + 「Tab 采纳 · Esc 放弃」），Tab 采纳完整结果 / Esc 放弃 | 正在写作、不想切走视线的连续输入 | ✅ P3-1 |
 
 规则：
 
@@ -247,7 +250,8 @@ self.ctx.text_ai.attach(NotesSurface(self))
 - 浮条不抢焦点（`Qt.NoFocus`），Esc 关闭，方向键可在动作间移动；
 - 命令面板列出**当前 surface 经 TA-13 过滤后的全部动作**（不另起一套全局动作），每项两行显示作用范围与 `hint`，回车执行；
 - 结果卡默认停靠在内容区右侧（不遮挡原文），窄窗时改为底部抽屉；
-- 全部入口共用 `TextAssistant.plan()` + `start()` 与 `actions_for()` 一处动作真源，不存在「浮条走一套、面板走另一套」。
+- 全部入口共用 `TextAssistant.plan()` + `start()` 与 `actions_for()` 一处动作真源，不存在「浮条走一套、面板走另一套」；
+- 就地建议**显式触发**（不监听停笔）、只在声明了 `ghost_action` 的可写文本面响应，出现期间不抢焦点、不动光标，与其余三个入口互斥。
 
 **为什么不做全局划词监听**：那会把「在别处复制的密码」也送进模型，隐私边界不可控。
 第一版只服务本进程内、用户明确在编辑的文本。
@@ -342,7 +346,8 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | **P0** | 契约与内核（`core/text_ai.py`）+ 自检 + 本文档并入 PRD | ✅ 已完成：自检 41→47，`notes` 仍走旧路径 | 不动 UI、不动应用 |
 | **P1** | 宿主壳（浮条 / 动作菜单 / 结果卡）+ `notes`、`memo`、脚手架模板迁移 | ✅ 已完成：自检 47→53，两个应用零重复代码 | 未做命令面板与问答接入 |
 | **P2** | 命令面板（可搜索 / 无选区入口）、`rewrite` / `translate` 补到内置应用、`AIPanel` 移除、`chat` 评估移到 P3 | ✅ 已完成：自检 53→57，notes / memo 各六动作 | 不动提示词归属 |
-| **P3** | 原地 ghost text、采纳率面板、自定义动作（用户新增 template 类动作） | 能看到「哪个动作被采纳最多」 | 不动数据契约 |
+| **P3-1** | 就地 ghost text（`Ctrl+Shift+G` / Tab / Esc）、`MediaTextEdit.set_ghost()`、`TextAssistant.dismiss()` | ✅ 已完成：自检 57→63，notes 声明 `continue` | 不动提示词归属、不新增动作 |
+| **P3-2** | 采纳率面板、自定义动作（用户新增 template 类动作）、`chat` 只读 surface | 能看到「哪个动作被采纳最多」 | 不动数据契约 |
 
 每阶段结束跑 `tests/check_apps.py` 并单独提交（项目约定：一个阶段一个 commit）。
 
@@ -372,14 +377,16 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | TA-12 | **失败有落点**：`apply` 返回 False 时结果转入剪贴板并提示原文已变化，不静默丢弃 | 删除条目后采纳旧结果，剪贴板拿到全文 |
 | TA-13 | **可用动作在入口侧过滤**：浮条 / 菜单 / 面板只列「声明 ∩ 真有提示词」 | 只有 4 条提示词的应用不出现第 5、6 个死按钮 |
 | TA-14 | **命令面板补无选区入口**：打开前判定 surface；关闭只归还焦点、不动光标；列表高度随可见条目联动 | 焦点在别处且无选中时仍能排版；关面板后选区不丢 |
+| TA-15 | **就地建议是呈现形态，不是新能力**：复用 `ghost_action` 与既有执行链；预览只在 `paintEvent` 画一行灰字，不进正文 / 撤销栈 / 落盘；Tab 采纳、Esc 放弃并记账；请求期间正文变化照 TA-12 拒绝 | 出现建议后正文与磁盘逐字不变；Esc 后无残留；Tab 后按 append 追加 |
 
 ### 同期需回看的结构性章节
 
-- §2.3 目录树（新增 `core/text_ai.py`、`ui/assist.py`）
+- §2.3 目录树（新增 `core/text_ai.py`、`ui/assist.py`，`widgets.py` 的 ghost 预览）
+- §4.3 主窗口快捷键（`Ctrl+Shift+J` / `Ctrl+Shift+G` / `Tab` / `Esc`）
 - §2.4 数据目录（新增 `data/text_ai_log.json`）
 - §14.4 数据契约（新增采纳日志字段）
 - §18.6 / PR-5（动作类提示词的约束扩展为「动作 id 必须存在」）
-- §16 验收清单（TA-1~TA-12）
+- §16 验收清单（TA-1~TA-15）
 
 ## 13. 不做什么
 
@@ -387,6 +394,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 |---|---|
 | 全局划词 / 剪贴板监听 | 隐私边界不可控，会把无关内容送进模型 |
 | 自动改写正文 | 已有 NS-6 / MM-4 原则；AI 的建议不是用户的决定 |
+| 停笔就自动发请求 | 反复产生费用与打扰，且用户没表达意图（TA-15） |
 | 中央提示词库 | 违反 PR-7：提示词是应用资产，不是平台配置 |
 | 把所有 `QLineEdit` 都接上 | 配置项与搜索框不是创作对象，弹浮条是噪音 |
 | 一次导入全文重写 | 长文本成本高、可控性差；先做选区与段落，全文只给排版/摘要 |
@@ -402,4 +410,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 - [ ] 无 API Key 时，动作入口仍可点，点击后给「去配置模型」的落点（沿用 AI_ACTIONS）
 - [ ] 新增一个应用：只写 `TextSurface` + `prompts.py`，不写任何 `ai.run`，六个动作可用
 - [ ] `data/text_ai_log.json` 存在且不含任何原文片段
+- [ ] 笔记行尾 `Ctrl+Shift+G` 出现灰字建议时，`toPlainText()` / 撤销栈 / 磁盘文件都与请求前逐字相同（TA-15）
+- [ ] `Tab` 按 `continue` 的 append 语义追加完整结果；`Esc` / 继续输入 / 点别处放弃后无残留灰字且记 `adopted=false`
+- [ ] 备忘录按 `Ctrl+Shift+G` 不发请求；请求期间继续输入后按 `Tab` 拒绝写回（TA-12 / TA-15）
 - [ ] `tests/check_apps.py` 全绿，新增 TA 相关断言

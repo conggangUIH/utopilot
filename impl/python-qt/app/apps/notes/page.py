@@ -661,6 +661,9 @@ class NotesBodySurface(TextSurface):
     app_id = "notes"
     surface_id = "notes.body"
     label = "笔记正文"
+    # 笔记是连续写作：光标后接一句续写成立，因此声明就地建议（TA-15）。
+    # 复用已有的 `continue` 提示词，不新增动作，也不改取文与回写语义。
+    ghost_action = "continue"
 
     def __init__(self, page):
         self.page = page
@@ -727,9 +730,15 @@ class NotesBodySurface(TextSurface):
         elif mode == MODE_INSERT:
             insert_block_text(ed, text)
         elif mode == MODE_APPEND:
+            # 用光标追加，不用 setPlainText：后者会把光标重置到文档开头、
+            # 清空撤销栈——就地建议按 Tab 采纳后用户会突然「跳回开头」，
+            # 而且这一次采纳无法撤销（TA-15）。
             body = ed.toPlainText()
             sep = "" if not body or body.endswith("\n") else "\n\n"
-            ed.setPlainText(body + sep + text.strip() + "\n")
+            cur = QTextCursor(ed.document())
+            cur.movePosition(QTextCursor.End)
+            cur.insertText(sep + text.strip() + "\n")
+            ed.setTextCursor(cur)
         else:
             return False
 
