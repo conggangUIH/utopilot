@@ -1,9 +1,9 @@
-"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-15）。
+"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-16）。
 
 职责边界
 - **有**：取文范围解析（含 TA-5 的段落降级）、内容要求渲染、提示词取用与缺失判定、
-  只读降级、采纳记录；
-- **没有**：UI（浮条 / 命令面板 / 结果卡在 `app/ui`）、线程与路由（`AIGateway`）、
+  只读降级、采纳记录与只读聚合；
+- **没有**：UI（浮条 / 命令面板 / 结果卡 / 统计卡在 `app/ui`）、线程与路由（`AIGateway`）、
   写入（应用自己的 `surface.apply`）。
 
 应用只声明一个 `TextSurface`（五个方法），不再自己拼 messages、不再自己建 AI 面板。
@@ -583,4 +583,82 @@ class TextAssistant:
                                  json.dumps(data, ensure_ascii=False, indent=1))
             return True
         except Exception:                       # noqa: BLE001 - 记账失败不影响采纳结果
+            return False
+
+    # ---------- 统计（只读聚合，TA-16） ----------
+    def stats(self) -> Dict[str, Any]:
+        """把日志聚合成设置页统计卡要的形状。
+
+        纯读、不写盘、不缓存：日志是唯一真源，UI 不做第二份统计。字段畸形
+        （缺键 / 字符串数字 / 未知动作 id）一律按 0 或 id 本身处理，绝不因为
+        一条历史脏记录让整个设置页打不开（与 read_journal 的安全回退一致）。
+        """
+        rows = self.read_journal()
+        total = adopted = 0
+        ms_sum = chars_sum = 0
+        by_action: Dict[str, List[int]] = {}
+        by_app: Dict[str, List[int]] = {}
+        last_ts = ""
+
+        def num(v) -> int:
+            try:
+                return max(0, int(v))
+            except (TypeError, ValueError):
+                return 0
+
+        for r in rows:
+            total += 1
+            ok = 1 if r.get("adopted") is True else 0
+            adopted += ok
+            ms_sum += num(r.get("ms"))
+            chars_sum += num(r.get("chars_in"))
+            ts = str(r.get("ts") or "")
+            if ts > last_ts:
+                last_ts = ts
+            aid = str(r.get("action") or "")
+            app = str(r.get("app") or "")
+            a = by_action.setdefault(aid, [0, 0])
+            a[0] += 1
+            a[1] += ok
+            b = by_app.setdefault(app, [0, 0])
+            b[0] += 1
+            b[1] += ok
+
+        def pack(d, with_label: bool) -> List[Dict[str, Any]]:
+            out = []
+            for key, (n, yes) in d.items():
+                item: Dict[str, Any] = {
+                    "id": key, "total": n, "adopted": yes,
+                    "rate": (yes / n if n else None),
+                }
+                if with_label:
+                    # 应用自定义动作（P3-3）不在内置目录里，显示 id 本身即可。
+                    item["label"] = CATALOG[key].label if key in CATALOG else key
+                out.append(item)
+            return sorted(out, key=lambda x: (-x["total"], x["id"]))
+
+        return {
+            "total": total,
+            "adopted": adopted,
+            "dismissed": total - adopted,
+            "rate": (adopted / total if total else None),
+            "apps": len(by_app),
+            "avg_ms": int(ms_sum / total) if total else 0,
+            "avg_chars": int(chars_sum / total) if total else 0,
+            "last_ts": last_ts,
+            "limit": self.journal_limit,
+            "by_action": pack(by_action, True),
+            "by_app": pack(by_app, False),
+        }
+
+    def clear_journal(self) -> bool:
+        """清空统计（设置页二次确认后才调用）：只删元数据日志，不碰正文 / 会话。
+
+        写空数组而不是删文件：下次 `_append` 仍走同一条 atomic_write 路径，
+        也避免「文件不存在」和「刚刚清空」在界面上表现不一致。
+        """
+        try:
+            storage.atomic_write(self.journal_path, "[]")
+            return True
+        except Exception:                       # noqa: BLE001 - 清空失败要有返回值，不抛给 UI
             return False

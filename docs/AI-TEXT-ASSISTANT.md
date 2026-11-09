@@ -1,8 +1,8 @@
 # AI 文字助手（AI-TEXT）
 
-> 版本：v1.3（2026-11-09，P0 + P1 + P2 + P3-1 已落地）
-> 状态：**已并入 PRD §19**（v3.52）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
-> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；就地建议（P3-1）已落地，采纳率面板 / chat 只读接入见 P3-2
+> 版本：v1.4（2026-11-09，P0 + P1 + P2 + P3-1 + P3-2 采纳率面板 已落地）
+> 状态：**已并入 PRD §19**（v3.53）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
+> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；就地建议（P3-1）与采纳率面板（P3-2 第一项）已落地；自定义动作 / chat 只读接入见 P3-2 余项
 > 对应实现：`impl/python-qt/`
 > 关联：PRD §18 组件化应用平台、[APP-PLATFORM.md](APP-PLATFORM.md) §6 提示词、`app/core/ai.py`
 
@@ -199,6 +199,8 @@ def constraints(self) -> dict:
 写入 `data/text_ai_log.json`，环形保留最近 500 条；**放弃也记一条 `adopted=false`**（`TextAssistant.dismiss()`），否则采纳率没有分母。用途只有一个：回答「哪个动作
 值得继续打磨」，不做用户画像、不上传。
 
+设置页的 `AssistStatsCard`（TA-16 / P3-2）只读渲染 `TextAssistant.stats()` 的返回值：总次数 / 采纳率 / 采纳与放弃 / 按动作条形。条形**同时编码次数与采纳率**——只看采纳率会被「用过 1 次、恰好采纳」的动作误导。日志是唯一真源，UI 不落第二份统计；聚合不读正文、不上传，清空须二次确认并走原子写。
+
 ### 5.5 注册与发现
 
 ```python
@@ -347,7 +349,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | **P1** | 宿主壳（浮条 / 动作菜单 / 结果卡）+ `notes`、`memo`、脚手架模板迁移 | ✅ 已完成：自检 47→53，两个应用零重复代码 | 未做命令面板与问答接入 |
 | **P2** | 命令面板（可搜索 / 无选区入口）、`rewrite` / `translate` 补到内置应用、`AIPanel` 移除、`chat` 评估移到 P3 | ✅ 已完成：自检 53→57，notes / memo 各六动作 | 不动提示词归属 |
 | **P3-1** | 就地 ghost text（`Ctrl+Shift+G` / Tab / Esc）、`MediaTextEdit.set_ghost()`、`TextAssistant.dismiss()` | ✅ 已完成：自检 57→63，notes 声明 `continue` | 不动提示词归属、不新增动作 |
-| **P3-2** | 采纳率面板、自定义动作（用户新增 template 类动作）、`chat` 只读 surface | 能看到「哪个动作被采纳最多」 | 不动数据契约 |
+| **P3-2** | 采纳率面板（内核 `stats()` + 设置页只读统计卡）；余项：自定义动作 / `chat` 只读 surface | ⏳ 采纳率面板 ✅ v3.53 已落地（自检 63→68），能看到「哪个动作被采纳最多」；其余待做 | 不动数据契约、不放加工入口 |
 
 每阶段结束跑 `tests/check_apps.py` 并单独提交（项目约定：一个阶段一个 commit）。
 
@@ -378,15 +380,16 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | TA-13 | **可用动作在入口侧过滤**：浮条 / 菜单 / 面板只列「声明 ∩ 真有提示词」 | 只有 4 条提示词的应用不出现第 5、6 个死按钮 |
 | TA-14 | **命令面板补无选区入口**：打开前判定 surface；关闭只归还焦点、不动光标；列表高度随可见条目联动 | 焦点在别处且无选中时仍能排版；关面板后选区不丢 |
 | TA-15 | **就地建议是呈现形态，不是新能力**：复用 `ghost_action` 与既有执行链；预览只在 `paintEvent` 画一行灰字，不进正文 / 撤销栈 / 落盘；Tab 采纳、Esc 放弃并记账；请求期间正文变化照 TA-12 拒绝 | 出现建议后正文与磁盘逐字不变；Esc 后无残留；Tab 后按 append 追加 |
+| TA-16 | **采纳率可见且只读**：聚合在内核 `TextAssistant.stats()`，日志是唯一真源；放弃计入分母；设置页只放度量，不注册 surface、不放加工入口；日志缺失 / 畸形按空表；清空须二次确认并原子写 | 统计卡数字与日志逐条对得上；清空后归零；设置页不出现浮条或 ✨ 按钮 |
 
 ### 同期需回看的结构性章节
 
-- §2.3 目录树（新增 `core/text_ai.py`、`ui/assist.py`，`widgets.py` 的 ghost 预览）
+- §2.3 目录树（新增 `core/text_ai.py`、`ui/assist.py`、`ui/assist_stats.py`，`widgets.py` 的 ghost 预览）
 - §4.3 主窗口快捷键（`Ctrl+Shift+J` / `Ctrl+Shift+G` / `Tab` / `Esc`）
 - §2.4 数据目录（新增 `data/text_ai_log.json`）
-- §14.4 数据契约（新增采纳日志字段）
+- §14.4 数据契约（新增采纳日志字段与 DT-13 只读统计）
 - §18.6 / PR-5（动作类提示词的约束扩展为「动作 id 必须存在」）
-- §16 验收清单（TA-1~TA-15）
+- §16 验收清单（TA-1~TA-16）
 
 ## 13. 不做什么
 
@@ -398,6 +401,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | 中央提示词库 | 违反 PR-7：提示词是应用资产，不是平台配置 |
 | 把所有 `QLineEdit` 都接上 | 配置项与搜索框不是创作对象，弹浮条是噪音 |
 | 一次导入全文重写 | 长文本成本高、可控性差；先做选区与段落，全文只给排版/摘要 |
+| 统计里展示正文 / 上传行为数据 | 日志本就不记原文，做用户画像会越过隐私边界（TA-10 / TA-16） |
 
 ## 14. 验收清单
 
@@ -413,4 +417,5 @@ self.ctx.text_ai.attach(NotesSurface(self))
 - [ ] 笔记行尾 `Ctrl+Shift+G` 出现灰字建议时，`toPlainText()` / 撤销栈 / 磁盘文件都与请求前逐字相同（TA-15）
 - [ ] `Tab` 按 `continue` 的 append 语义追加完整结果；`Esc` / 继续输入 / 点别处放弃后无残留灰字且记 `adopted=false`
 - [ ] 备忘录按 `Ctrl+Shift+G` 不发请求；请求期间继续输入后按 `Tab` 拒绝写回（TA-12 / TA-15）
+- [ ] 设置页统计卡数字与日志逐条对得上、放弃计入分母；清空有二次确认；统计卡里不出现正文与加工入口（TA-16）
 - [ ] `tests/check_apps.py` 全绿，新增 TA 相关断言

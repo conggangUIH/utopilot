@@ -2409,6 +2409,192 @@ def test_ghost_append_keeps_cursor_and_undo():
     assert ed.document().isUndoAvailable(), "采纳结果无法撤销"
 
 
+
+# ---------------------------------------------------------------- 采纳率统计（TA-16）
+def _stats_case():
+    import tempfile
+    from app.core.text_ai import TextAssistant
+    path = Path(tempfile.mkdtemp(prefix="utopilot-stats-")) / "log.json"
+    return TextAssistant(journal_path=path), path
+
+
+def _rec(action, adopted, app="notes", ms=1000, chars_in=80,
+         ts="2026-11-09T10:00:00"):
+    return {"ts": ts, "app": app, "surface": app + ".body", "action": action,
+            "scope": "selection", "chars_in": chars_in, "chars_out": chars_in,
+            "ms": ms, "adopted": adopted, "mode": "replace"}
+
+
+def test_text_stats_aggregation():
+    """stats 是只读聚合：放弃计入分母、按次数排序、未知动作显示 id。"""
+    ta, path = _stats_case()
+    for r in (
+        _rec("polish", True, ms=1000), _rec("polish", True, ms=2000),
+        _rec("polish", False, ms=3000),
+        _rec("continue", False, app="memo", ms=1000),
+        _rec("continue", False, app="memo", ms=1000),
+        _rec("format", True, ms=1000),
+        _rec("extract", True, app="memo", ms=1000),
+    ):
+        ta._append(r)
+
+    s = ta.stats()
+    assert s["total"] == 7 and s["adopted"] == 4 and s["dismissed"] == 3, s
+    assert abs(s["rate"] - 4 / 7) < 1e-9, s["rate"]
+    assert s["apps"] == 2 and s["avg_ms"] == 1428, s
+    assert [x["id"] for x in s["by_action"]] == [
+        "polish", "continue", "extract", "format"], s["by_action"]
+    polish, cont, custom = s["by_action"][0], s["by_action"][1], s["by_action"][2]
+    assert polish["label"] == "润色" and polish["total"] == 3
+    assert abs(polish["rate"] - 2 / 3) < 1e-9
+    assert cont["rate"] == 0.0, "全是放弃的动作采纳率必须是 0，不是缺失"
+    assert custom["label"] == "extract", "应用自定义动作不该被内置目录吃掉"
+    assert s["by_app"][0]["total"] == 4, s["by_app"]
+    assert s["last_ts"] and s["limit"] == 500, s
+    before = path.read_text("utf-8")
+    ta.stats()
+    assert path.read_text("utf-8") == before, "stats 不该写盘"
+
+
+def test_text_stats_bad_journal():
+    """缺文件 / 坏 JSON / 脏字段都按空表或 0 处理，绝不抛给设置页。"""
+    import json
+    ta, path = _stats_case()
+    assert ta.stats()["total"] == 0 and ta.stats()["rate"] is None
+    path.write_text("{bad json", encoding="utf-8")
+    assert ta.stats()["total"] == 0
+    assert path.read_text(encoding="utf-8") == "{bad json", "读坏文件不该顺手改写它"
+    path.write_text(json.dumps([
+        {"action": None, "ms": "abc", "chars_in": -5, "adopted": True},
+        "not-a-dict", None, {"action": "polish", "adopted": False, "ms": 500},
+    ]), encoding="utf-8")
+    s = ta.stats()
+    assert s["total"] == 2 and s["avg_ms"] == 250, s
+    assert s["by_action"], "未知 id 也要能聚合成一行"
+
+
+def test_text_stats_clear():
+    """清空写回空数组、统计归零，之后仍可继续记账。"""
+    import json
+    ta, path = _stats_case()
+    ta._append(_rec("polish", True))
+    assert ta.stats()["total"] == 1
+    assert ta.clear_journal() is True
+    assert json.loads(path.read_text("utf-8")) == [], "清空后必须是合法 JSON 数组"
+    assert ta.stats()["total"] == 0
+    ta._append(_rec("polish", False))
+    assert ta.stats()["total"] == 1 and ta.stats()["dismissed"] == 1
+
+
+def test_text_stats_card_renders():
+    """设置页统计卡只渲染 stats 返回值：数字对齐、条形有序、不放加工入口、不裁字。"""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QLabel, QPushButton, QStyle, QStyleOptionButton
+    from app.ui.assist_stats import AssistStatsCard
+    from app.ui.main_window import MainWindow
+    from app.ui.widgets import ElideLabel
+
+    ta, path = _stats_case()
+    for r in (_rec("polish", True), _rec("polish", True), _rec("polish", False),
+              _rec("continue", False), _rec("format", True)):
+        ta._append(r)
+
+    w = MainWindow(_Ctl())
+    w.setAttribute(Qt.WA_DontShowOnScreen, True)
+    w.show()
+    # 卡片与宿主共用同一个 assistant：日志由它写，统计也必须由它读。
+    w.assist.assistant.journal_path = path
+    w.goto("set")
+    app.processEvents()
+    card = w.text_ai_stats
+    assert isinstance(card, AssistStatsCard)
+    assert card._values["total"].text() == "5"
+    assert card._values["rate"].text() == "60%"
+    assert card._values["adopted"].text() == "3"
+    assert card._values["dismissed"].text() == "2"
+    assert "润色" in card.conclusion.text() and "3 次" in card.conclusion.text()
+
+    rows = [(name, bar, val) for row, name, bar, val in card._rows
+            if row.isVisibleTo(w)]
+    assert len(rows) == 3, rows
+    assert rows[0][0].full_text() == "润色" and rows[0][2].text() == "3 次 · 67%"
+    assert rows[0][1]._total == 3 and rows[0][1]._adopted == 2
+    assert rows[1][0].full_text() == "续写" and rows[1][1]._adopted == 0
+    assert rows[0][1]._max == 3, "条长按次数最多的动作归一化"
+    for row, name, bar, _val in [(r, n, b, v) for r, n, b, v in card._rows
+                                 if r.isVisibleTo(w)]:
+        assert name.geometry().right() < bar.geometry().left(), \
+            f"动作名与条形重叠：{name.geometry()} / {bar.geometry()}"
+
+    btns = [b.text() for b in card.findChildren(QPushButton)]
+    assert set(btns) == {"刷新", "清空记录"}, btns
+    assert not w.assist.bar.isVisible(), "设置页不该弹选中浮条（TA-9）"
+    assert all("这段正文" not in x.text() for x in card.findChildren(QLabel)), \
+        "统计卡里出现了正文片段"
+
+    # TH-18：所有可见单行文字都实测一次，条形里的数字比空态更容易超框。
+    bad = []
+    for x in card.findChildren(QLabel) + card.findChildren(QPushButton):
+        if not x.isVisibleTo(w) or isinstance(x, ElideLabel):
+            continue
+        txt = x.text()
+        if not txt:
+            continue
+        if isinstance(x, QLabel) and x.wordWrap():
+            continue
+        need = x.fontMetrics().horizontalAdvance(txt)
+        if isinstance(x, QPushButton):
+            opt = QStyleOptionButton()
+            x.initStyleOption(opt)
+            avail = x.style().subElementRect(QStyle.SE_PushButtonContents, opt, x).width()
+        else:
+            avail = x.contentsRect().width()
+        if need > avail + 1:
+            bad.append((txt, need, avail))
+    assert not bad, f"统计卡文字被裁：{bad}"
+
+
+def test_text_stats_confirm_and_theme():
+    """清空必须二次确认；条形颜色随主题 token 变化，不是构造期写死。"""
+    import json
+    from PyQt5.QtGui import QImage, QPainter
+    from app import theme as th
+    from app.ui.assist_stats import AssistBarChart, AssistStatsCard
+
+    ta, path = _stats_case()
+    ta._append(_rec("polish", True))
+    calls = []
+    card = AssistStatsCard(ta, confirm=lambda *a: calls.append(a) or False)
+    card._on_clear()
+    assert len(calls) == 1 and ta.stats()["total"] == 1, "取消不该删日志"
+    card._confirm = lambda *a: True
+    card._on_clear()
+    assert ta.stats()["total"] == 0
+    assert json.loads(path.read_text("utf-8")) == []
+
+    bar = AssistBarChart()
+    bar.resize(120, 10)
+    bar.set_values(3, 2, 3)
+
+    def pixel():
+        img = QImage(120, 10, QImage.Format_ARGB32)
+        img.fill(0)
+        p = QPainter(img)
+        bar.render(p)
+        p.end()
+        return img.pixelColor(4, 5).rgb()
+
+    try:
+        th.apply(app, "light")
+        light = pixel()
+        th.apply(app, "dark")
+        dark = pixel()
+        assert light != dark, "切主题后条形没换色"
+        card.apply_theme()                  # 宿主切主题会调它，不能抛异常
+    finally:
+        th.apply(app, "light")
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -2488,6 +2674,12 @@ def main():
     check("Tab 采纳与 Esc 放弃都记账", test_ghost_accept_and_dismiss)
     check("正文变化后 Tab 拒绝写回", test_ghost_stale_guard)
     check("追加不跳光标且可撤销", test_ghost_append_keeps_cursor_and_undo)
+    print("[14] 采纳率统计（TA-16）")
+    check("stats 聚合与采纳率分母", test_text_stats_aggregation)
+    check("坏日志与脏字段安全回退", test_text_stats_bad_journal)
+    check("清空后统计归零且可续写", test_text_stats_clear)
+    check("设置页统计卡渲染与不裁字", test_text_stats_card_renders)
+    check("清空二次确认与主题换色", test_text_stats_confirm_and_theme)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

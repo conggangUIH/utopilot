@@ -27,6 +27,7 @@ from ..core.plugin import AppContext
 from ..core.prompts import PromptHub
 from ..core.text_ai import TextHub
 from .assist import AssistHost
+from .assist_stats import AssistStatsCard
 from .chat_panel import ChatPanel
 from .chrome import FramelessWindow, WindowControls, WindowDrag
 from .dialogs import ConfirmDialog, ImageViewer, InputDialog, ProviderDialog
@@ -246,6 +247,9 @@ class MainWindow(FramelessWindow):
                     page.apply_theme()
                 except Exception:
                     pass
+        card = getattr(self, "text_ai_stats", None)
+        if card is not None:
+            card.apply_theme()          # 条形颜色在 paint 时才读 token
         # 浮层不在页面树里，得单独刷：结果卡里是 Markdown 渲染，切暗色后
         # 不重绘就是一块白底黑字压在深色界面上。
         try:
@@ -366,6 +370,10 @@ class MainWindow(FramelessWindow):
         self.stack.setCurrentIndex(self._page_index[page])
         self.page_title.setText(getattr(entry, "title", entry.name))
         self.search.setVisible(entry.searchable)
+        if page == "set":
+            card = getattr(self, "text_ai_stats", None)
+            if card is not None:
+                card.refresh()          # 进设置页才读盘，不常驻轮询（TA-16）
         if entry.searchable:
             self.search.setPlaceholderText(entry.placeholder)
         if page == "apps":
@@ -1851,6 +1859,13 @@ class MainWindow(FramelessWindow):
         note.setContentsMargins(self.FIELD_LABEL_W + 12, 0, 0, 0)
         c3.addWidget(note)
         v.addWidget(card3)
+
+        # ---------- AI 文字助手统计（TA-16，只读） ----------
+        # 复用宿主那一份 TextAssistant：日志由它写，统计也必须由它读，
+        # 不能另建一个实例各看各的文件。
+        self.text_ai_stats = AssistStatsCard(self.assist.assistant, page,
+                                             toast=self.toast)
+        v.addWidget(self.text_ai_stats)
 
         # ---------- 高级 ----------
         card4 = QFrame(page, objectName="Card")

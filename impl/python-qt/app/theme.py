@@ -220,6 +220,8 @@ QPushButton#Link:hover { text-decoration: underline; }
 #Card { background: $card; border: 1px solid $border; border-radius: 12px; }
 #Muted { color: $sub; }
 #Tiny { color: $sub; font-size: 11.5px; }
+#StatValue { color: $text; font-size: 20px; font-weight: 600; }
+#StatLabel { color: $sub; font-size: 11.5px; }
 #SectionTitle { font-size: 14px; font-weight: 600; color: $text; }
 /* 设置项标签：次级色、固定列宽，与控件基线对齐（排版统一由布局保证） */
 #FieldLabel { color: $sub; font-size: 13px; }
