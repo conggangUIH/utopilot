@@ -1833,7 +1833,9 @@ def test_text_action_prompts():
             assert p.messages and p.messages[-1]["content"].strip(), pid
 
     s = _FakeSurface(text="正文", selection="正文", block="正文")
-    s.app_id = "chat"                        # 问答只有 template，没有任何 action 提示词
+    # v3.55 起问答答案区有动作提示词（隐藏资产），这里换一个真正没有声明的应用，
+    # 继续验证「接了 surface 却没有动作提示词」的兜底路径。
+    s.app_id = "no_actions"
     try:
         ta.plan(s, "rewrite")               # 接了 surface 却没声明动作 → 必须显式报错
     except MissingPrompt:
@@ -2801,6 +2803,203 @@ def test_custom_action_stats_label():
     assert old["label"] == "extract", "旧日志缺 label 不该炸"
 
 
+# ---------------------------------------------------------------- 只读答案区（TA-18）
+def _chat_surface_fixture():
+    """两轮可见答案，不启动问答逻辑：只验证 surface 的取文与归属。"""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
+    from app.ui.chat_surface import ChatAnswerSurface
+
+    root = QWidget()
+    v = QVBoxLayout(root)
+
+    class _Round:
+        def __init__(self, md):
+            self._md = md
+            self.answer = QTextBrowser(root)
+            self.answer.setPlainText(md)
+            v.addWidget(self.answer)
+
+    class _Transcript:
+        rounds = []
+
+    class _Panel:
+        transcript = None
+
+    tr = _Transcript()
+    tr.rounds = [_Round("第一轮答案正文"), _Round("第二轮答案正文")]
+    panel = _Panel()
+    panel.transcript = tr
+    root.setAttribute(Qt.WA_DontShowOnScreen, True)
+    root.show()
+    app.processEvents()
+    return ChatAnswerSurface(panel), tr, root
+
+
+def test_chat_answer_prompts_hidden():
+    """DT-15：答案动作是隐藏资产，不进模板下拉、不写 templates.json。"""
+    import json
+    from app import store
+    from app.core.prompts import PromptStore, CHAT_ANSWER_ACTIONS
+    from app.core.storage import app_data_dir
+
+    ps = PromptStore("chat")
+    ids = {x["id"] for x in CHAT_ANSWER_ACTIONS}
+    assert ids == {"rewrite", "summary", "translate"}
+    assert {x["id"] for x in ps.items("action")} == ids
+    assert all(x["kind"] == "template" for x in ps.items()), "默认视图不该掺动作"
+    assert not (ids & {t.get("id") for t in store.get_templates()}),         "答案动作绝不能出现在模板下拉里"
+
+    before = json.dumps(store.get_templates(), ensure_ascii=False, sort_keys=True)
+    ps.save({"id": "rewrite", "kind": "action", "name": "重写答案",
+             "system_prompt": "改过的答案重写文案", "user_template": "{{input}}",
+             "output_schema_hint": ""})
+    assert json.dumps(store.get_templates(), ensure_ascii=False, sort_keys=True) == before
+    it = ps.get("rewrite")
+    assert it["system_prompt"] == "改过的答案重写文案" and it["overridden"] is True
+    assert ps.set_default("rewrite") is False, "动作不能被设成默认模板"
+    assert ps.remove("rewrite") is False, "出厂动作不可删"
+    assert (app_data_dir("chat") / "prompts.json").exists(),         "差异应落在应用自己的 prompts.json"
+    ps.restore("rewrite")
+    assert ps.get("rewrite")["system_prompt"] != "改过的答案重写文案"
+
+
+def test_chat_answer_surface_contract():
+    """TA-18：取文是渲染前的 Markdown，选中哪轮加工哪轮，apply 恒为 False。"""
+    from PyQt5.QtGui import QTextCursor
+    s, tr, _root = _chat_surface_fixture()
+    assert s.readonly is True and s.surface_id == "chat.answer"
+    assert [a.id for a in s.available_actions()] == ["rewrite", "summary", "translate"]
+    assert s.text() == "第二轮答案正文", s.text()
+    assert s.widget() is tr.rounds[-1].answer
+    assert s.owns(tr.rounds[0].answer) and s.owns(tr.rounds[-1].answer)
+
+    cur = tr.rounds[0].answer.textCursor()
+    cur.select(QTextCursor.Document)
+    tr.rounds[0].answer.setTextCursor(cur)
+    assert s.text() == "第一轮答案正文", "选中历史轮时应加工历史轮"
+    assert "第一轮答案正文" in s.selection(), s.selection()
+    assert s.apply("任何结果", "replace") is False
+    assert s.apply("任何结果", "clipboard") is False
+    assert s.text() == "第一轮答案正文", "只读文本永不被改写"
+    assert "编造事实" in "".join(s.constraints()["must_avoid"])
+
+
+def test_chat_answer_wired_in_main_window():
+    """主窗装配：surface 进注册表、入口按钮存在、没有答案时入口有明确提示。"""
+    from app.ui.main_window import MainWindow
+    w = MainWindow(_Ctl())
+    try:
+        s = w.chat.answer_surface
+        assert s is not None and s in w.text_hub.all()
+        btn = w.chat.ai_answer_btn
+        assert btn.text() == "✨ 加工答案"
+        assert btn.sizeHint().width() >= btn.fontMetrics().width(btn.text()), \
+            "按钮文字不能被裁半个字（TH-18）"
+        menu = w.assist.menu_for(None, w)
+        assert menu.actions() and not menu.isEnabled(), "无答案时菜单应给出禁用提示"
+        assert s.widget() is None
+        assert w.assist.actions_for(s), "动作应来自隐藏的出厂提示词"
+        assert [a.id for a in w.assist.actions_for(s)] == [
+            "rewrite", "summary", "translate"]
+    finally:
+        w.assist.detach()
+
+
+def test_chat_answer_clipboard_adopt():
+    """TA-18：只读结果卡按钮为「复制结果」，点后复制 + 记账，但不动答案。"""
+    import json
+    from PyQt5.QtCore import QPoint, Qt
+    from PyQt5.QtWidgets import QApplication
+    from app.ui.assist import AssistHost, AssistReview
+
+    s, tr, root = _chat_surface_fixture()
+    ta, path = _stats_case()
+    plan = ta.plan(s, "rewrite")
+    assert plan.mode == MODE_CLIPBOARD and plan.body == "第二轮答案正文"
+
+    review = AssistReview(root)
+    review.begin(plan, QPoint(0, 0))
+    assert review.apply_btn.text() == "复制结果"
+    assert review.copy_btn.isVisible() is False, "只读模式不该摆两个复制按钮"
+    review.finish("重写后的答案", {})
+
+    host = AssistHost(root, assistant=ta)
+    try:
+        host.review = review
+        host._plan = plan
+        host._accept("重写后的答案")
+        assert QApplication.clipboard().text() == "重写后的答案"
+        assert s.text() == "第二轮答案正文", "答案不许被写回"
+        log = json.loads(path.read_text("utf-8"))
+        assert log[-1]["adopted"] is True and log[-1]["mode"] == "clipboard", log[-1]
+        assert log[-1]["app"] == "chat" and log[-1]["surface"] == "chat.answer"
+        assert "第二轮答案正文" not in path.read_text("utf-8"), "日志不记原文"
+    finally:
+        host.detach()
+
+
+def test_chat_answer_dismiss_logged():
+    """关闭只读结果卡记一条放弃，且不会重复记账。"""
+    import json
+    from app.ui.assist import AssistHost
+
+    s, _tr, root = _chat_surface_fixture()
+    ta, path = _stats_case()
+    plan = ta.plan(s, "summary")
+    host = AssistHost(root, assistant=ta)
+    try:
+        host._plan = plan
+        host.review.close_card()
+        rows = json.loads(path.read_text("utf-8"))
+        assert len(rows) == 1 and rows[0]["adopted"] is False, rows
+        host.review.close_card()
+        assert len(json.loads(path.read_text("utf-8"))) == 1, "不能重复记放弃"
+        assert s.text() == "第二轮答案正文"
+    finally:
+        host.detach()
+
+
+def test_chat_answer_palette_and_no_bar():
+    """菜单 / 命令面板同源；只读答案选中后绝不弹浮条。"""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtGui import QTextCursor
+    from app.ui.assist import AssistHost
+
+    s, tr, root = _chat_surface_fixture()
+    r = tr.rounds[-1]
+    cur = r.answer.textCursor()
+    cur.select(QTextCursor.Document)
+    r.answer.setTextCursor(cur)
+    assert s.widget() is r.answer and s.selection().strip()
+
+    hub = TextHub()
+    assert hub.attach(s)
+    host = AssistHost(root, hub=hub, assistant=TextAssistant(
+        journal_path=config.DATA_DIR / "check_chat_host.json"))
+    try:
+        acts = host.actions_for(s)
+        assert [a.id for a in acts] == ["rewrite", "summary", "translate"]
+        menu = host.menu_for(r.answer, root)
+        assert [a.data() for a in menu.actions()] == [a.id for a in acts]
+        host.palette.show_for(s, [s], acts)
+        labels = [host.palette.list.item(i).data(Qt.UserRole + 1)
+                  for i in range(host.palette.list.count())]
+        assert labels == ["重写答案", "提炼要点", "中英互译"], labels
+        host.palette.hide()
+
+        host.bar.show()
+        host._maybe_show(r.answer)
+        assert not host.bar.isVisible(), "只读答案区不该弹浮条"
+        # 同一段选区换成可写 surface，浮条就该出现——证明门只在 readonly 上。
+        s.readonly = False
+        host._maybe_show(r.answer)
+        assert host.bar.isVisible(), "可写文本面仍要能弹浮条"
+    finally:
+        host.detach()
+        hub.detach(s)
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -2893,6 +3092,13 @@ def main():
     check("菜单与命令面板同源", test_custom_action_menu_and_palette)
     check("表单校验与应用面板入口", test_custom_action_dialog_and_hub)
     check("统计显示用户起的动作名", test_custom_action_stats_label)
+    print("[16] 问答答案区只读接入（TA-18）")
+    check("答案动作提示词不进模板下拉", test_chat_answer_prompts_hidden)
+    check("只读 surface 取文与归属", test_chat_answer_surface_contract)
+    check("主窗装配与无答案提示", test_chat_answer_wired_in_main_window)
+    check("复制结果按钮与采纳记账", test_chat_answer_clipboard_adopt)
+    check("关闭结果卡记放弃", test_chat_answer_dismiss_logged)
+    check("菜单与面板同源 / 只读不弹浮条", test_chat_answer_palette_and_no_bar)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")

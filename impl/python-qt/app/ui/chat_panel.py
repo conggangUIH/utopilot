@@ -7,13 +7,14 @@
 - 队列（HQ-1 ~ HQ-7）
 - 停止 / 失败后的输入回填与空会话清理（FL-22 ~ FL-23、FL-35）
 """
-from PyQt5.QtCore import Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QPoint, Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
 from .. import config, errors, llm, router, store, theme
 from ..worker import ChatWorker
+from .chat_surface import ChatAnswerSurface
 from .widgets import PhaseBar, SearchField, TranscriptView
 
 # 流式渲染节流阶梯（FL-10，v3.47）：整篇重排是 O(n) 且每次 setHtml 都要重新布局，
@@ -31,10 +32,17 @@ class ChatPanel(QWidget):
     need_error = pyqtSignal(dict)         # 需要 W6 的错误
 
     def __init__(self, controller, source="main", input_on_top=False,
-                 show_meta=True, parent=None):
+                 show_meta=True, assist=None, parent=None):
         super().__init__(parent)
         self.c = controller
         self.source = source
+        # 只读答案面只由主窗口装配：会话窗 / 快速提问窗没有 AssistHost，
+        # 不给它们注册 surface，也不显示「✨ 加工答案」（TA-18）。
+        self.assist = assist
+        self.answer_surface = None
+        if assist is not None and getattr(assist, "hub", None) is not None:
+            self.answer_surface = ChatAnswerSurface(self)
+            assist.hub.attach(self.answer_surface)
         self.session = None
         self.worker = None
         self._busy = False
@@ -69,6 +77,14 @@ class ChatPanel(QWidget):
             combo_width=150, combo_min_width=110)
         self.field.submitted.connect(lambda _t: self._on_enter())
         ib.addWidget(self.field, 1)
+        if assist is not None:
+            # 只读答案不走浮条（那像在邀请用户改答案），入口是这颗按钮与命令面板。
+            self.ai_answer_btn = QPushButton("✨ 加工答案", self.input_bar,
+                                             objectName="GhostMini")
+            self.ai_answer_btn.setToolTip("重写 / 提炼 / 翻译答案，结果只复制不写回")
+            self.ai_answer_btn.setCursor(Qt.PointingHandCursor)
+            self.ai_answer_btn.clicked.connect(self._open_answer_menu)
+            ib.addWidget(self.ai_answer_btn)
         self.tpl = self.field.combo
         self.input = self.field.line
         self.send = QPushButton("发送", self.input_bar, objectName="Primary")
@@ -671,6 +687,19 @@ class ChatPanel(QWidget):
     def _flash(self, text, kind="info"):
         self.phase.flash(text, 1600, kind)
         self.toast.emit(text, kind)
+
+    def _open_answer_menu(self):
+        """TA-18：菜单里的动作由宿主按 surface 现取，问答面板不认识动作目录。"""
+        if self.assist is None or self.answer_surface is None:
+            self.toast.emit("请在主窗口使用文字助手", "warn")
+            return
+        w = self.answer_surface.widget()
+        if w is None:
+            self.toast.emit("还没有可加工的答案", "warn")
+            return
+        menu = self.assist.menu_for(w, self)
+        menu.exec_(self.ai_answer_btn.mapToGlobal(
+            QPoint(0, self.ai_answer_btn.height())))
 
     # ---------- 底栏动作 ----------
     def last_answer(self):

@@ -581,7 +581,8 @@ class MainWindow(FramelessWindow):
         lv.addWidget(self.sess_empty)
         h.addWidget(left)
 
-        self.chat = ChatPanel(self.c, source="main", input_on_top=False, show_meta=False)
+        self.chat = ChatPanel(self.c, source="main", input_on_top=False,
+                             show_meta=False, assist=self.assist)
         self.chat.toast.connect(self.toast)
         self.chat.need_error.connect(lambda err: self.c.error_center.show(err, self))
         self.chat.session_changed.connect(self._on_chat_session_changed)

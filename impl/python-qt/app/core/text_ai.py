@@ -1,4 +1,4 @@
-"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-17）。
+"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-18）。
 
 职责边界
 - **有**：取文范围解析（含 TA-5 的段落降级）、内容要求渲染、提示词取用与缺失判定、
@@ -591,6 +591,18 @@ class TextAssistant:
         这次请求从没发生，采纳率面板会一直显示 100%。
         """
         return self._record(plan, "", False) if plan is not None else False
+
+    def adopt_clipboard(self, plan: AssistPlan, text: str) -> Dict[str, Any]:
+        """只读文本面的「采纳」= 复制结果（TA-8 / TA-18）。
+
+        `adopt()` 对 readonly surface 会刻意返回 `ok=False`（它不写回）；
+        但用户点了「复制结果」就是采纳了这次建议，采纳率必须算上它。
+        这里不写回、不动 surface，只记一条 `adopted=true`。
+        """
+        text = text or ""
+        logged = self._record(plan, text, True)
+        return {"ok": True, "mode": MODE_CLIPBOARD, "chars_out": len(text),
+                "error": "", "stale": False, "logged": logged}
 
     # ---------- 日志（只记元数据，不记原文） ----------
     def _record(self, plan: AssistPlan, text: str, adopted: bool) -> bool:

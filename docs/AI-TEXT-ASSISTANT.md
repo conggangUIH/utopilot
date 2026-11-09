@@ -1,8 +1,8 @@
 # AI 文字助手（AI-TEXT）
 
-> 版本：v1.5（2026-11-09，P0 + P1 + P2 + P3-1 + P3-2 采纳率面板 / 用户自建动作 已落地）
-> 状态：**已并入 PRD §19**（v3.54）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
-> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；就地建议（P3-1）、采纳率面板（P3-2 第一项）与用户自建动作（第二项）已落地；`chat` 只读接入是 P3 最后一项
+> 版本：v1.6（2026-11-09，P0 + P1 + P2 + P3-1 + P3-2 全部落地）
+> 状态：**已并入 PRD §19**（v3.55）；内核 `core/text_ai.py` 与宿主壳 `app/ui/assist.py` 均已实现，
+> `notes` / `memo` / 脚手架模板都已迁到 `TextSurface`；就地建议、采纳率面板、用户自建动作与问答答案区只读 surface 均已落地，P3 收官
 > 对应实现：`impl/python-qt/`
 > 关联：PRD §18 组件化应用平台、[APP-PLATFORM.md](APP-PLATFORM.md) §6 提示词、`app/core/ai.py`
 
@@ -349,7 +349,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | **P1** | 宿主壳（浮条 / 动作菜单 / 结果卡）+ `notes`、`memo`、脚手架模板迁移 | ✅ 已完成：自检 47→53，两个应用零重复代码 | 未做命令面板与问答接入 |
 | **P2** | 命令面板（可搜索 / 无选区入口）、`rewrite` / `translate` 补到内置应用、`AIPanel` 移除、`chat` 评估移到 P3 | ✅ 已完成：自检 53→57，notes / memo 各六动作 | 不动提示词归属 |
 | **P3-1** | 就地 ghost text（`Ctrl+Shift+G` / Tab / Esc）、`MediaTextEdit.set_ghost()`、`TextAssistant.dismiss()` | ✅ 已完成：自检 57→63，notes 声明 `continue` | 不动提示词归属、不新增动作 |
-| **P3-2** | 采纳率面板（内核 `stats()` + 设置页只读统计卡）、用户自建动作、`chat` 只读 surface | ⏳ 采纳率面板 ✅ v3.53（63→68）、用户自建动作 ✅ v3.54（68→74，TA-17）；`chat` 只读 surface 待做 | 不动问答模板、不放加工入口 |
+| **P3-2** | 采纳率面板（内核 `stats()` + 设置页只读统计卡）、用户自建动作、`chat` 只读 surface | ✅ 全部落地：v3.53（63→68）、v3.54（68→74，TA-17）、v3.55 只读答案（74→80，TA-18） | 不动问答模板、不放加工入口 |
 
 每阶段结束跑 `tests/check_apps.py` 并单独提交（项目约定：一个阶段一个 commit）。
 
@@ -380,17 +380,18 @@ self.ctx.text_ai.attach(NotesSurface(self))
 | TA-13 | **可用动作在入口侧过滤**：浮条 / 菜单 / 面板只列「声明 ∩ 真有提示词」 | 只有 4 条提示词的应用不出现第 5、6 个死按钮 |
 | TA-14 | **命令面板补无选区入口**：打开前判定 surface；关闭只归还焦点、不动光标；列表高度随可见条目联动 | 焦点在别处且无选中时仍能排版；关面板后选区不丢 |
 | TA-15 | **就地建议是呈现形态，不是新能力**：复用 `ghost_action` 与既有执行链；预览只在 `paintEvent` 画一行灰字，不进正文 / 撤销栈 / 落盘；Tab 采纳、Esc 放弃并记账；请求期间正文变化照 TA-12 拒绝 | 出现建议后正文与磁盘逐字不变；Esc 后无残留；Tab 后按 append 追加 |
+| TA-18 | **只读答案区真正接入**：`ChatAnswerSurface` 取渲染后的 Markdown、选中哪轮加工哪轮、`apply()` 恒为 False；动作自动降级 `clipboard`、不弹浮条；答案动作提示词不进模板下拉；复制与关卡都记账 | 执行「重写」后按钮为「复制结果」，答案与会话逐字不变 |
 | TA-17 | **用户自建动作与出厂动作同源**：组件应用面板新增动作（名称 / scope / mode / 提示词），存本应用 `prompts.json` 的 `custom` 段；内核校验并解析成 `TextAction` 并入 `actions_for()`，四个入口共用；非法条目跳过而不是死按钮；日志带 `action_label`、不带正文 | 新建后菜单 / 浮条「更多」/ 命令面板同时出现，删除后同时消失；跨应用不可见 |
 | TA-16 | **采纳率可见且只读**：聚合在内核 `TextAssistant.stats()`，日志是唯一真源；放弃计入分母；设置页只放度量，不注册 surface、不放加工入口；日志缺失 / 畸形按空表；清空须二次确认并原子写 | 统计卡数字与日志逐条对得上；清空后归零；设置页不出现浮条或 ✨ 按钮 |
 
 ### 同期需回看的结构性章节
 
-- §2.3 目录树（新增 `core/text_ai.py`、`ui/assist.py`、`ui/assist_stats.py`，`widgets.py` 的 ghost 预览）
+- §2.3 目录树（新增 `core/text_ai.py`、`ui/assist.py`、`ui/assist_stats.py`、`ui/chat_surface.py`，`widgets.py` 的 ghost 预览）
 - §4.3 主窗口快捷键（`Ctrl+Shift+J` / `Ctrl+Shift+G` / `Tab` / `Esc`）
 - §2.4 数据目录（新增 `data/text_ai_log.json`）
-- §2.4 / §14.4 数据契约（DT-12 日志、DT-13 只读统计、DT-14 用户自建动作）
+- §2.4 / §14.4 数据契约（DT-12 日志、DT-13 只读统计、DT-14 用户自建动作、DT-15 问答答案动作）
 - §18.6 / PR-5（出厂动作仍不可增删；用户自建动作可增删，须带 scope/mode）
-- §16 验收清单（TA-1~TA-17）
+- §16 验收清单（TA-1~TA-18）
 
 ## 13. 不做什么
 
@@ -410,7 +411,7 @@ self.ctx.text_ai.attach(NotesSurface(self))
 - [ ] 未选中任何文本 → 润色只作用于光标所在段落，其余正文逐字不变
 - [ ] 查询「重写」与「润色」：同一段文本的输出差异符合各自定义（结构可变 vs 只改表达）
 - [ ] 删除正在编辑的笔记后点「采用」→ 结果进剪贴板 + 明确提示，不丢内容
-- [ ] 问答答案区（只读）可执行「重写」，按钮为「复制」，结果不改动答案
+- [x] 问答答案区（只读）可执行「重写」，按钮为「复制结果」，结果不改动答案（v3.55 / TA-18）
 - [ ] 设置页、搜索框、状态栏不出现任何浮条入口
 - [ ] 无 API Key 时，动作入口仍可点，点击后给「去配置模型」的落点（沿用 AI_ACTIONS）
 - [ ] 新增一个应用：只写 `TextSurface` + `prompts.py`，不写任何 `ai.run`，六个动作可用

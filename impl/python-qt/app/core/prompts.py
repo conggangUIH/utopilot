@@ -40,6 +40,37 @@ ACTION_MODES = ("replace", "insert", "append", "clipboard")
 # 合并后对外的统一字段（store.templates 的字段名保持一致，避免双份结构）
 FIELDS = ("system_prompt", "user_template", "output_schema_hint")
 
+# 问答答案区的只读动作提示词（TA-18 / DT-15）。
+# 它们**不是问答模板**：不进 templates.json、不出现在模板下拉、不参与 is_default。
+# 用户改动只写本模块 doc 的 overrides，与角色模板彻底隔离（PR-3）。
+CHAT_ANSWER_ACTIONS = (
+    {
+        "id": "rewrite", "kind": KIND_ACTION, "name": "重写答案", "icon": "✍️",
+        "system_prompt": "你是答案重写助手。在不改变原意与关键事实的前提下，允许调整段落结构与表达，"
+                         "让答案更清晰易读。禁止臆造事实、引用、数据与 API；代码、专有名词与数字原样保留。",
+        "user_template": "{{input}}",
+        "output_schema_hint": "只输出重写后的答案本身，不要附解释、前后缀或标题。",
+    },
+    {
+        "id": "summary", "kind": KIND_ACTION, "name": "提炼要点", "icon": "📌",
+        "system_prompt": "你是要点提炼助手。把输入压缩成简短的要点列表，保留结论、条件与数字，"
+                         "不补充原文没有的信息，不写导语与总结段。",
+        "user_template": "{{input}}",
+        "output_schema_hint": "用 Markdown 无序列表输出，每条一行，不超过 8 条。",
+    },
+    {
+        "id": "translate", "kind": KIND_ACTION, "name": "中英互译", "icon": "🌐",
+        "system_prompt": "你是中英互译助手。中文译成自然英文，英文译成简体中文，"
+                         "保持术语一致与 Markdown 结构；代码、变量名、专有名词与数字不翻译。",
+        "user_template": "{{input}}",
+        "output_schema_hint": "只输出译文，不要附原文对照或说明。",
+    },
+)
+
+
+def _chat_action_ids():
+    return {str(x.get("id") or "") for x in CHAT_ANSWER_ACTIONS}
+
 
 # ---------------------------------------------------------------- 工具
 def fill(text: str, body: str, token: str = "{{input}}") -> str:
@@ -82,7 +113,7 @@ def load_defaults(app_id: str) -> List[Dict[str, Any]]:
     """读取应用的出厂默认提示词；应用没声明 / 声明有误时返回空表（不抛异常）。"""
     if app_id == CHAT:
         from ..templates import builtins
-        raw = builtins()
+        raw = list(builtins()) + [dict(x) for x in CHAT_ANSWER_ACTIONS]
     else:
         try:
             mod = importlib.import_module(f"app.apps.{app_id}.prompts")
@@ -140,6 +171,10 @@ class PromptStore:
         """出厂默认 + 用户覆盖 + 用户新增（仅问答模板允许新增）。"""
         if self.app_id == CHAT:
             items = self._chat_items()
+            # 答案动作提示词是「隐藏资产」：只按动作查询时才暴露，
+            # 模板面板的默认视图仍严格等于 templates.json 的 7 条（DT-15 / PR-3）。
+            if kind == KIND_ACTION:
+                items = items + self._chat_action_items()
         else:
             raw = self._raw()
             items = []
@@ -180,8 +215,32 @@ class PromptStore:
             out.append(item)
         return out
 
+    def _chat_action_items(self) -> List[Dict[str, Any]]:
+        """答案动作：出厂文案 + prompts.json 的 overrides（不碰 templates.json）。"""
+        raw = self._raw()
+        out = []
+        for base0 in CHAT_ANSWER_ACTIONS:
+            base = _norm(base0, CHAT, True)
+            ov = raw["overrides"].get(base["id"]) or {}
+            if isinstance(ov, dict) and ov:
+                merged = dict(base)
+                for k in FIELDS + ("name", "icon"):
+                    if k in ov:
+                        merged[k] = ov[k]
+                merged["overridden"] = any(
+                    (ov.get(k) or "") != (base.get(k) or "") for k in FIELDS)
+                out.append(merged)
+            else:
+                out.append(base)
+        return out
+
     def get(self, pid: str) -> Optional[Dict[str, Any]]:
-        return next((x for x in self.items() if x["id"] == pid), None)
+        it = next((x for x in self.items() if x["id"] == pid), None)
+        if it is None and self.app_id == CHAT and pid in _chat_action_ids():
+            # plan() 用 get() 判缺失：答案动作不在默认视图里，这里必须补上，
+            # 否则会被误判成 MissingPrompt（TA-4）。
+            it = next((x for x in self._chat_action_items() if x["id"] == pid), None)
+        return it
 
     def system(self, pid: str, fallback: str = "") -> str:
         it = self.get(pid)
@@ -215,6 +274,8 @@ class PromptStore:
         """
         pid = str(item.get("id") or "").strip()
         if self.app_id == CHAT:
+            if pid in _chat_action_ids():
+                return self._save_chat_action(pid, item)
             # 问答模板允许新建：id 由 store.upsert_template 生成
             return self._chat_save(pid, item)
         if not pid:
@@ -281,6 +342,23 @@ class PromptStore:
         store.upsert_template(tpl)
         return self.get(pid) or {}
 
+    def _save_chat_action(self, pid: str, item: Dict[str, Any]) -> Dict[str, Any]:
+        """答案动作只写 overrides 差异，绝不 upsert 到 templates.json（DT-15）。"""
+        base = next((x for x in CHAT_ANSWER_ACTIONS if x["id"] == pid), None)
+        if base is None:
+            raise ValueError("未知的答案动作提示词")
+        raw = self._raw()
+        diff = {}
+        for k in FIELDS + ("name", "icon"):
+            if k in item and (item.get(k) or "") != (base.get(k) or ""):
+                diff[k] = item.get(k) or ""
+        if diff:
+            raw["overrides"][pid] = diff
+        else:
+            raw["overrides"].pop(pid, None)
+        self._write(raw)
+        return self.get(pid) or {}
+
     def remove(self, pid: str) -> bool:
         """删除。出厂项与出厂动作不删；用户自建动作可删（TA-17）。"""
         it = self.get(pid)
@@ -307,7 +385,8 @@ class PromptStore:
 
         只对问答模板有意义 —— 动作类提示词没有「新会话」概念，谈不上默认。
         """
-        if self.app_id != CHAT:
+        if self.app_id != CHAT or str(pid or "") in _chat_action_ids():
+            # 答案动作没有「新会话默认」概念，更不能把动作 id 设成默认模板。
             return False
         from .. import store
         store.set_default_template(pid or None)
@@ -315,7 +394,7 @@ class PromptStore:
 
     def restore(self, pid: str) -> Dict[str, Any]:
         """恢复出厂文案（只对出厂项有意义）。"""
-        if self.app_id == CHAT:
+        if self.app_id == CHAT and str(pid or "") not in _chat_action_ids():
             from .. import store
             base = next((x for x in load_defaults(CHAT) if x["id"] == pid), None)
             if base is None:

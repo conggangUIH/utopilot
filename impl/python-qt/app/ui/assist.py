@@ -517,6 +517,9 @@ class AssistReview(QFrame):
         self.apply_btn.setText(self._apply_text(plan))
         self.apply_btn.setEnabled(False)
         self.copy_btn.setEnabled(False)
+        # 只读模式主按钮已经是「复制结果」，再摆一个「复制」只会让人分不清
+        # 哪个才算采纳（TA-18）。
+        self.copy_btn.setVisible(plan.mode != text_ai.MODE_CLIPBOARD)
         self.stop_btn.show()
         self.config_btn.hide()
 
@@ -615,9 +618,8 @@ class AssistReview(QFrame):
     def _emit_accept(self):
         if not self._buf.strip() or self._plan is None:
             return
-        if self._plan.mode == text_ai.MODE_CLIPBOARD:
-            self._copy()
-            return
+        # clipboard 也要发 accepted：由宿主统一复制 + 记账，不能在这里静默
+        # 复制完就算完，否则只读动作在采纳率里永远不出现（TA-18）。
         self.accepted.emit(self._buf)
 
     def _copy(self):
@@ -784,7 +786,7 @@ class AssistHost(QObject):
         self.palette = AssistPalette(window)
         self.bar.activated.connect(self._run_action)
         self.review.accepted.connect(self._accept)
-        self.review.dismissed.connect(lambda: None)
+        self.review.dismissed.connect(self._on_dismiss)
         self.review.configure.connect(self._open_models)
         self.palette.picked.connect(self._on_palette_pick)
         self.palette.surface_changed.connect(self._on_palette_switch)
@@ -955,6 +957,10 @@ class AssistHost(QObject):
             self._say(f"{e.message}：{e.hint}" if e.hint else e.message, "warn")
             return None
 
+        if self._plan is not None:
+            # 上一张结果卡被新请求覆盖：用户没有采纳，按放弃记一条，
+            # 否则「看了一眼又换个动作」的请求会全部从分母里消失。
+            self.assistant.dismiss(self._plan)
         self._plan = plan
         if anchor is None:
             anchor = self.anchor_of(surface)
@@ -982,22 +988,35 @@ class AssistHost(QObject):
 
     # ---------- 采纳 ----------
     def _accept(self, text: str):
-        plan = self._plan
+        # 先摘走 plan：close_card() 会发 dismissed，不能让它再记一条放弃。
+        plan, self._plan = self._plan, None
         if plan is None:
+            return
+        if plan.mode == text_ai.MODE_CLIPBOARD:
+            QApplication.clipboard().setText(text or "")
+            self.assistant.adopt_clipboard(plan, text)
+            self._say("已复制到剪贴板", "ok")
+            self.review.close_card()
             return
         result = self.assistant.adopt(plan, text)
         if result.get("ok"):
             self._say("已写回正文", "ok")
         elif result.get("stale"):
-            # 卡片不关：内容还在，用户可以直接复制走，或关掉重新生成
+            # 卡片不关：内容还在，用户可以直接复制走，或关掉重新生成。
+            # plan 已摘走，这里把它放回去，否则关闭时不会记放弃。
+            self._plan = plan
             self._say("正文已变化，结果没写回，可复制后手动处理", "warn")
             self.review.hint.setText("正文已变化")
             return
-        elif plan.mode == text_ai.MODE_CLIPBOARD:
-            self._say("已复制到剪贴板", "ok")
         else:
             self._say(f"没有写回：{result.get('error') or '应用拒绝写入'}", "warn")
         self.review.close_card()
+
+    def _on_dismiss(self):
+        """关闭结果卡 = 放弃：给采纳率一个真实分母（TA-15 / TA-16 / TA-18）。"""
+        plan, self._plan = self._plan, None
+        if plan is not None:
+            self.assistant.dismiss(plan)
 
     # ---------- 事件 ----------
     def eventFilter(self, obj, ev):
@@ -1053,6 +1072,10 @@ class AssistHost(QObject):
             return
         surface = self.hub.owner_of(widget)
         if surface is None:
+            return
+        if getattr(surface, "readonly", False):
+            # TA-18：只读答案区选中只用于确定加工范围，不弹像在邀请改答案的浮条。
+            self.bar.hide()
             return
         self._last_surface = surface
         if not (surface.selection() or "").strip():
