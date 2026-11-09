@@ -1,4 +1,4 @@
-"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-19）。
+"""AI 文字助手：对当前编辑的文本做一次 AI 加工（PRD §19 / TA-1~TA-20）。
 
 职责边界
 - **有**：取文范围解析（含 TA-5 的段落降级与 TA-19 的显式整篇兜底）、内容要求渲染、
@@ -31,7 +31,18 @@ MODE_REPLACE = "replace"
 MODE_INSERT = "insert"
 MODE_APPEND = "append"
 MODE_CLIPBOARD = "clipboard"
+MODE_REPORT = "report"
 MODES = ACTION_MODES
+
+
+def is_readonly_result(mode: str) -> bool:
+    """这个 mode 的结果**不该写回正文**：只读降级（clipboard）与诊断报告（report）。
+
+    判定放在内核而不是让 UI 各写一遍：结果卡的主按钮文案、副「复制」按钮的
+    显隐、采纳分支（复制并记账 vs 写回正文）判的是同一件事，两处各写一个
+    `== MODE_CLIPBOARD` 早晚漂移——一旦漂移，「查错」的清单会被灌进正文。
+    """
+    return mode in (MODE_CLIPBOARD, MODE_REPORT)
 
 # 内容要求的固定顺序与中文名（顺序即渲染顺序，不随 dict 插入序漂移）
 CONSTRAINT_LABELS = (
@@ -86,7 +97,8 @@ class TextAction:
     stream: bool = True
     hint: str = ""
     # TA-19：无选中时是否允许取整篇。空串 = 按 TA-5 退到光标段落；
-    # 只有显式声明 document 的出厂动作（重写 / 纠错）才允许，用户自建动作不开放。
+    # 只有显式声明 document 的出厂动作（当前只有重写）才允许，用户自建动作不开放。
+    # 查错固定 scope=document、结果不写回，不需要这个兜底（TA-20）。
     fallback_scope: str = ""
 
     def __post_init__(self):
@@ -123,10 +135,11 @@ CATALOG: Dict[str, TextAction] = {a.id: a for a in (
                SCOPE_SELECTION, MODE_REPLACE,
                hint="可改结构，保留意图与关键事实",
                fallback_scope=SCOPE_DOCUMENT),
-    TextAction("proofread", "纠错", ("proofread", "错别字", "校对", "改错"),
-               SCOPE_SELECTION, MODE_REPLACE,
-               hint="只改错别字与语病，其余逐字不动",
-               fallback_scope=SCOPE_DOCUMENT),
+    # 文案不叫「纠错」：纠错暗示修改行为，而它是零写入的诊断动作（TA-20）。
+    TextAction("proofread", "查错", ("proofread", "查错", "纠错", "错别字",
+                                     "拼写", "语义", "校对", "找错", "检查错误"),
+               SCOPE_DOCUMENT, MODE_REPORT,
+               hint="通读全文列出拼写与语义等错误，只出清单、不改正文"),
     TextAction("summary", "摘要", ("summarize", "总结", "提炼"),
                SCOPE_DOCUMENT, MODE_INSERT,
                hint="压缩为要点，插入到光标处"),
@@ -585,6 +598,10 @@ class TextAssistant:
         stale = False
         if plan.surface.readonly:
             error = "只读文本不写回"
+        elif plan.mode == MODE_REPORT:
+            # TA-20：报告是「关于正文的清单」，不是正文的替身——写回去等于
+            # 把审查结果污染进原文。复制即采纳，走 adopt_clipboard()。
+            error = "报告类结果不写回正文"
         elif not text.strip():
             error = "结果为空"
         elif plan.stamp and str(plan.surface.revision() or "") not in ("", plan.stamp):
@@ -613,15 +630,15 @@ class TextAssistant:
         return self._record(plan, "", False) if plan is not None else False
 
     def adopt_clipboard(self, plan: AssistPlan, text: str) -> Dict[str, Any]:
-        """只读文本面的「采纳」= 复制结果（TA-8 / TA-18）。
+        """不写回结果的「采纳」= 复制（TA-8 / TA-18 / TA-20）。
 
-        `adopt()` 对 readonly surface 会刻意返回 `ok=False`（它不写回）；
-        但用户点了「复制结果」就是采纳了这次建议，采纳率必须算上它。
-        这里不写回、不动 surface，只记一条 `adopted=true`。
+        `adopt()` 对 readonly surface 与 report 模式都会刻意返回 `ok=False`
+        （它们不写回）；但用户点了「复制结果 / 复制清单」就是采纳了这次建议，
+        采纳率必须算上它。这里不写回、不动 surface，只记一条 `adopted=true`。
         """
         text = text or ""
         logged = self._record(plan, text, True)
-        return {"ok": True, "mode": MODE_CLIPBOARD, "chars_out": len(text),
+        return {"ok": True, "mode": plan.mode, "chars_out": len(text),
                 "error": "", "stale": False, "logged": logged}
 
     # ---------- 日志（只记元数据，不记原文） ----------

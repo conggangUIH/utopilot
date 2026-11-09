@@ -18,8 +18,8 @@ from PyQt5.QtWidgets import (
 from ... import media
 from ...core.storage import now_ms
 from ...core.text_ai import (
-    MODE_APPEND, MODE_INSERT, MODE_REPLACE, SCOPE_DOCUMENT, SCOPE_SELECTION,
-    TextAction, TextSurface,
+    MODE_APPEND, MODE_INSERT, MODE_REPORT, MODE_REPLACE, SCOPE_DOCUMENT,
+    SCOPE_SELECTION, TextAction, TextSurface,
 )
 from ...core.uikit import ListDetailPage, MarkdownView, insert_block_text
 from ...ui.dialogs import ConfirmDialog
@@ -29,7 +29,7 @@ from .data import (
 )
 
 # 声明与提示词必须一一对应：多声明一条就是「点了没反应的死按钮」（§19 TA-3 / PR-5）。
-# 前三条是备忘专属（整篇），后四条是平台通用动作（选区）；清单类内容不做
+# 前三条与「查错」是整篇动作，其余三条是平台通用选区动作；清单类内容不做
 # 「摘要 / 续写」——把待办压成要点或接着往下编，都是语义上不成立的动作。
 MEMO_ACTIONS = (
     TextAction("format", "智能排版", ("排版",), SCOPE_DOCUMENT, MODE_REPLACE,
@@ -43,9 +43,10 @@ MEMO_ACTIONS = (
     TextAction("rewrite", "重写", ("rewrite", "换个说法", "改写"), SCOPE_SELECTION, MODE_REPLACE,
                hint="可改结构，任务含义与条数不动",
                fallback_scope=SCOPE_DOCUMENT),
-    TextAction("proofread", "纠错", ("错别字", "校对", "改错"), SCOPE_SELECTION, MODE_REPLACE,
-               hint="只改错别字与标点，其余逐字不动",
-               fallback_scope=SCOPE_DOCUMENT),
+    # 查错是诊断动作：通读整篇清单、只输出问题清单，不写回（TA-20）。
+    TextAction("proofread", "查错", ("错别字", "校对", "查错", "拼写", "语义"),
+               SCOPE_DOCUMENT, MODE_REPORT,
+               hint="通读全部待办列出错误清单，不改正文"),
     TextAction("translate", "翻译", ("translate", "译文"), SCOPE_SELECTION, MODE_REPLACE,
                hint="中英互译，勾选语法与专有名词不动"),
 )

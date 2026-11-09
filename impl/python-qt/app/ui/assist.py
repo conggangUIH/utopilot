@@ -7,7 +7,7 @@
 
 - `AssistBar`    选中浮条：选中即出现，一点就走；
 - `build_menu()` 动作菜单：工具栏 ✨ 按钮与右键菜单共用同一份动作声明；
-- `AssistReview` 结果卡：流式显示，用户点「替换 / 插入 / 复制」才落回正文；
+- `AssistReview` 结果卡：流式显示，用户点「替换 / 插入 / 复制 / 复制清单」才落地；
 - `GhostSuggestion` 就地建议：一行灰字，Tab 采纳 / Esc 放弃（TA-15）。
 
 浮条与结果卡都是**主窗口的子控件**，不是独立窗口。为什么不用 `Qt.Tool`：
@@ -522,9 +522,9 @@ class AssistReview(QFrame):
         self.apply_btn.setText(self._apply_text(plan))
         self.apply_btn.setEnabled(False)
         self.copy_btn.setEnabled(False)
-        # 只读模式主按钮已经是「复制结果」，再摆一个「复制」只会让人分不清
-        # 哪个才算采纳（TA-18）。
-        self.copy_btn.setVisible(plan.mode != text_ai.MODE_CLIPBOARD)
+        # 只读 / 报告模式主按钮已经是「复制结果 / 复制清单」，再摆一个「复制」
+        # 只会让人分不清哪个才算采纳（TA-18 / TA-20）。
+        self.copy_btn.setVisible(not text_ai.is_readonly_result(plan.mode))
         self.stop_btn.show()
         self.config_btn.hide()
 
@@ -589,6 +589,8 @@ class AssistReview(QFrame):
     # ---------- 内部 ----------
     @staticmethod
     def _apply_text(plan) -> str:
+        if plan.mode == text_ai.MODE_REPORT:
+            return "复制清单"
         if plan.mode == text_ai.MODE_CLIPBOARD:
             return "复制结果"
         return {
@@ -997,10 +999,11 @@ class AssistHost(QObject):
         plan, self._plan = self._plan, None
         if plan is None:
             return
-        if plan.mode == text_ai.MODE_CLIPBOARD:
+        if text_ai.is_readonly_result(plan.mode):
             QApplication.clipboard().setText(text or "")
             self.assistant.adopt_clipboard(plan, text)
-            self._say("已复制到剪贴板", "ok")
+            self._say("清单已复制到剪贴板" if plan.mode == text_ai.MODE_REPORT
+                      else "已复制到剪贴板", "ok")
             self.review.close_card()
             return
         result = self.assistant.adopt(plan, text)

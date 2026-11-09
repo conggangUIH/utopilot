@@ -31,9 +31,9 @@ from app.core.plugin import AppContext, Manifest, ManifestError  # noqa: E402
 from app.core.storage import app_data_dir            # noqa: E402
 from app.core.prompts import load_defaults           # noqa: E402
 from app.core.text_ai import (                       # noqa: E402
-    CATALOG, MODE_CLIPBOARD, SCOPE_DOCUMENT, SCOPE_PARAGRAPH, SCOPE_SELECTION,
-    EmptyInput, MissingPrompt, TextAssistant, TextHub, TextSurface,
-    UnknownAction, render_constraints, validate_constraints,
+    CATALOG, MODE_CLIPBOARD, MODE_REPORT, SCOPE_DOCUMENT, SCOPE_PARAGRAPH,
+    SCOPE_SELECTION, EmptyInput, MissingPrompt, TextAssistant, TextHub,
+    TextSurface, UnknownAction, render_constraints, validate_constraints,
 )
 
 theme.apply(app, "light")
@@ -2057,8 +2057,8 @@ def test_assist_palette_lists_all_actions():
         acts = host.actions_for(page._surface)
         assert ids == [a.id for a in acts], (ids, [a.id for a in acts])
         assert len(ids) > 4, "面板没补上浮条 4 个按钮之外的动作"
-        # v3.56 起内置动作有七条（新增「纠错」）：七项必须一屏列全，
-        # 否则滚动条会吃掉副行宽度，把「/ 整篇」省略掉（TH-18 / TA-14）。
+        # v3.56 起内置动作有七条（「查错」，v3.57 由「纠错」改名并改为诊断型）：
+        # 七项必须一屏列全，否则滚动条会吃掉副行宽度，把「/ 整篇」省略掉（TH-18 / TA-14）。
         assert len(ids) == 7, ids
         assert p.list.verticalScrollBar().maximum() == 0, "七项时不该出现滚动条"
         menu = build_menu(page._surface, acts, parent=page)
@@ -3103,13 +3103,20 @@ def main():
     check("复制结果按钮与采纳记账", test_chat_answer_clipboard_adopt)
     check("关闭结果卡记放弃", test_chat_answer_dismiss_logged)
     check("菜单与面板同源 / 只读不弹浮条", test_chat_answer_palette_and_no_bar)
-    print("[17] 改写动作边界与纠错（TA-19）")
+    print("[17] 改写动作边界与查错（TA-19）")
     check("无选中重写取整篇 / 润色仍退段落", test_rewrite_no_selection_takes_document)
     check("整篇替换保留撤销栈", test_whole_document_replace_is_undoable)
-    check("纠错四入口同源 / 只读不含", test_proofread_same_source_all_entries)
+    check("查错四入口同源 / 只读不含", test_proofread_same_source_all_entries)
     check("三动作提示词正交且不压缩", test_three_rewrite_prompts_distinct)
     check("自建动作不得整篇兜底", test_custom_action_no_document_fallback)
     check("范围在提示与结果卡可见", test_fallback_scope_visible_in_ui)
+    print("[18] 查错报告（TA-20 / v3.57）")
+    check("report 计划拒绝写回正文", test_proofread_report_never_writes_back)
+    check("复制清单记账 mode=report", test_proofread_adopt_clipboard_logs_report)
+    check("结果卡按钮为复制清单", test_report_review_card_copy_only)
+    check("宿主采纳 report 即复制并记账", test_report_host_accept_copies_and_logs)
+    check("自建动作可声明 report", test_custom_action_report_mode)
+    check("report 枚举三处同源", test_report_mode_contract_everywhere)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
@@ -3120,7 +3127,8 @@ def main():
 
 # ---------------------------------------------------------------- [17] v3.56 改写边界与纠错
 def test_rewrite_no_selection_takes_document():
-    """TA-5 / TA-19：无选中时重写 / 纠错取整篇，润色仍只退到光标段落。"""
+    """TA-5 / TA-19 / TA-20：无选中时重写取整篇，润色仍只退到光标段落，
+    查错固定整篇（诊断对象是整份文档，与选区无关）。"""
     ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v356_scope.json")
     whole = "第一段讲背景。\n第二段讲方案。\n第三段讲验收。"
     s = _FakeSurface(text=whole, selection="", block="第二段讲方案。")
@@ -3130,12 +3138,15 @@ def test_rewrite_no_selection_takes_document():
     assert p_rw.body == whole, repr(p_rw.body)          # 旧行为只拿到 10 字的一行
     p_pf = ta.plan(s, "proofread")
     assert p_pf.scope_used == SCOPE_DOCUMENT and p_pf.body == whole
+    assert p_pf.mode == MODE_REPORT, p_pf.mode          # TA-20：诊断型，不写回
     p_po = ta.plan(s, "polish")
     assert p_po.scope_used == SCOPE_PARAGRAPH and p_po.body == "第二段讲方案。", p_po
 
-    # 有选中时仍优先选区，绝不因为兜底而整篇替换
+    # 有选中时重写仍优先选区，绝不因为兜底而整篇替换；
+    # 查错哪怕有选中也取整篇——它读的是整份文档，不是选区。
     s2 = _FakeSurface(text="全文", selection="选中一句", block="光标段落")
     assert ta.plan(s2, "rewrite").scope_used == SCOPE_SELECTION
+    assert ta.plan(s2, "proofread").scope_used == SCOPE_DOCUMENT
     # 兜底只在全文非空时生效，空文档仍按 EmptyInput 拒绝
     s3 = _FakeSurface(text="", selection="", block="")
     try:
@@ -3169,14 +3180,17 @@ def test_whole_document_replace_is_undoable():
 
 
 def test_proofread_same_source_all_entries():
-    """TA-13 / TA-17 / TA-19：纠错在四个入口同源，只读答案区不提供。"""
+    """TA-13 / TA-17 / TA-20：查错在四个入口同源，只读答案区不提供。"""
     from PyQt5.QtCore import Qt
     from app.apps.notes.page import NotesPage
     from app.apps.memo.page import MemoPage
     from app.ui.assist import AssistHost, build_menu
     from app.ui.chat_surface import ChatAnswerSurface
 
-    assert "proofread" in CATALOG and CATALOG["proofread"].fallback_scope == SCOPE_DOCUMENT
+    pf = CATALOG["proofread"]
+    assert pf.scope == SCOPE_DOCUMENT and pf.mode == MODE_REPORT, (pf.scope, pf.mode)
+    assert pf.fallback_scope == "", "查错固定整篇，不需要无选中兜底"
+    assert pf.label == "查错", pf.label
     for cls, aid in ((NotesPage, "notes"), (MemoPage, "memo")):
         ctx = make_ctx(aid)
         page = cls(ctx)
@@ -3193,33 +3207,42 @@ def test_proofread_same_source_all_entries():
             ids = [p.list.item(i).data(Qt.UserRole) for i in range(p.list.count())]
             assert "proofread" in ids, (aid, ids)
             assert "整篇" in p._sub_of(CATALOG["rewrite"]), "面板副行要显示无选中时的范围"
-            p.search.setText("错别字")
+            assert "整篇" in p._sub_of(pf) and "不改正文" in p._sub_of(pf), p._sub_of(pf)
+            p.search.setText("拼写")
             visible = [p.list.item(i).data(Qt.UserRole) for i in range(p.list.count())
                        if not p.list.item(i).isHidden()]
             assert visible == ["proofread"], (aid, visible)
         finally:
             host.detach()
     assert "proofread" not in [a.id for a in ChatAnswerSurface.actions], \
-        "只读答案区由模型生成，不给它加逐字纠错"
+        "只读答案区由模型生成，不给它加查错"
 
 
 def test_three_rewrite_prompts_distinct():
-    """TA-19：纠错 / 润色 / 重写三者边界写进提示词，且都不压缩正文。"""
+    """TA-19 / TA-20：润色 / 重写是正交的改写维度且都不压缩正文，
+    查错是诊断动作——只输出错误清单、不改写原文。"""
     from app.apps.notes import prompts as np
     from app.apps.memo import prompts as mp
     d = {p["id"]: p for p in np.DEFAULTS}
     assert {"proofread", "polish", "rewrite"} <= set(d)
-    assert "逐字" in d["proofread"]["system_prompt"] and "原样" in d["proofread"]["system_prompt"]
+    pf = d["proofread"]["system_prompt"]
+    assert "拼写" in pf and "语义" in pf, "清单要覆盖拼写与语义两类错误"
+    assert "不改写原文" in pf and "未发现错误" in pf, pf
+    assert "修改后的全文" in pf, "必须明令禁止输出修改后全文"
+    assert "校对后的正文" not in pf, "v3.56 的「改正并替换」语义必须清干净"
     assert "不改句子顺序" in d["polish"]["system_prompt"]
     assert "重排段落" in d["rewrite"]["system_prompt"]
-    for pid in ("proofread", "polish", "rewrite"):
+    assert "查错不改正文" in d["polish"]["system_prompt"], "边界句要指向查错的新语义"
+    for pid in ("polish", "rewrite"):                    # 查错不改正文，谈不上压缩
         assert "{{input}}" in d[pid]["user_template"], pid
         assert "一句 / 一行" in d[pid]["system_prompt"], (pid, "必须禁止压缩成一行")
     m = {p["id"]: p for p in mp.DEFAULTS}
-    assert "proofread" in m and "- [ ]" in m["proofread"]["system_prompt"]
+    assert "proofread" in m and "不改写任何条目" in m["proofread"]["system_prompt"]
+    assert "未发现错误" in m["proofread"]["system_prompt"]
     assert "不把" in m["polish"]["system_prompt"] and "不把" in m["rewrite"]["system_prompt"]
     assert CATALOG["rewrite"].fallback_scope == SCOPE_DOCUMENT
     assert CATALOG["polish"].fallback_scope == ""
+    assert CATALOG["proofread"].fallback_scope == ""
 
 
 def test_custom_action_no_document_fallback():
@@ -3242,12 +3265,14 @@ def test_custom_action_no_document_fallback():
 
 
 def test_fallback_scope_visible_in_ui():
-    """TA-19：范围要在 tooltip 与结果卡标题里写明，不能偷偷扩到整篇。"""
+    """TA-19 / TA-20：范围要在 tooltip 与结果卡标题里写明，不能偷偷扩到整篇；
+    查错的 tooltip 还必须写明「不改正文」。"""
     from PyQt5.QtCore import QPoint
     from PyQt5.QtWidgets import QWidget
     from app.ui.assist import AssistReview, action_tip
     assert "整篇" in action_tip(CATALOG["rewrite"])
     assert "整篇" in action_tip(CATALOG["proofread"])
+    assert "不改正文" in action_tip(CATALOG["proofread"])
     assert "整篇" not in action_tip(CATALOG["polish"])
     s = _FakeSurface(text="第一段\n第二段", selection="", block="第二段")
     ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v356_card.json")
@@ -3259,6 +3284,112 @@ def test_fallback_scope_visible_in_ui():
     # ElideLabel 在布局前会按当前宽度先省略一次，全文用公开的 full_text() 读
     assert "整篇" in review.title.full_text(), review.title.full_text()
     assert review.apply_btn.isEnabled() is False, "预览生成前不能采纳"
+
+
+# ---------------------------------------------------------------- [18] v3.57 查错报告
+def test_proofread_report_never_writes_back():
+    """TA-20：report 计划哪怕 surface 可写、apply 可用，adopt 也拒绝写回。"""
+    from app.apps.notes.page import NotesPage
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.new_note()
+    ed = page.editor
+    whole = "第一段按装服务器。\n第二段说下周三上线。\n第三段又说周四上线。"
+    ed.setPlainText(whole)
+    page._flush()
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v357_adopt.json")
+    plan = ta.plan(page._surface, "proofread")
+    assert plan.mode == MODE_REPORT and plan.scope_used == SCOPE_DOCUMENT, \
+        (plan.mode, plan.scope_used)
+    res = ta.adopt(plan, "1. **[拼写]** 第 1 段「按装」→ 建议：「安装」")
+    assert res["ok"] is False and "报告" in res["error"], res
+    assert ed.toPlainText() == whole, "查错的清单绝不能写进正文"
+
+
+def test_proofread_adopt_clipboard_logs_report():
+    """TA-20：点「复制清单」= 采纳，日志记 mode=report、adopted=true、scope=document。"""
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v357_log.json")
+    s = _FakeSurface(text="有错别的文本。")
+    plan = ta.plan(s, "proofread")
+    res = ta.adopt_clipboard(plan, "1. **[拼写]**「错别」→ 建议：「错的」")
+    assert res["ok"] is True and res["mode"] == MODE_REPORT, res
+    log = ta.read_journal()
+    assert log and log[-1]["action"] == "proofread", log[-1]
+    assert log[-1]["mode"] == "report" and log[-1]["adopted"] is True
+    assert log[-1]["scope"] == "document", log[-1]
+
+
+def test_report_review_card_copy_only():
+    """TA-20：查错的结果卡主按钮是「复制清单」，副「复制」隐藏，标题标明整篇。"""
+    from PyQt5.QtCore import QPoint
+    from PyQt5.QtWidgets import QWidget
+    from app.ui.assist import AssistReview
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v357_card.json")
+    s = _FakeSurface(text="第一段\n第二段")
+    plan = ta.plan(s, "proofread")
+    root = QWidget()
+    root.setFixedSize(760, 520)
+    review = AssistReview(root)
+    review.begin(plan, QPoint(380, 180))
+    assert review.title.full_text().startswith("查错 · 整篇"), review.title.full_text()
+    assert review.apply_btn.text() == "复制清单", review.apply_btn.text()
+    assert review.copy_btn.isVisibleTo(review) is False, "报告卡不该再摆第二个复制按钮"
+    assert review.apply_btn.isEnabled() is False, "预览生成前不能采纳"
+    review.close_card()
+
+
+def test_report_host_accept_copies_and_logs():
+    """TA-20：宿主采纳 report 计划 = 复制到剪贴板 + adopt_clipboard 记账。"""
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.new_note()
+    page.editor.setPlainText("第一段按装服务器。\n第二段说下周三上线。")
+    page._flush()
+    page.show()
+    app.processEvents()
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v357_host.json")
+    host = AssistHost(page, hub=ctx.text_ai, assistant=ta, toast=lambda *a, **k: None)
+    try:
+        plan = ta.plan(page._surface, "proofread")
+        host._plan = plan
+        host._accept("1. **[拼写]** 第 1 段「按装」→ 建议：「安装」")
+        from PyQt5.QtWidgets import QApplication as _QApp
+        assert _QApp.clipboard().text().startswith("1. **[拼写]**"), _QApp.clipboard().text()
+        log = ta.read_journal()
+        assert log[-1]["mode"] == "report" and log[-1]["adopted"] is True, log[-1]
+        assert host.review.isVisible() is False, "采纳后结果卡应收起"
+    finally:
+        host.detach()
+
+
+def test_custom_action_report_mode():
+    """TA-17 / TA-20 / DT-14：自建动作可声明 report，同样走「只复制不写回」链路。"""
+    st = _custom_store()
+    st.save(_custom_item(scope="document", mode="report"))
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v357_custom.json")
+    s = _FakeSurface(text="待审查的全文", selection="选中", block="段落")
+    s.app_id = CUSTOM_APP
+    p = ta.plan(s, "custom_table")
+    assert p.mode == MODE_REPORT, p.mode
+    r = ta.adopt(p, "审查发现：……")
+    assert r["ok"] is False and "报告" in r["error"], r
+    assert s.applied == [], "report 自建动作也不得写回正文"
+
+
+def test_report_mode_contract_everywhere():
+    """TA-20 / DT-14：report 枚举在内核、自建动作表单与 PRD 三处同源。"""
+    from app.core.prompts import ACTION_MODES
+    from app.core.text_ai import is_readonly_result
+    from app.ui.prompt_dialog import CustomActionDialog
+    assert "report" in ACTION_MODES and "report" in dict(CustomActionDialog.MODES)
+    assert dict(CustomActionDialog.MODES)["report"] == "输出审查报告，只复制不写回"
+    assert is_readonly_result(MODE_REPORT) and is_readonly_result(MODE_CLIPBOARD)
+    assert not is_readonly_result("replace") and not is_readonly_result("append")
+    prd = (Path(__file__).resolve().parents[3] / "docs" / "PRD-uTopilot.md").read_text("utf-8")
+    assert "| `proofread` | 查错 | document | report |" in prd, "PRD §19.4 动作表必须与实现一致"
+    assert "action_mode` ∈ `replace/insert/append/clipboard/report`" in prd, "DT-14 枚举要含 report"
 
 
 if __name__ == "__main__":

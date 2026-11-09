@@ -23,6 +23,8 @@
 - 例外（v3.54 / TA-17）：用户自建动作落在 `custom` 段，须带 `action_scope` /
   `action_mode`、id 以 `custom_` 开头；内核解析成 `TextAction` 后才进入动作入口，
   所以不会变成死按钮。可新增、可编辑、可删除。
+- 例外（v3.57 / TA-20）：`report` 是诊断型结果——只输出报告并复制，不写回正文；
+  出厂动作里目前只有「查错」用它，用户自建动作也可声明。
 """
 import importlib
 from typing import Any, Dict, List, Optional
@@ -35,7 +37,7 @@ KIND_ACTION = "action"
 # 避免两处各写一份枚举后悄悄漂移）。
 CUSTOM_ACTION_PREFIX = "custom_"
 ACTION_SCOPES = ("selection", "paragraph", "document")
-ACTION_MODES = ("replace", "insert", "append", "clipboard")
+ACTION_MODES = ("replace", "insert", "append", "clipboard", "report")
 
 # 合并后对外的统一字段（store.templates 的字段名保持一致，避免双份结构）
 FIELDS = ("system_prompt", "user_template", "output_schema_hint")

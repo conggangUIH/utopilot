@@ -102,6 +102,7 @@ class CustomActionDialog(FramelessDialog):
         ("insert", "插入到光标处"),
         ("append", "追加到末尾"),
         ("clipboard", "只复制结果，不写回"),
+        ("report", "输出审查报告，只复制不写回"),
     )
 
     def __init__(self, parent=None):
