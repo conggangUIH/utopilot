@@ -1,0 +1,8 @@
+# 打包专用依赖（PRD §15.1 PK-1）
+#
+# 只在「出 exe / 出安装包」时需要，运行程序本身不需要：
+#     .venv\Scripts\python.exe -m pip install -r requirements-build.txt
+#
+# PyInstaller 版本跟进入 6.x：6.x 起产物默认用 `_internal/` 目录，
+# 与 spec 里的资源布局（_MEIPASS/app/assets）一致，不要回退到 5.x。
+pyinstaller>=6.10,<7

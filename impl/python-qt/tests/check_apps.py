@@ -3125,6 +3125,10 @@ def main():
     check("段落范围改成显式声明", test_paragraph_scope_is_opt_in)
     check("面板文案写明整篇", test_scope_copy_says_whole_document)
     check("fallback_scope 已彻底移除", test_no_fallback_scope_left)
+    print("[20] 打包与安装包（PK-1~PK-8 / v3.59）")
+    check("spec 带图标/版本/资源/动态导入", test_packaging_spec_contract)
+    check("安装包脚本按用户装且保留数据", test_installer_script_contract)
+    check("版本号三处同源", test_version_single_source)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
@@ -3504,6 +3508,60 @@ def test_no_fallback_scope_left():
         if "fallback_scope" in py.read_text("utf-8", errors="ignore"):
             hits.append(py.name)
     assert not hits, f"仍残留 fallback_scope：{hits}"
+
+
+# ---------------------------------------------------------------- [20] v3.59 打包与安装
+def _pkg_dir() -> Path:
+    """impl/python-qt/packaging（自检文件在 impl/python-qt/tests/ 下）。"""
+    return Path(__file__).resolve().parents[1] / "packaging"
+
+
+def test_packaging_spec_contract():
+    """PK-2 / PK-3 / PK-7：spec 少一样东西，产物就是错的（而且大多不报错）。
+
+    这几条都是「漏了不崩、只表现为图标空了 / 应用没了」的静默失败，
+    所以必须静态钉住，不能靠「装一遍看看」。
+    """
+    spec = (_pkg_dir() / "uTopilot.spec").read_text(encoding="utf-8")
+    assert "icon=ICON" in spec, "exe 图标必须来自 app/assets/uTopilot.ico（PK-2）"
+    assert "version=VERSION_FILE" in spec, "exe 版本资源缺失，属性页会是空白（PK-3）"
+    assert '"app/assets"' in spec, "漏带 assets → 运行期图标变透明（PK-7）"
+    assert 'app/apps/{manifest.parent.name}' in spec, "漏带 manifest → 应用整块消失（PK-7）"
+    assert 'collect_submodules("app")' in spec, "动态导入的应用模块必须显式收集（PK-7）"
+    assert "console=False" in spec, "窗口程序不能带控制台黑框（PK-1）"
+    # 图标文件本身要在，且是真 ico（PNG 会被 make_ico 生成，纯手画的 ico 常缺 alpha）
+    ico = Path(__file__).resolve().parents[1] / "app" / "assets" / "uTopilot.ico"
+    assert ico.exists() and ico.stat().st_size > 10_000, "uTopilot.ico 缺失或过小"
+
+
+def test_installer_script_contract():
+    """PK-4 / PK-5 / PK-6：安装包的关键承诺都写在 iss 里，改坏了要能被发现。"""
+    iss = (_pkg_dir() / "uTopilot.iss").read_text(encoding="utf-8")
+    assert "PrivilegesRequired=lowest" in iss, "按用户安装、不弹 UAC（PK-4）"
+    assert "{localappdata}\Programs" in iss, "默认装到用户目录（PK-4）"
+    assert "SetupIconFile=" in iss and "UninstallDisplayIcon=" in iss, "安装向导与卸载项都要有图标（PK-2）"
+    assert "CloseApplications=yes" in iss, "运行中安装要提示关闭，不能静默失败（PK-6）"
+    # 卸载保留数据：必须只在用户明确选择后才 DelTree 数据目录（PK-5）
+    assert "MB_DEFBUTTON2" in iss, "删数据的询问必须默认「否」"
+    assert "uih.topilot" in iss and "DelTree" in iss
+    assert "Files: {app}" not in iss and "uih.topilot" not in iss.split("[Files]")[1].split("[Icons]")[0],         "安装步骤不得把数据目录写进 [Files]（程序与数据必须分离）"
+    lang = _pkg_dir() / "languages" / "ChineseSimplified.isl"
+    assert lang.exists(), "官方 Inno Setup 不带简体中文，语言文件必须随仓库"
+
+
+def test_version_single_source():
+    """PK-3：exe 版本、安装包文件名、界面左下角都来自 config.VERSION，不许第二份。"""
+    import re as _re
+    root = Path(__file__).resolve().parents[1]
+    ver = config.VERSION
+    assert _re.fullmatch(r"\d+\.\d+\.\d+", ver), ver
+    info = (root / "packaging" / "version_info.txt").read_text(encoding="utf-8")
+    assert f"FileVersion', u'{ver}'" in info, "version_info.txt 与 config.VERSION 不一致，重跑 build_exe.py"
+    assert f"ProductVersion', u'{ver}'" in info
+    iss = (root / "packaging" / "uTopilot.iss").read_text(encoding="utf-8")
+    assert "#define AppVersion \"0.0.0\"" in iss, "iss 里只能有占位默认值，真版本由 /DAppVersion 传入"
+    build = (root / "tools" / "build_exe.py").read_text(encoding="utf-8")
+    assert '/DAppVersion={ver}' in build, "构建脚本必须把版本传给 Inno Setup"
 
 
 if __name__ == "__main__":

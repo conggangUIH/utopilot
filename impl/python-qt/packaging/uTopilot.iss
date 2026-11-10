@@ -1,0 +1,105 @@
+; uTopilot 安装包脚本（PRD §15.1 / PK-4~PK-6）
+;
+; 设计取舍：
+; - 按用户安装（PrivilegesRequired=lowest）：装到 %LOCALAPPDATA%\Programs\uTopilot，
+;   全程不弹 UAC。目标是「发给同事，双击就装好」，不该要求管理员口令。
+; - 程序与数据分离：安装/升级/卸载都不碰 %APPDATA%\uih.topilot；
+;   卸载时单独问一次「要不要连数据一起删」，默认「否」（PK-5）。
+; - 版本号由 build_exe.py 用 /DAppVersion=x.y.z 传进来，不在这里写死（PK-3）。
+
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+
+#define AppName "uTopilot"
+#define AppExe "uTopilot.exe"
+#define AppPublisher "UIH"
+#define AppId "{{B4C2E7A1-5D3F-4E8B-9A62-7F1D0C4E5B93}"
+
+[Setup]
+AppId={#AppId}
+AppName={#AppName}
+AppVersion={#AppVersion}
+AppVerName={#AppName} {#AppVersion}
+AppPublisher={#AppPublisher}
+VersionInfoVersion={#AppVersion}
+VersionInfoCompany={#AppPublisher}
+VersionInfoDescription={#AppName} 安装程序
+VersionInfoProductName={#AppName}
+VersionInfoProductVersion={#AppVersion}
+DefaultDirName={localappdata}\Programs\{#AppName}
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+DisableWelcomePage=no
+PrivilegesRequired=lowest
+OutputDir=..\dist
+OutputBaseFilename={#AppName}-{#AppVersion}-setup
+SetupIconFile=..\app\assets\uTopilot.ico
+UninstallDisplayIcon={app}\{#AppExe}
+UninstallDisplayName={#AppName} {#AppVersion}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+MinVersion=10.0
+CloseApplications=yes
+RestartApplications=no
+AllowNoIcons=yes
+ChangesAssociations=no
+
+[Languages]
+; 官方 Inno Setup 安装包不自带简体中文，语言文件随仓库走（packaging\languages\），
+; 保证换台机器构建时向导还是中文，不用临时去下载。
+Name: "zhcn"; MessagesFile: "languages\ChineseSimplified.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
+Name: "startupicon"; Description: "开机自动启动（托盘常驻）"; GroupDescription: "附加任务:"; Flags: unchecked
+
+[Files]
+Source: "..\dist\uTopilot\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
+Name: "{group}\卸载 {#AppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: startupicon
+
+[Run]
+Filename: "{app}\{#AppExe}"; Description: "启动 {#AppName}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ 用户数据目录：与运行时一致（UTOPILOT_DATA_DIR 覆盖优先，否则 %APPDATA%\uih.topilot）。
+  安装、升级都不是它的属主，只有「卸载 + 明确勾选」才会删（PK-5）。 }
+function DataDir(): String;
+var
+  D: String;
+begin
+  D := GetEnv('UTOPILOT_DATA_DIR');
+  if D <> '' then
+    Result := D
+  else
+    Result := AddBackslash(GetEnv('APPDATA')) + 'uih.topilot';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  D: String;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    D := DataDir();
+    if DirExists(D) then
+    begin
+      { 静默卸载（/VERYSILENT）不弹询问、一律保留数据：自动化里没人能回答这个框，
+        把默认动作设成「删」是灾难，设成「留」才是可预期的。 }
+      if WizardSilent then
+        Exit;
+      if MsgBox('是否同时删除你的数据？' + #13#10 + #13#10 +
+                '包含：笔记、备忘录、聊天记录、收藏、已保存的 API Key、AI 采纳日志。' + #13#10 +
+                '位置：' + D + #13#10 + #13#10 +
+                '选择「否」将保留数据，重新安装后可继续使用。',
+                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+        DelTree(D, True, True, True);
+    end;
+  end;
+end;

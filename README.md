@@ -21,7 +21,7 @@
 uTopilot/
 ├─ README.md                # 项目总览（本文件）
 ├─ docs/                    # 【共享】需求 / 契约 / 架构
-│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.58（唯一有效需求源）
+│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.59（唯一有效需求源）
 │  ├─ APP-PLATFORM.md       #   组件化应用平台契约（manifest / 内核 / 应用资产）
 │  ├─ AI-TEXT-ASSISTANT.md  #   AI 文字助手设计（PRD §19 详版，P0~P3-5 全部落地）
 │  ├─ ARCHITECTURE.md       #   工程架构与分层
@@ -45,7 +45,8 @@ uTopilot/
 
 ## 快速开始
 
-- **Python-Qt 版**：进入 `impl/python-qt`，双击 `run.bat`（首次自动装依赖）。
+- **Python-Qt 版（源码跑）**：进入 `impl/python-qt`，双击 `run.bat`（首次自动装依赖）。
+- **装成桌面程序**：`impl/python-qt` 下执行 `python tools\build_exe.py`，产出免安装目录 `dist\uTopilot\` 与安装包 `dist\uTopilot-<版本>-setup.exe`；安装包按用户装到 `%LOCALAPPDATA%\Programs\uTopilot`，自带图标、开始菜单快捷方式，卸载默认保留笔记与密钥（PRD §15.1）。
 - 常用入口：`Alt+Space` 快速提问 → Enter 转入会话窗；`Alt+Shift+U` 主窗口；`Ctrl+K` 搜索记录 / 收藏。
 
 各版本的详细运行、构建与排错见对应目录的 `README.md`。
@@ -53,7 +54,7 @@ uTopilot/
 ## 文档
 
 - [文档索引](docs/README.md)
-- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.58）
+- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.59）
 - [组件化应用平台契约](docs/APP-PLATFORM.md)
 - [AI 文字助手设计](docs/AI-TEXT-ASSISTANT.md)（PRD §19 详版，P0~P3 全部落地，v3.58 把取文默认反转为「无选中即整篇」）
 - [工程架构](docs/ARCHITECTURE.md)

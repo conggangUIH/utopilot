@@ -10,6 +10,29 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 if BASE not in sys.path:
     sys.path.insert(0, BASE)
 
+
+def _guard_streams():
+    """打包成窗口程序后 `sys.stdout` / `sys.stderr` 是 None（PyInstaller 的 windowed 模式）。
+
+    这本身没错，但代码里任何一句 `print(...)` 都会变成
+    `AttributeError: 'NoneType' object has no attribute 'write'`；如果这句 print
+    在 except 分支里（例如 `hotkeys` 探测全局热键失败），异常会直接顶出去，
+    表现是**双击 exe 什么事都没发生、日志里也没有任何记录**（stderr 也是 None，
+    traceback 打不出来）。源码跑永远复现不了，因为那时 stdout 是控制台。
+
+    所以启动第一步就把两条流接到 devnull：诊断信息照旧走 `app.log`，
+    界面程序不该因为「打印了一句话」而崩。
+    """
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name, None) is None:
+            try:
+                setattr(sys, name, open(os.devnull, "w", encoding="utf-8", errors="replace"))
+            except OSError:
+                pass
+
+
+_guard_streams()
+
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 

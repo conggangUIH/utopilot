@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.58，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.59，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -42,12 +42,19 @@
 ```
 python-qt/
 ├─ main.py                 入口 / 控制器（托盘、热键、悬浮球、窗口编排、交接派发）
-├─ requirements.txt
+├─ requirements.txt        运行时依赖
+├─ requirements-build.txt  打包依赖（PyInstaller，仅出 exe / 安装包时需要）
 ├─ setup_deps.bat          自动创建 .venv 并安装依赖
 ├─ run.bat                 启动
 ├─ tools/
 │  ├─ scaffold_app.py      应用脚手架（list / new）
-│  └─ make_ico.py          从 logo.svg 生成多尺寸 uTopilot.ico（打包与系统外壳用）
+│  ├─ make_ico.py          从 logo.svg 生成多尺寸 uTopilot.ico（打包与系统外壳用）
+│  └─ build_exe.py         一条命令打包：exe（带图标 / 版本资源）+ 安装包
+├─ packaging/
+│  ├─ uTopilot.spec        PyInstaller 配置（onedir、icon、add-data、版本资源）
+│  ├─ version_info.txt     exe 版本资源（由 build_exe.py 从 config.VERSION 渲染）
+│  ├─ uTopilot.iss         Inno Setup 安装包脚本（按用户安装、卸载保留数据）
+│  └─ languages/ChineseSimplified.isl  安装向导简体中文（官方包不自带）
 ├─ tests/
 │  ├─ check_apps.py        组件化平台离屏自检（39 项）
 │  └─ check_stream.py      流式管线离屏自检（25 项：对冲 / 预算 / 停止 / 裁剪 / 路由，不需 Key）
@@ -214,17 +221,35 @@ DEFAULTS = [
 
 失败会逐条打印原因并以非 0 退出码结束，可直接接 CI。
 
-## 打包为 exe（可选）
+## 打包与安装包（PRD §15.1 / PK-1~PK-8）
+
+一条命令出两个产物：
 
 ```bat
-.venv\Scripts\python.exe -m pip install pyinstaller
-.venv\Scripts\python.exe -m PyInstaller --noconfirm --windowed --name uTopilot ^
-  --icon "app\assets\uTopilot.ico" ^
-  --add-data "app\assets;app\assets" ^
-  main.py
+.venv\Scripts\python.exe -m pip install -r requirements-build.txt   # 只装一次
+.venv\Scripts\python.exe tools\build_exe.py
 ```
 
-`--icon` 决定 exe 文件图标（资源管理器看到的）、`--add-data` 保证 `logo.svg` 等素材被打进包，否则运行时图标是空的（`brand.py` 找不到 SVG 时给透明图，不报错，所以这个问题只表现为「图标没了」）。
+```
+dist\uTopilot\uTopilot.exe            ← 免安装版（onedir，双击即用）
+dist\uTopilot-<版本>-setup.exe        ← 安装包（中文向导、不弹 UAC）
+```
+
+常用变体：`--exe-only` 只出目录（调打包问题时用）、`--setup-only` 复用已有目录只重打安装包、`--clean` 先清 `build/`+`dist/`。
+
+三个容易踩的点，都已经写死在 spec / iss 里：
+
+| 点 | 为什么不能漏 |
+|---|---|
+| `icon` + `version` | `icon` 决定资源管理器 / 任务栏 / 快捷方式上的**图标**；`version` 决定属性页里的**版本号与公司名**。漏了 icon 就退回 Python 的图标 |
+| `--add-data app/assets` 与 `app/apps` | `brand.py` 找不到 `logo.svg` 时**给透明图、不报错**，表现是「图标空了但程序正常」；`registry` 找不到 `manifest.json` 则整个应用消失 |
+| `collect_submodules("app")` | `app.apps.<id>.plugin` 是 `importlib` 动态导入，静态分析看不见，漏收就是「装完了某个应用不见了」 |
+
+版本号只有一个真源：`app/config.py::VERSION`。`build_exe.py` 读它、渲染 `packaging/version_info.txt`、再作为 `/DAppVersion` 传给 Inno Setup，所以 exe 属性页、安装包文件名、界面左下角三处不会漂。
+
+安装包的行为：按用户装到 `%LOCALAPPDATA%\Programs\uTopilot`（**不弹 UAC**）、开始菜单快捷方式必装、桌面快捷方式与开机自启为可选项；**卸载默认保留数据**（`%APPDATA%\uih.topilot`），只有卸载时明确选「是」才删。静默安装：`uTopilot-<版本>-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`。
+
+依赖 Inno Setup 6（[下载](https://jrsoftware.org/isdl.php)）：脚本会按 `INNO_SETUP_DIR` → 常见安装路径 → PATH → 注册表 的顺序找 `ISCC.exe`；找不到时只出 exe 并提示，不会假装成功。安装向导的简体中文语言文件随仓库走（`packaging/languages/ChineseSimplified.isl`，官方安装包不自带）。
 
 图标本身只有一个真源：`design/logo/uTopilot-logo.svg` → `app/assets/logo.svg`。改了 Logo 要重新生成 ICO：
 
