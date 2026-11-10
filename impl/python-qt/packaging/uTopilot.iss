@@ -1,7 +1,7 @@
 ; uTopilot 安装包脚本（PRD §15.1 / PK-4~PK-6）
 ;
 ; 设计取舍：
-; - 按用户安装（PrivilegesRequired=lowest）：装到 %LOCALAPPDATA%\Programs\uTopilot，
+; - 按用户安装（PrivilegesRequired=lowest）：装到 %LOCALAPPDATA%\Programs\uih.topilot，
 ;   全程不弹 UAC。目标是「发给同事，双击就装好」，不该要求管理员口令。
 ; - 程序与数据分离：安装/升级/卸载都不碰 %APPDATA%\uih.topilot；
 ;   卸载时单独问一次「要不要连数据一起删」，默认「否」（PK-5）。
@@ -11,8 +11,18 @@
   #define AppVersion "0.0.0"
 #endif
 
+; 显示名（产品名）：开始菜单、卸载列表、属性页都用它，**不随 exe 文件名变**。
 #define AppName "uTopilot"
-#define AppExe "uTopilot.exe"
+; 可执行文件名 / 安装目录名（PK-10）：UIH 出品的程序一律 `uih.` 前缀。
+; 真源是 app/config.py 的 APP_NAME / APP_EXE，构建脚本用
+; /DAppDirName= /DAppExe= 传进来；下面这两段默认值只服务「直接拿 ISCC 编译本文件」
+; 的场景，自检盯着它与 config 一致，避免两处漂移。
+#ifndef AppDirName
+  #define AppDirName "uih.topilot"
+#endif
+#ifndef AppExe
+  #define AppExe "uih.topilot.exe"
+#endif
 #define AppPublisher "UIH"
 #define AppId "{{B4C2E7A1-5D3F-4E8B-9A62-7F1D0C4E5B93}"
 ; 必须与 app/config.py::APP_ID 完全一致（自检 test_installer_script_contract 盯着）。
@@ -29,13 +39,13 @@ VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} 安装程序
 VersionInfoProductName={#AppName}
 VersionInfoProductVersion={#AppVersion}
-DefaultDirName={localappdata}\Programs\{#AppName}
+DefaultDirName={localappdata}\Programs\{#AppDirName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename={#AppName}-{#AppVersion}-setup
+OutputBaseFilename={#AppDirName}-{#AppVersion}-setup
 SetupIconFile=..\app\assets\uTopilot.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName} {#AppVersion}
@@ -58,7 +68,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Name: "startupicon"; Description: "开机自动启动（托盘常驻）"; GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
-Source: "..\dist\uTopilot\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\{#AppDirName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 ; AppUserModelID 写进快捷方式：任务栏按它归组、按它取显示名与图标。

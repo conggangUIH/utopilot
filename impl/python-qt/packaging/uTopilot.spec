@@ -5,12 +5,16 @@
 这四件事都要写在同一个地方，写成命令行既漏得掉也 review 不出来（漏 `--add-data`
 的表现是「图标静默变空」，不漏一眼看不出来）。
 
-产物：`dist/uTopilot/uTopilot.exe`（onedir + 无控制台）。
+产物：`dist/uih.topilot/uih.topilot.exe`（onedir + 无控制台）。
+- **文件名只有一个真源**：`app/config.py::APP_NAME`（PK-10，`uih.` 前缀）。
+  这里 import 它而不是再写一遍字符串 —— 改了 config 却忘了改 spec，产物名会
+  悄悄错回去，而自检也只能事后发现。
 - `icon` / `version` 决定**资源管理器与任务栏看到的图标、属性页里的版本号**（PK-2 / PK-3）；
 - `datas` 决定运行期 `brand.icon()` 与 `registry` 能不能找到 SVG 与 manifest（PK-7）；
 - `hiddenimports` 决定 `app.apps.<id>` 这些**动态导入**的应用会不会缺模块（PK-7）。
 """
 import os
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules
@@ -18,6 +22,9 @@ from PyInstaller.utils.hooks import collect_submodules
 # SPECPATH 指向本文件所在目录（packaging/），工程根是它的上一级。
 ROOT = Path(SPECPATH).resolve().parent          # impl/python-qt
 APP = ROOT / "app"
+
+sys.path.insert(0, str(ROOT))
+from app.config import APP_NAME  # noqa: E402  可执行文件名（uih.topilot）
 
 ENTRY = str(ROOT / "main.py")
 ICON = str(APP / "assets" / "uTopilot.ico")
@@ -78,7 +85,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="uTopilot",
+    name=APP_NAME,               # uih.topilot → uih.topilot.exe（PK-10）
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -100,5 +107,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="uTopilot",
+    name=APP_NAME,               # 产物目录 dist/uih.topilot/（PK-10）
 )

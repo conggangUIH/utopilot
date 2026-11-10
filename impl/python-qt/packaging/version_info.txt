@@ -18,9 +18,9 @@ VSVersionInfo(
         [StringStruct(u'CompanyName', u'UIH'),
          StringStruct(u'FileDescription', u'uTopilot 桌面 AI 助手'),
          StringStruct(u'FileVersion', u'3.0.0'),
-         StringStruct(u'InternalName', u'uTopilot'),
+         StringStruct(u'InternalName', u'uih.topilot'),
          StringStruct(u'LegalCopyright', u'Copyright (C) 2026 UIH'),
-         StringStruct(u'OriginalFilename', u'uTopilot.exe'),
+         StringStruct(u'OriginalFilename', u'uih.topilot.exe'),
          StringStruct(u'ProductName', u'uTopilot'),
          StringStruct(u'ProductVersion', u'3.0.0')])
     ]),

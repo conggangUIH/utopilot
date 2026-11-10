@@ -3,7 +3,10 @@ import os
 from pathlib import Path
 
 PRODUCT_NAME = "uTopilot"
-APP_NAME = "uih.topilot"          # 工程名 / 数据目录名，沿用旧值以兼容已有数据
+APP_NAME = "uih.topilot"          # 工程名 / 数据目录名 / 可执行文件主名，沿用旧值以兼容已有数据
+# 可执行文件名（PRD PK-10）：UIH 出品的程序一律 `uih.` 前缀，主名与 APP_NAME 同源，
+# 不再单独维护一份。改名只影响文件名，显示名仍是 APP_TITLE。
+APP_EXE = APP_NAME + ".exe"       # → uih.topilot.exe
 APP_TITLE = "uTopilot"
 # 任务栏身份（PRD W5-R7）：Windows 按 AppID 归组任务栏按钮，缺了它从 python.exe
 # 启动就显示 Python 的图标与名称。改这个值等于换一个应用身份，别随便动。

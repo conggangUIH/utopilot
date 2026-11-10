@@ -1,11 +1,12 @@
 # uTopilot 产品需求文档（PRD）
 
-> 版本：v3.60 ｜ 日期：2026-11-10 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
+> 版本：v3.61 ｜ 日期：2026-11-10 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
 > 产品名：**uTopilot**（工程名 / 数据目录名沿用 `uih.topilot`，不随产品名变更）
 > 目标实现：**Python + PyQt5**（Electron 版已归档至 `archive/electron/`，不再演进）
 >
+> v3.61 变更：**可执行程序名带公司前缀**——主程序此前叫 `uTopilot.exe`，跟着产品名走，但不符合「UIH 出品一律 `uih.` 前缀」的命名规范，也和数据目录 `uih.topilot` 对不上：一个软件在磁盘上叫三个名字，运维和分发渠道都容易认错。本期新增 **PK-10 命名规范**：① **exe 名 = `app/config.py::APP_NAME`（`uih.topilot`）**——产物 `dist/uih.topilot/uih.topilot.exe`、安装包 `dist/uih.topilot-<版本>-setup.exe`，`packaging/uTopilot.spec` 直接 `from app.config import APP_NAME` 取 EXE 与 COLLECT 名，`tools/build_exe.py` 用 `_config_str("APP_NAME")` 读取并以 `/DAppDirName=` / `/DAppExe=` 传给 Inno Setup，`packaging/uTopilot.iss` 里的 `#define` 只作「直接编译 iss」的兜底并由自检钉住——**三处各写一遍必然漂移，而漂移后的表现不是报错，是「安装包装到一半说找不到主程序」**；② **安装目录同步为 `%LOCALAPPDATA%\Programs\uih.topilot`**，与 exe 同名、与数据目录 `%APPDATA%\uih.topilot` 对齐；③ **改名只发生在文件名层面**——开始菜单 / 桌面 / 开机启动快捷方式的显示名、`AppName`、窗口标题、属性页 `ProductName` 仍是 `uTopilot`，用户不必因为改名重新找程序；④ **`APP_ID` 不动**（`UIH.uTopilot`），任务栏归组、托盘身份、既有安装的升级路径都不受影响；⑤ **自检 104→106**——`可执行文件名带 uih 前缀且单源`（config / spec / build_exe 对齐，且全仓代码里不再出现 `uTopilot.exe`）、`安装包用同一份 exe 名`（`DefaultDirName` / `OutputBaseFilename` / `[Files]` 都走 `{#AppDirName}`）。同步 §2.3 目录树 / §15.1 与 §16.10 及三处 README。
 > v3.60 变更：**图标在装完之后全空，不是「没打包」，是「打包机把资源加密了」**——用户装完 3.0.0 反馈「悬浮球、系统托盘、任务栏及图标」都没图，任务栏上是一块空白 / 黑块。排查排除了 PyInstaller 漏带（`_internal/app/assets` 里文件确实在），真因是本机装了**按写入进程生效的透明加密系统**：PyInstaller 把 `logo.svg` 复制到 `dist/` 时，落盘的字节已经是密文（文件头明写着 `E-SafeNet LOCK`），只有 Python 进程自己能透明解密，打包后的 exe 读到的是乱码 → `QSvgRenderer.isValid()` 为 False → `QIcon` 的 7 个尺寸**全透明** → 任务栏空块、托盘无图、悬浮球整颗消失。`manifest.json` 这类文本不受影响（应用列表一直是好的），受影响的只有图形文件。本期新增 **TH-27 资源内嵌**：① **图形编进 qrc**——`app/assets/assets.qrc` 经 `pyrcc5` 编译成 `app/rc_assets.py`（每张图是 base64 常量，随 pyc 进包），`brand.renderer()` 先取 `:/assets/logo.svg`、磁盘文件只作开发期兜底；qrc 不经过文件系统，加密系统整条链路都碰不到；② **QSS 图标改用 qrc 里的 PNG**——QSS 的 `url()` 吃不进内存资源，而两条绕法都是坑：指磁盘 SVG，打包后是密文（下拉箭头 / 勾选中对勾**静默消失**）；指 qrc 里的 SVG，PyQt5 的 qsvg 插件在 resource engine 上**硬崩**（`QPixmap(":/assets/x.svg")` 直接退出码 127，没有任何 traceback）。PNG 由 QtGui 内建解码，两端都安全，故用 `tools/make_qss_icons.py` 预渲染 5 张 PNG 进 qrc；③ **任务栏身份补注册**（PK-9）——只调 `SetCurrentProcessExplicitAppUserModelID` 而没在注册表登记 `AppUserModelId`，Windows 找不到这个 AppID 的显示名与图标资源，按钮就退成一块空白；安装包补 `[Registry]` 的 `DisplayName` / `IconUri`，快捷方式带 `AppUserModelID`；④ **三条自检钉住生成物**——`qrc 清单与 rc_assets.py 同步`（挡「改了 logo 忘跑 build_rc」，那种情况开发环境照样正常、只有打包后才空）、`图标与悬浮球真的渲染出像素`（**非空 ≠ 看得见**：全透明 QIcon 的 `isNull()` 也是 False）、`QSS 图标只指 qrc 里的 PNG`；构建脚本在 PyInstaller 之前自动重生成这两份资源。同步 §2.3 目录树 / §13 TH-27 / §15 与 §15.1 PK-2、PK-9 / §16.10 验收与三处 README；自检 101→104。
-> v3.59 变更：**把「能跑起来的源码」变成「能装给别人的程序」**——此前只有 `run.bat` + venv，交付给别人等于让他装 Python、装依赖、再改环境变量；exe 图标与版本资源也只写在 W5-R7 的约束里、没有落成构建产物。本期新增 §15.1 打包与分发（PK-1~PK-8）：① **一条命令出两个产物**——`tools/build_exe.py` 调 PyInstaller（onedir、`--windowed`、带 icon 与 version 资源）出 `dist/uTopilot/uTopilot.exe`，再调 Inno Setup 出 `dist/uTopilot-<版本>-setup.exe`；② **图标体现在 exe 上**——exe 图标、开始菜单与桌面快捷方式、卸载项图标全部取自 `app/assets/uTopilot.ico`（唯一真源仍是 `logo.svg`，`tools/make_ico.py` 派生），资源管理器 / 任务栏 / Alt+Tab 里看到的是我们的 Logo 而不是 Python 的；③ **版本资源与代码同源**——`FileVersion` / `ProductVersion` 由 `app/config.py::VERSION` 读出后生成，不手写第二份版本号；④ **安装包按用户装、不弹 UAC**——`PrivilegesRequired=lowest`，默认装到 `%LOCALAPPDATA%\Programs\uTopilot`，开始菜单快捷方式必有、桌面快捷方式可选；⑤ **卸载默认保留数据**——程序文件与 `%APPDATA%\uih.topilot`（笔记 / 备忘 / 密钥 / 采纳日志）严格分离，删数据要在卸载时二次确认，避免「手滑卸载 = 笔记全没」；⑥ **冻结环境可用的资源发现**——`app/assets` 与 `app/apps/*/manifest.json` 必须随包带出，缺失时图标静默变空（W5-R7 的坑），自检加一条「冻结布局资源齐全」的断言。同步 §2.3 目录树 / §15 / §16.10 与三处 README；自检 98→101。
+> v3.59 变更：**把「能跑起来的源码」变成「能装给别人的程序」**——此前只有 `run.bat` + venv，交付给别人等于让他装 Python、装依赖、再改环境变量；exe 图标与版本资源也只写在 W5-R7 的约束里、没有落成构建产物。本期新增 §15.1 打包与分发（PK-1~PK-8）：① **一条命令出两个产物**——`tools/build_exe.py` 调 PyInstaller（onedir、`--windowed`、带 icon 与 version 资源）出 `dist/uTopilot/uTopilot.exe`，再调 Inno Setup 出 `dist/uTopilot-<版本>-setup.exe`；② **图标体现在 exe 上**——exe 图标、开始菜单与桌面快捷方式、卸载项图标全部取自 `app/assets/uTopilot.ico`（唯一真源仍是 `logo.svg`，`tools/make_ico.py` 派生），资源管理器 / 任务栏 / Alt+Tab 里看到的是我们的 Logo 而不是 Python 的；③ **版本资源与代码同源**——`FileVersion` / `ProductVersion` 由 `app/config.py::VERSION` 读出后生成，不手写第二份版本号；④ **安装包按用户装、不弹 UAC**——`PrivilegesRequired=lowest`，默认装到 `%LOCALAPPDATA%\Programs\uih.topilot`，开始菜单快捷方式必有、桌面快捷方式可选；⑤ **卸载默认保留数据**——程序文件与 `%APPDATA%\uih.topilot`（笔记 / 备忘 / 密钥 / 采纳日志）严格分离，删数据要在卸载时二次确认，避免「手滑卸载 = 笔记全没」；⑥ **冻结环境可用的资源发现**——`app/assets` 与 `app/apps/*/manifest.json` 必须随包带出，缺失时图标静默变空（W5-R7 的坑），自检加一条「冻结布局资源齐全」的断言。同步 §2.3 目录树 / §15 / §16.10 与三处 README；自检 98→101。
 > v3.58 变更：**把「无选中 → 光标段落」反转为「无选中 → 整篇」**——用户接着反馈「润色也只应答一行」，采纳日志显示同一篇 1919 字的笔记里，`polish` 的 `scope=paragraph`、`chars_in` 只有 5 / 5 / 54 字，而紧接着的 `rewrite` 取到了 1919 字：根因是 TA-5 的段落降级——「选区类动作」在没有选中时只处理 Qt 的一个 `QTextBlock`，而笔记里一行就是一段，用户看到的就是「只改了一句话」。同一个坑第二次踩（v3.56 是重写，本期是润色），说明默认值本身反直觉：用户什么都没选时，期望的是「处理整篇」，而不是「处理光标碰巧所在的那一行」。本期新增 TA-21：① **取文规则反转**——`selection` 类动作有选中只处理选区，**无选中直接取整篇**，结果卡标题标明「整篇」并经预览后采纳；② **段落降级改为显式声明**——`scope=paragraph` 保留，但只有动作自己声明才生效（当前无出厂动作声明），不再做任何动作的隐式兜底；③ **移除 `fallback_scope`**——「有的动作有无选中兜底、有的没有」这种差异用户既看不出来也不该记，字段、校验与自建动作的相关限制一并删除；④ 命令面板与状态栏文案改为「选区优先，未选中即整篇」；⑤ **`translate` 一并纳入**——审计发现它与润色是同一类隐患，只是用户还没踩到。同步 §19.4 / §19.5 TA-5、TA-19 / §19.6 / §16.9、设计文档 v1.9 与四处 README；自检 92→98。
 > v3.57 变更：**把「纠错」改名为「查错」，从「替用户改对」改成「替用户读出来」**——「纠错」这个名字暗示要有修改行为，与「只找错、不动正文」矛盾；用户澄清需求是「阅读后，输出文档的错误，比如拼写、语义等错误」；v3.56 却把 `proofread` 做成 `replace`（只改错别字并整篇替换），既没有给出错误清单，也和「润色」一样在改正文，三个动作仍然容易混。本期新增 TA-20 与第五种结果形态 `report`：① **查错是诊断型动作**——固定 `scope=document` 通读全文，输出 Markdown 错误清单（拼写 / 语义 / 语法标点 / 格式破损，逐条给位置、原文片段、问题与建议改法；无错误明确写「未发现错误」），**不改写正文**；② **结果处理升为一等公民**——`ACTION_MODES` 新增 `report`，`TextAssistant.adopt()` 明确拦截报告类写回，UI 主按钮为「复制清单」，采纳走 `adopt_clipboard()` 记账，正文、撤销栈与磁盘逐字不动；只读 surface 仍按 TA-8 降级 `clipboard`；③ **自建动作也能产出报告**——`prompts.json custom` 的 `action_mode` 允许 `report`（DT-14），用户可自建「事实核查 / 风险清单」等诊断动作，不新开执行链；④ **三个动作重新正交**——润色 = 逐句改表达并替换，重写 = 改结构并替换，查错 = 只输出清单、零写入，`polish` / `rewrite` 提示词里「与查错的区别」同步改写，`rewrite` 与 `proofread` 不再共用一个 `fallback_scope`（后者固定整篇、不需要兜底）。动作文案「纠错」→「查错」（id 仍为 `proofread`，已发布的 id 不改）；同步 §14.4 DT-14 / §16.9 / §19.3 / §19.4 / §19.5 TA-19、TA-20 / §19.6 / 设计文档 v1.8 与四处 README；自检 86→92。
 > v3.56 变更：**修掉「重写只输出一行」，并把三个易混动作拆成三个正交维度**——用户实测连点四次「重写」，采纳日志显示 `scope=paragraph`、`chars_in` 只有 2~12 字：TA-5 规定 `selection` 无选中只退到**光标所在的物理行**（Qt 的 `QTextBlock`），而笔记一行就是一段，于是「重写整篇」变成了「重写一句话」；同时 `polish` 与 `rewrite` 都是 `selection + replace`，提示词只差「可否改结构」一句，模型面对短输入时输出几乎一样，用户分不清两者。本期新增 TA-19：① **无选中兜底由动作显式声明**（`TextAction.fallback_scope`），只有 `rewrite` 与新增的 `proofread` 声明 `document`，其余动作仍按 TA-5 退到段落；结果卡标题显示实际范围、写回范围与取文范围同源，且整篇替换改用 `QTextCursor` 保留撤销栈（原来 `setPlainText` 会让「采纳整篇重写」无法撤销）；② **输出不许压缩**——三条改写类提示词一律要求「保持原文段落数与篇幅量级，不把多段压成一句 / 一行」；③ **重写与润色不再重合**——润色 = 选区级逐句改表达（句子顺序与段落结构不动），重写 = 整篇级重构（可调整段落与标题、信息量不减）；④ **新增 `proofread` 纠错**——只改错别字 / 标点 / 语法 / 明显笔误，其余逐字不动、无错则原样返回，与「改表达」「改结构」正交；notes / memo 补出厂提示词并接入四个入口，问答只读答案区与脚手架模板不提供（答案由模型生成、模板只有摘要）。同步 §19.4 / §19.5 / §19.6 / §16.9、设计文档 v1.7 与四处 README；自检 80→86。
@@ -189,7 +190,7 @@ impl/python-qt/
 │  ├─ make_ico.py               # 从 logo.svg 生成多尺寸 uTopilot.ico（W5-R7：打包与外壳用）
 │  ├─ make_qss_icons.py         # 从 SVG 预渲染 QSS 用的 PNG（TH-27：磁盘 SVG 打包后是密文）
 │  ├─ build_rc.py               # assets.qrc → app/rc_assets.py（TH-27：图形编进包）
-│  └─ build_exe.py              # 一条命令打包：刷新 qrc/PNG → PyInstaller → exe（带图标/版本），再调 Inno Setup 出安装包（PK-1 / PK-9）
+│  └─ build_exe.py              # 一条命令打包：刷新 qrc/PNG → PyInstaller → uih.topilot.exe（带图标/版本），再出安装包（PK-1 / PK-9 / PK-10）
 ├─ packaging/
 │  ├─ uTopilot.spec             # PyInstaller 配置：onedir + icon + add-data（assets / apps）+ 版本资源
 │  ├─ version_info.txt          # exe 版本资源（FileVersion 等由 config.VERSION 渲染，不手写）
@@ -1321,22 +1322,23 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | 图形资源 | 一律编进 qrc（`app/rc_assets.py`），**不依赖随包文件**——打包机上写出的 `.svg` 是密文，exe 读不了（TH-27 / PK-9） |
 | 崩溃恢复 | 全局 `sys.excepthook` 写 `app.log`，不静默退出 |
 
-### 15.1 打包与分发（v3.59 / PK-1~PK-9）
+### 15.1 打包与分发（v3.59~v3.61 / PK-1~PK-10）
 
 源码能跑 ≠ 能交付。本节把「别人拿到什么」定义清楚：一个带图标的 exe，和一个点两下就能装好、
 装完在开始菜单里能搜到的安装包；程序文件与用户数据严格分离，卸载不误删笔记。
 
 | 编号 | 需求 |
 |---|---|
-| PK-1 | **一条命令出两个产物**：`tools/build_exe.py` 先调 PyInstaller（`packaging/uTopilot.spec`，onedir + `--windowed`，不带控制台黑框）产出 `dist/uTopilot/uTopilot.exe`，再调 Inno Setup（`packaging/uTopilot.iss`）产出 `dist/uTopilot-<版本>-setup.exe`。脚本支持 `--exe-only`（只出目录）/ `--setup-only`（复用已构建目录）/ `--clean`；**任一环节失败必须非零退出并打印失败阶段**，不做「跳过继续、最后报成功」 |
-| PK-2 | **图标体现在可执行程序上**：`uTopilot.exe` 的图标必须是 `app/assets/uTopilot.ico`（唯一真源仍是 `app/assets/logo.svg`，由 `tools/make_ico.py` 派生，**禁止手工编辑 ico**）；资源管理器、任务栏、Alt+Tab、开始菜单快捷方式、卸载程序列表里显示的必须是我们的 Logo，不能是 Python 的图标。运行期窗口/托盘/悬浮球图标走 `brand.icon()`，取图**优先走 qrc**（TH-27 / PK-9）：随包文件在本机构建机上是密文，`add-data` 带出去也读不了；`add-data` 仍要带 `app/assets`（开发期兜底与 ico）与 `app/apps`（manifest.json），漏带时图标会**静默变空**（W5-R7） |
+| PK-1 | **一条命令出两个产物**：`tools/build_exe.py` 先调 PyInstaller（`packaging/uTopilot.spec`，onedir + `--windowed`，不带控制台黑框）产出 `dist/uih.topilot/uih.topilot.exe`，再调 Inno Setup（`packaging/uTopilot.iss`）产出 `dist/uih.topilot-<版本>-setup.exe`。脚本支持 `--exe-only`（只出目录）/ `--setup-only`（复用已构建目录）/ `--clean`；**任一环节失败必须非零退出并打印失败阶段**，不做「跳过继续、最后报成功」 |
+| PK-2 | **图标体现在可执行程序上**：`uih.topilot.exe` 的图标必须是 `app/assets/uTopilot.ico`（唯一真源仍是 `app/assets/logo.svg`，由 `tools/make_ico.py` 派生，**禁止手工编辑 ico**）；资源管理器、任务栏、Alt+Tab、开始菜单快捷方式、卸载程序列表里显示的必须是我们的 Logo，不能是 Python 的图标。运行期窗口/托盘/悬浮球图标走 `brand.icon()`，取图**优先走 qrc**（TH-27 / PK-9）：随包文件在本机构建机上是密文，`add-data` 带出去也读不了；`add-data` 仍要带 `app/assets`（开发期兜底与 ico）与 `app/apps`（manifest.json），漏带时图标会**静默变空**（W5-R7） |
 | PK-3 | **版本资源与代码同源**：exe 属性页的 `ProductName` = `uTopilot`、`CompanyName` = `UIH`、`FileDescription` = `uTopilot 桌面 AI 助手`、`FileVersion` / `ProductVersion` 取自 `app/config.py::VERSION`（由构建脚本渲染进 `packaging/version_info.txt`），**不允许在 spec / iss 里再手写一份版本号**；界面左下角的 `v{config.VERSION}` 与安装包文件名三处必须一致 |
-| PK-4 | **安装包按用户安装**：`PrivilegesRequired=lowest`，默认装到 `%LOCALAPPDATA%\Programs\uTopilot`，全程不弹 UAC；向导为简体中文；`SetupIconFile` = `uTopilot.ico`，`UninstallDisplayIcon` = `{app}\uTopilot.exe`；开始菜单快捷方式必装，桌面快捷方式为可选任务；支持 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` 静默安装（自动化用） |
+| PK-4 | **安装包按用户安装**：`PrivilegesRequired=lowest`，默认装到 `%LOCALAPPDATA%\Programs\uTopilot`，全程不弹 UAC；向导为简体中文；`SetupIconFile` = `uTopilot.ico`，`UninstallDisplayIcon` = `{app}\uih.topilot.exe`；开始菜单快捷方式必装，桌面快捷方式为可选任务；支持 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` 静默安装（自动化用） |
 | PK-5 | **卸载默认保留用户数据**：程序文件与 `%APPDATA%\uih.topilot`（`UTOPILOT_DATA_DIR` 覆盖时以环境为准）严格分离，安装 / 升级 / 卸载都**不触碰**数据目录；卸载时二次确认「是否同时删除笔记、备忘与已保存的 API Key」，默认「否」，删才删 |
-| PK-6 | **升级与覆盖安装**：固定 `AppId`（GUID），同版本重装直接覆盖、不产生第二个「应用和功能」条目；安装前检测到 `uTopilot.exe` 正在运行则提示关闭（`CloseApplications=yes`），不静默失败 |
+| PK-6 | **升级与覆盖安装**：固定 `AppId`（GUID），同版本重装直接覆盖、不产生第二个「应用和功能」条目；安装前检测到 `uih.topilot.exe` 正在运行则提示关闭（`CloseApplications=yes`），不静默失败 |
 | PK-7 | **冻结布局下资源可发现**：打包后 `sys._MEIPASS` 是资源根，`app/assets`、`app/apps/*/manifest.json` 必须落在 `_MEIPASS/app/...` 下且与源码同构；应用动态导入（`app.apps.<id>.plugin`）必须靠 `collect_submodules("app")` 收进包内，不能因为懒加载而漏模块。自检新增「冻结布局资源齐全」断言，防止「装完了才发现某个应用不见了」 |
-| PK-8 | **产物大小与可卸载性**：exe 目录 ≤ 120MB、setup.exe ≤ 60MB；安装后开始菜单可搜到、卸载后 `Programs\uTopilot` 目录被清空（数据目录按 PK-5 保留）。构建产物（`build/`、`dist/`）**不进版本库**，`.gitignore` 覆盖 |
-| PK-9 | **图形资源编进 qrc、任务栏身份补注册**（v3.60）：① 所有图形经 `app/assets/assets.qrc` → `pyrcc5` → `app/rc_assets.py` 编译进包，构建脚本在 PyInstaller **之前**自动重跑 `tools/make_qss_icons.py` 与 `tools/build_rc.py`，改了图不会「悄悄用上一版」；② QSS 的 `url()` 只允许指 `:/assets/qss/*.png`（磁盘 SVG 打包后是密文、qrc 里的 SVG 会让 qsvg 插件硬崩，见 TH-27）；③ 安装包必须在 `HKCU\Software\Classes\AppUserModelId\<APP_ID>` 注册 `DisplayName` 与 `IconUri`（`IconUri` 指 `{app}\uTopilot.exe`），快捷方式带 `AppUserModelID`——只调 `SetCurrentProcessExplicitAppUserModelID` 不注册，Windows 找不到显示名与图标，任务栏按钮就是一块空白/黑块 |
+| PK-8 | **产物大小与可卸载性**：exe 目录 ≤ 120MB、setup.exe ≤ 60MB；安装后开始菜单可搜到、卸载后 `Programs\uih.topilot` 目录被清空（数据目录按 PK-5 保留）。构建产物（`build/`、`dist/`）**不进版本库**，`.gitignore` 覆盖 |
+| PK-9 | **图形资源编进 qrc、任务栏身份补注册**（v3.60）：① 所有图形经 `app/assets/assets.qrc` → `pyrcc5` → `app/rc_assets.py` 编译进包，构建脚本在 PyInstaller **之前**自动重跑 `tools/make_qss_icons.py` 与 `tools/build_rc.py`，改了图不会「悄悄用上一版」；② QSS 的 `url()` 只允许指 `:/assets/qss/*.png`（磁盘 SVG 打包后是密文、qrc 里的 SVG 会让 qsvg 插件硬崩，见 TH-27）；③ 安装包必须在 `HKCU\Software\Classes\AppUserModelId\<APP_ID>` 注册 `DisplayName` 与 `IconUri`（`IconUri` 指 `{app}\uih.topilot.exe`），快捷方式带 `AppUserModelID`——只调 `SetCurrentProcessExplicitAppUserModelID` 不注册，Windows 找不到显示名与图标，任务栏按钮就是一块空白/黑块 |
+| PK-10 | **可执行文件名带 `uih` 前缀、且只有一个真源**（v3.61）：主程序名为 `uih.topilot.exe`，产物在 `dist/uih.topilot/`，安装包为 `dist/uih.topilot-<版本>-setup.exe`，安装目录为 `%LOCALAPPDATA%\Programs\uih.topilot`（与 exe 同名、与数据目录 `%APPDATA%\uih.topilot` 对齐）。名字唯一真源是 `app/config.py::APP_NAME`：spec 直接 import 它作 EXE 与 COLLECT 名，构建脚本用正则读取后以 `/DAppDirName=` / `/DAppExe=` 传给 ISCC，iss 里的 `#define` 默认值只作兜底（自检断言其与 config 一致）。**改名不涉及产品标识**：`AppName`、开始菜单 / 桌面 / 开机启动快捷方式的显示名、窗口标题、属性页 `ProductName` 仍是 `uTopilot`；`APP_ID`（`UIH.uTopilot`）保持不变，任务栏归组与已有安装的升级路径不受影响。运行中检测、卸载图标、`AppUserModelId` 的 `IconUri` 全部跟随 `{#AppExe}`，不另写一份文件名 |
 
 ---
 
@@ -1549,16 +1551,16 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 
 ### 16.10 打包与安装（§15.1）
 
-- [ ] `python tools/build_exe.py` 一条命令走完：`dist/uTopilot/uTopilot.exe` 与 `dist/uTopilot-<版本>-setup.exe` 都存在，任一阶段失败时脚本非零退出并指明失败阶段（PK-1）
-- [ ] 双击 `uTopilot.exe`：**没有控制台黑框**、悬浮球与托盘出现、窗口标题栏与任务栏图标是 uTopilot 的 Logo（不是 Python 的）；详细标签页 / 资源管理器里图标是「气泡 + U + 红点」（PK-2）
-- [ ] 资源管理器看 `uTopilot.exe` 属性：`产品名称`/`文件说明`/`公司` 有值，`文件版本` 与界面左下角 `v3.x` 一致；开始菜单快捷方式与卸载列表里也是这个图标（PK-3）
-- [ ] 安装包双击：中文向导、不弹 UAC、默认目录在 `%LOCALAPPDATA%\Programs\uTopilot`；装完开始菜单能搜到「uTopilot」，桌面快捷方式按勾选出现（PK-4）
-- [ ] 卸载后 `Programs\uTopilot` 被清空，但 `%APPDATA%\uih.topilot` 里的笔记 / 备忘 / 密钥仍在；选择「同时删除数据」后目录才消失（PK-5）
+- [ ] `python tools/build_exe.py` 一条命令走完：`dist/uih.topilot/uih.topilot.exe` 与 `dist/uih.topilot-<版本>-setup.exe` 都存在，任一阶段失败时脚本非零退出并指明失败阶段（PK-1）
+- [ ] 双击 `uih.topilot.exe`：**没有控制台黑框**、悬浮球与托盘出现、窗口标题栏与任务栏图标是 uTopilot 的 Logo（不是 Python 的）；详细标签页 / 资源管理器里图标是「气泡 + U + 红点」（PK-2）
+- [ ] 资源管理器看 `uih.topilot.exe` 属性：`文件说明`/`公司` 有值，`原始文件名` 是 `uih.topilot.exe`，`产品名称`/`文件说明`/`公司` 有值，`文件版本` 与界面左下角 `v3.x` 一致；开始菜单快捷方式与卸载列表里也是这个图标；快捷方式目标指向 `uih.topilot.exe`、显示名是 `uTopilot`（PK-3 / PK-10）
+- [ ] 安装包双击：中文向导、不弹 UAC、默认目录在 `%LOCALAPPDATA%\Programs\uih.topilot`；装完开始菜单能搜到「uTopilot」，桌面快捷方式按勾选出现（PK-4）
+- [ ] 卸载后 `Programs\uih.topilot` 被清空，但 `%APPDATA%\uih.topilot` 里的笔记 / 备忘 / 密钥仍在；选择「同时删除数据」后目录才消失（PK-5）
 - [ ] 同版本再装一次：`应用和功能` 里仍只有一条 uTopilot；运行中安装会提示先关闭程序，不静默失败（PK-6）
 - [ ] 装完后打开笔记、备忘录两个应用：manifest 正常发现、图标与提示词都在，不是「应用列表空一截」（PK-7）
-- [ ] `du -sh dist/uTopilot` ≤ 120MB、setup.exe ≤ 60MB；`git status` 里没有 `build/`、`dist/`（PK-8）
+- [ ] `du -sh dist/uih.topilot` ≤ 120MB、setup.exe ≤ 60MB；`git status` 里没有 `build/`、`dist/`（PK-8）
 - [ ] 装完启动：任务栏按钮、系统托盘、悬浮球、窗口标题栏**四处图标都是「气泡 + U + 红点」**，不是空白/黑块、不是 Python 图标；桌面右键「属性 → 图标」也是（PK-9 / TH-27）
-- [ ] 断网、把 `%LOCALAPPDATA%\Programs\uTopilot\_internal\app\assets` 整个删掉再启动：图标仍然正常（图形走 qrc，不依赖随包文件）
+- [ ] 断网、把 `%LOCALAPPDATA%\Programs\uih.topilot\_internal\app\assets` 整个删掉再启动：图标仍然正常（图形走 qrc，不依赖随包文件）
 - [ ] 下拉框展开、勾选一个复选框、给数值框点上下箭头：箭头与对勾都正常显示（QSS 图标来自 `:/assets/qss/*.png`）
 - [ ] 任务栏按钮右键 → 属性，显示名是 `uTopilot`（`AppUserModelID` 已注册）；从开始菜单快捷方式启动时与直接双击 exe **归到同一个按钮**（PK-9）
 

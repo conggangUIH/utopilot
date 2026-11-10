@@ -3125,10 +3125,12 @@ def main():
     check("段落范围改成显式声明", test_paragraph_scope_is_opt_in)
     check("面板文案写明整篇", test_scope_copy_says_whole_document)
     check("fallback_scope 已彻底移除", test_no_fallback_scope_left)
-    print("[20] 打包与安装包（PK-1~PK-8 / v3.59）")
+    print("[20] 打包与安装包（PK-1~PK-10 / v3.59~v3.61）")
     check("spec 带图标/版本/资源/动态导入", test_packaging_spec_contract)
     check("安装包脚本按用户装且保留数据", test_installer_script_contract)
     check("版本号三处同源", test_version_single_source)
+    check("可执行文件名带 uih 前缀且单源", test_exe_name_is_single_source)
+    check("安装包用同一份 exe 名", test_installer_uses_exe_name)
 
     print("[21] 资源内嵌（TH-27 / v3.60）")
     check("qrc 清单与 rc_assets.py 同步", test_qrc_covers_all_assets)
@@ -3574,6 +3576,61 @@ def test_version_single_source():
     assert "#define AppVersion \"0.0.0\"" in iss, "iss 里只能有占位默认值，真版本由 /DAppVersion 传入"
     build = (root / "tools" / "build_exe.py").read_text(encoding="utf-8")
     assert '/DAppVersion={ver}' in build, "构建脚本必须把版本传给 Inno Setup"
+
+
+# ---------------------------------------------------------------- [22] v3.61 可执行文件名（PK-10）
+def test_exe_name_is_single_source():
+    """PK-10：可执行文件名必须以 `uih` 开头，且只有 `config.APP_NAME` 一个真源。
+
+    这条挡的是「改了一处忘另一处」：spec 里写 `name="uTopilot"` 时产物叫
+    `uTopilot.exe`、iss 里 `AppExe` 却写着 `uih.topilot.exe`，安装包找不到主程序
+    只会在**装到一半**报错，或者更糟——装完了但快捷方式指向不存在的文件。
+    """
+    assert config.APP_NAME.startswith("uih"), \
+        f"可执行文件主名必须以 uih 开头：{config.APP_NAME}"
+    assert config.APP_EXE == f"{config.APP_NAME}.exe", "APP_EXE 必须由 APP_NAME 派生"
+    root = Path(__file__).resolve().parents[1]
+    spec = (root / "packaging" / "uTopilot.spec").read_text(encoding="utf-8")
+    # EXE 与 COLLECT 两处都得用 APP_NAME，少一处就会一半产物叫旧名
+    assert spec.count("name=APP_NAME") == 2, \
+        "spec 的 EXE 与 COLLECT 必须都用 config.APP_NAME 作产物名"
+    assert 'name="uTopilot"' not in spec, "spec 里不许再硬编码产物名"
+    assert "from app.config import APP_NAME" in spec, "spec 必须从 config 取名字"
+    build = (root / "tools" / "build_exe.py").read_text(encoding="utf-8")
+    assert '_config_str("APP_NAME")' in build, "构建脚本必须从 config 读 APP_NAME"
+    assert 'EXE_DIR = ROOT / "dist" / APP_NAME' in build, "dist 目录名要跟着 APP_NAME"
+    # 代码里不该再有旧的 exe 名（ico 名是 uTopilot.ico，不在此列）
+    stale = []
+    for pat in ("*.py", "*.spec", "*.iss"):
+        for f in list(root.glob(pat)) + list((root / "packaging").glob(pat)) + list((root / "tools").glob(pat)):
+            if f.name == "rc_assets.py":
+                continue
+            if "uTopilot.exe" in f.read_text(encoding="utf-8", errors="replace"):
+                stale.append(str(f.relative_to(root)))
+    assert not stale, f"这些文件里还写着旧的可执行文件名 uTopilot.exe：{stale}"
+
+
+def test_installer_uses_exe_name():
+    """PK-10：安装包的目录名 / 主程序名 / 安装包文件名都走 `{#AppDirName}`。
+
+    显示名是另一回事：开始菜单、卸载列表、属性页的 `ProductName` 仍是 `uTopilot`，
+    改名只发生在文件名层面 —— 用户不该因为改名而找不到自己的程序。
+    """
+    root = Path(__file__).resolve().parents[1]
+    iss = (root / "packaging" / "uTopilot.iss").read_text(encoding="utf-8")
+    assert f'#define AppDirName "{config.APP_NAME}"' in iss, \
+        f"iss 的 AppDirName 默认值必须与 config.APP_NAME（{config.APP_NAME}）一致"
+    assert f'#define AppExe "{config.APP_EXE}"' in iss, \
+        f"iss 的 AppExe 默认值必须与 config.APP_EXE（{config.APP_EXE}）一致"
+    assert "DefaultDirName={localappdata}\\Programs\\{#AppDirName}" in iss, \
+        "安装目录要跟 exe 同名（PK-10），不能一个叫 uih.topilot 一个叫 uTopilot"
+    assert "OutputBaseFilename={#AppDirName}-{#AppVersion}-setup" in iss, \
+        "安装包文件名也要带 uih 前缀"
+    assert 'Source: "..\\dist\\{#AppDirName}\\*"' in iss, \
+        "[Files] 必须从 dist/{#AppDirName} 取文件，否则打包机换了目录名就装不进东西"
+    # 显示名保持产品名（改名不该改到用户看得见的地方）
+    assert f'#define AppName "{config.APP_TITLE}"' in iss, "开始菜单等显示名仍是产品名"
+    assert config.APP_TITLE == "uTopilot"
 
 
 # ---------------------------------------------------------------- [21] v3.60 资源内嵌（TH-27）

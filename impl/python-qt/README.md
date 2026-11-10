@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.60，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.61，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -213,7 +213,7 @@ DEFAULTS = [
 
 ## 自检
 
-组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板 / 就地建议 / 采纳率统计 / 用户自建动作 / 只读答案 / 纠错与改写动作边界 / 打包契约 / 资源内嵌（qrc），共 104 项）：
+组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板 / 就地建议 / 采纳率统计 / 用户自建动作 / 只读答案 / 纠错与改写动作边界 / 打包契约 / 资源内嵌（qrc），共 106 项）：
 
 ```bat
 .venv\Scripts\python.exe tests\check_apps.py
@@ -231,8 +231,8 @@ DEFAULTS = [
 ```
 
 ```
-dist\uTopilot\uTopilot.exe            ← 免安装版（onedir，双击即用）
-dist\uTopilot-<版本>-setup.exe        ← 安装包（中文向导、不弹 UAC）
+dist\uih.topilot\uih.topilot.exe       ← 免安装版（onedir，双击即用）
+dist\uih.topilot-<版本>-setup.exe     ← 安装包（中文向导、不弹 UAC）
 ```
 
 常用变体：`--exe-only` 只出目录（调打包问题时用）、`--setup-only` 复用已有目录只重打安装包、`--clean` 先清 `build/`+`dist/`。

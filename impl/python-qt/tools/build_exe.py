@@ -2,8 +2,11 @@
 
 产出两个东西：
 
-    dist/uTopilot/uTopilot.exe                 # onedir 应用目录（带图标、带版本资源）
-    dist/uTopilot-<版本>-setup.exe            # 安装包（按用户安装，不弹 UAC）
+    dist/uih.topilot/uih.topilot.exe            # onedir 应用目录（带图标、带版本资源）
+    dist/uih.topilot-<版本>-setup.exe           # 安装包（按用户安装，不弹 UAC）
+
+两个产物的文件名都派生自 `app/config.py::APP_NAME`（PK-10，`uih.` 前缀），
+脚本里不再出现第二份硬编码的名字。
 
 用法：
 
@@ -29,8 +32,6 @@ ROOT = Path(__file__).resolve().parents[1]          # impl/python-qt
 SPEC = ROOT / "packaging" / "uTopilot.spec"
 ISS = ROOT / "packaging" / "uTopilot.iss"
 VERSION_FILE = ROOT / "packaging" / "version_info.txt"
-EXE_DIR = ROOT / "dist" / "uTopilot"
-EXE = EXE_DIR / "uTopilot.exe"
 ICON = ROOT / "app" / "assets" / "uTopilot.ico"
 CONFIG = ROOT / "app" / "config.py"
 
@@ -48,6 +49,27 @@ ISCC_CANDIDATES = [
 
 class StageError(RuntimeError):
     """某一阶段失败。带上阶段名，让报错能一眼定位（PK-1 不做静默跳过）。"""
+
+
+def _config_str(name):
+    """从 `app/config.py` 读一个字符串常量。
+
+    与 `read_version()` 同理：用正则读而不是 import，构建进程不该为了拿一个名字
+    去拉起整个 app 包。
+    """
+    m = re.search(rf'^{name}\s*=\s*"([^"]+)"', CONFIG.read_text(encoding="utf-8"), re.M)
+    if not m:
+        raise StageError(f"读取 {name} 失败：app/config.py 里找不到它")
+    return m.group(1)
+
+
+# 可执行文件与安装目录的主名（PK-10）：唯一真源是 `app/config.py::APP_NAME`
+# （`uih.topilot`）。spec / iss / 产物路径全部由它派生 —— 三个地方各写一遍的话，
+# 改一处忘两处的表现不是报错，而是「产物名悄悄变回旧名字」。
+APP_NAME = _config_str("APP_NAME")
+APP_EXE = APP_NAME + ".exe"
+EXE_DIR = ROOT / "dist" / APP_NAME
+EXE = EXE_DIR / APP_EXE
 
 
 def _say(msg):
@@ -100,9 +122,9 @@ VSVersionInfo(
         [StringStruct(u'CompanyName', u'UIH'),
          StringStruct(u'FileDescription', u'uTopilot 桌面 AI 助手'),
          StringStruct(u'FileVersion', u'{ver}'),
-         StringStruct(u'InternalName', u'uTopilot'),
+         StringStruct(u'InternalName', u'{APP_NAME}'),
          StringStruct(u'LegalCopyright', u'Copyright (C) 2026 UIH'),
-         StringStruct(u'OriginalFilename', u'uTopilot.exe'),
+         StringStruct(u'OriginalFilename', u'{APP_EXE}'),
          StringStruct(u'ProductName', u'uTopilot'),
          StringStruct(u'ProductVersion', u'{ver}')])
     ]),
@@ -186,8 +208,9 @@ def build_setup(ver):
             "  装一个 Inno Setup 6（https://jrsoftware.org/isdl.php），或把 ISCC.exe 所在目录设到\n"
             "  环境变量 INNO_SETUP_DIR。只想先要 exe 目录的话加 --exe-only。")
     _say("[4/4] Inno Setup 生成安装包…")
-    run([str(iscc), f"/DAppVersion={ver}", str(ISS)], "Inno Setup")
-    setup = ROOT / "dist" / f"uTopilot-{ver}-setup.exe"
+    run([str(iscc), f"/DAppVersion={ver}", f"/DAppDirName={APP_NAME}",
+         f"/DAppExe={APP_EXE}", str(ISS)], "Inno Setup")
+    setup = ROOT / "dist" / f"{APP_NAME}-{ver}-setup.exe"
     if not setup.exists():
         raise StageError(f"ISCC 成功但没找到 {setup}")
     size = _mb(setup)
@@ -244,7 +267,7 @@ def main():
         else:
             if not EXE.exists():
                 raise StageError(f"--setup-only 需要已构建的 {EXE}")
-            _say("[1/3] 复用已有 dist/uTopilot")
+            _say(f"[1/3] 复用已有 dist/{APP_NAME}")
         if not args.exe_only:
             result["setup"] = str(build_setup(ver))
         result["exe"] = str(EXE)
