@@ -15,6 +15,8 @@
 #define AppExe "uTopilot.exe"
 #define AppPublisher "UIH"
 #define AppId "{{B4C2E7A1-5D3F-4E8B-9A62-7F1D0C4E5B93}"
+; 必须与 app/config.py::APP_ID 完全一致（自检 test_installer_script_contract 盯着）。
+#define AppUserModelId "UIH.uTopilot"
 
 [Setup]
 AppId={#AppId}
@@ -59,10 +61,19 @@ Name: "startupicon"; Description: "开机自动启动（托盘常驻）"; GroupD
 Source: "..\dist\uTopilot\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
+; AppUserModelID 写进快捷方式：任务栏按它归组、按它取显示名与图标。
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; AppUserModelID: "{#AppUserModelId}"
 Name: "{group}\卸载 {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
-Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: startupicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon; AppUserModelID: "{#AppUserModelId}"
+Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: startupicon; AppUserModelID: "{#AppUserModelId}"
+
+[Registry]
+; 运行期 main.py 调 SetCurrentProcessExplicitAppUserModelID("UIH.uTopilot")。
+; 只声明不注册时，Windows 找不到这个 AppID 的显示名与图标资源，任务栏按钮
+; 会退回一块空白/黑块 —— 正是「图标全黑」最容易被误判成「图标没打包」的原因。
+; IconUri 指 exe：图标取自 exe 内嵌资源（--icon 那一份），不依赖 %APPDATA% 数据。
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\{#AppUserModelId}"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\{#AppExe}"
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "启动 {#AppName}"; Flags: nowait postinstall skipifsilent

@@ -111,7 +111,7 @@ VSVersionInfo(
 )
 """
     VERSION_FILE.write_bytes(body.replace("\n", "\r\n").encode("utf-8"))
-    _say(f"[1/3] 版本资源已渲染：packaging/version_info.txt（版本 {ver}）")
+    _say(f"[1/4] 版本资源已渲染：packaging/version_info.txt（版本 {ver}）")
 
 
 def run(cmd, what, cwd=ROOT):
@@ -129,7 +129,12 @@ def run(cmd, what, cwd=ROOT):
 def build_exe():
     if not ICON.exists():
         raise StageError(f"缺少图标文件：{ICON}\n先跑 `python tools/make_ico.py --stdout > app/assets/uTopilot.ico`")
-    _say("[2/3] PyInstaller 构建中（onedir，首次约 1~3 分钟）…")
+    # 先把生成物刷新一遍（TH-27）：qrc 与 QSS 位图都是从 svg 派生的，
+    # 忘了重生成不会报错，只会让包里带着上一版的图 —— 典型的「改了没生效」。
+    _say("[2/4] 刷新资源：QSS 位图 + qrc 模块…")
+    run([sys.executable, str(ROOT / "tools" / "make_qss_icons.py"), "--all"], "QSS 图标生成")
+    run([sys.executable, str(ROOT / "tools" / "build_rc.py")], "qrc 编译")
+    _say("[3/4] PyInstaller 构建中（onedir，首次约 1~3 分钟）…")
     run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
          "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"),
          str(SPEC)], "PyInstaller")
@@ -180,7 +185,7 @@ def build_setup(ver):
             "找不到 Inno Setup 编译器 ISCC.exe。\n"
             "  装一个 Inno Setup 6（https://jrsoftware.org/isdl.php），或把 ISCC.exe 所在目录设到\n"
             "  环境变量 INNO_SETUP_DIR。只想先要 exe 目录的话加 --exe-only。")
-    _say("[3/3] Inno Setup 生成安装包…")
+    _say("[4/4] Inno Setup 生成安装包…")
     run([str(iscc), f"/DAppVersion={ver}", str(ISS)], "Inno Setup")
     setup = ROOT / "dist" / f"uTopilot-{ver}-setup.exe"
     if not setup.exists():
@@ -200,14 +205,19 @@ def check_frozen_layout():
     internal = EXE_DIR / "_internal"
     base = internal if internal.exists() else EXE_DIR
     need = [base / "app" / "assets" / "logo.svg",
-            base / "app" / "assets" / "uTopilot.ico"]
+            base / "app" / "assets" / "assets.qrc",
+            base / "app" / "assets" / "qss" / "check.png"]
     apps = ROOT / "app" / "apps"
     for manifest in sorted(apps.glob("*/manifest.json")):
         need.append(base / "app" / "apps" / manifest.parent.name / "manifest.json")
     missing = [str(p.relative_to(base)) for p in need if not p.exists()]
     if missing:
         raise StageError("随包资源缺失（PK-7）：\n  " + "\n  ".join(missing))
-    _say(f"      资源自检通过：assets 与 {len(need) - 2} 个应用 manifest 都在包里")
+    # uTopilot.ico 只服务构建期的 `--icon`，不是运行期必需（图标走 qrc）。
+    # 本机构建机上它偶尔会被安全软件从 dist 清掉，缺了不该拦住构建，但要吱一声。
+    if not (base / "app" / "assets" / "uTopilot.ico").exists():
+        _say("      提示：dist 里没有 uTopilot.ico（不影响运行，图标走 qrc 资源）")
+    _say(f"      资源自检通过：assets 与 {len(need) - 3} 个应用 manifest 都在包里")
 
 
 def main():

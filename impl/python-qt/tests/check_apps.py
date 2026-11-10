@@ -3130,6 +3130,11 @@ def main():
     check("安装包脚本按用户装且保留数据", test_installer_script_contract)
     check("版本号三处同源", test_version_single_source)
 
+    print("[21] 资源内嵌（TH-27 / v3.60）")
+    check("qrc 清单与 rc_assets.py 同步", test_qrc_covers_all_assets)
+    check("图标与悬浮球真的渲染出像素", test_brand_icon_renders_pixels)
+    check("QSS 图标只指 qrc 里的 PNG", test_qss_icons_are_qrc_png)
+
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
     for _, name, err in failed:
@@ -3547,6 +3552,13 @@ def test_installer_script_contract():
     assert "Files: {app}" not in iss and "uih.topilot" not in iss.split("[Files]")[1].split("[Icons]")[0],         "安装步骤不得把数据目录写进 [Files]（程序与数据必须分离）"
     lang = _pkg_dir() / "languages" / "ChineseSimplified.isl"
     assert lang.exists(), "官方 Inno Setup 不带简体中文，语言文件必须随仓库"
+    # 任务栏认「这是谁」靠 AppUserModelID：只调 API 不注册，按钮就没名没图标
+    assert f'#define AppUserModelId "{config.APP_ID}"' in iss, \
+        f"iss 里的 AppUserModelId 必须与 config.APP_ID（{config.APP_ID}）一致"
+    assert 'Subkey: "Software\\Classes\\AppUserModelId\\{#AppUserModelId}"' in iss, \
+        "必须在注册表登记 AppUserModelId，否则任务栏按钮是空白/黑块"
+    assert '"DisplayName"' in iss and '"IconUri"' in iss, "AppUserModelId 要有显示名与图标"
+    assert 'AppUserModelID: "{#AppUserModelId}"' in iss, "快捷方式要带 AppUserModelID 才能正确归组"
 
 
 def test_version_single_source():
@@ -3562,6 +3574,69 @@ def test_version_single_source():
     assert "#define AppVersion \"0.0.0\"" in iss, "iss 里只能有占位默认值，真版本由 /DAppVersion 传入"
     build = (root / "tools" / "build_exe.py").read_text(encoding="utf-8")
     assert '/DAppVersion={ver}' in build, "构建脚本必须把版本传给 Inno Setup"
+
+
+# ---------------------------------------------------------------- [21] v3.60 资源内嵌（TH-27）
+def test_qrc_covers_all_assets():
+    """qrc 里列的每个文件，都必须真的编进 `app/rc_assets.py`。
+
+    挡的是「加了图标 / 改了 logo，忘了跑 tools/build_rc.py」：这种时候开发环境
+    还看得见（`brand.renderer()` 会退回读磁盘文件），只有打包后才全空 ——
+    装完才发现的那种失败，靠眼睛是发现不了的。
+    """
+    import re
+    from PyQt5.QtCore import QFile
+    import app.rc_assets  # noqa: F401  触发 qInitResources()
+    root = Path(__file__).resolve().parents[1]
+    qrc = (root / "app" / "assets" / "assets.qrc").read_text(encoding="utf-8")
+    files = re.findall(r"<file>([^<]+)</file>", qrc)
+    assert files, "assets.qrc 里一个文件都没有"
+    missing = [f for f in files if not QFile(f":/assets/{f}").exists()]
+    assert not missing, f"这些文件没编进 rc_assets.py（跑 tools/build_rc.py）：{missing}"
+    gone = [f for f in files if not (root / "app" / "assets" / f).exists()]
+    assert not gone, f"assets.qrc 引用了不存在的文件：{gone}"
+
+
+def test_brand_icon_renders_pixels():
+    """图标「非空」不等于「看得见」：全透明的图标在任务栏上就是一块空白。
+
+    这条同时钉住取图走的是 qrc —— 打包后磁盘上的 `.svg` 是密文（本机透明加密
+    系统按写入进程加密），只有 qrc 那条路通。
+    """
+    from app import brand
+    ic = brand.icon()
+    assert not ic.isNull(), "brand.icon() 返回空图标"
+    assert sorted(s.width() for s in ic.availableSizes()) == sorted(brand.ICON_SIZES), \
+        f"图标尺寸集不对：{ic.availableSizes()}"
+    assert not brand._blank(ic.pixmap(32, 32)), \
+        "32px 图标全透明 —— 任务栏会显示成白块/黑块"
+    assert not brand._blank(brand.ball_pixmap(60)), \
+        "悬浮球 60px 贴图全透明 —— 球会整颗消失"
+    assert not brand._blank(brand.pixmap(24, outline=True)), "深色界面用的线稿版全透明"
+
+
+def test_qss_icons_are_qrc_png():
+    """QSS 的 `url()` 只允许指 `:/assets/qss/*.png`。
+
+    两个坑都踩过，规则必须写死在自检里：
+    - 指磁盘 `.svg`：打包后是密文，下拉箭头与勾选中对勾**静默消失**；
+    - 指 qrc 里的 `.svg`：PyQt5 的 qsvg 插件在 resource engine 上**硬崩**
+      （`QPixmap(":/assets/x.svg")` 直接退出，退出码 127，没有 traceback）。
+    PNG 走 QtGui 内建解码，两端都安全。
+    """
+    import re
+    from PyQt5.QtCore import QFile
+    from app import theme
+    urls = []
+    for th in ("light", "dark"):
+        qss = theme.stylesheet(th)
+        assert "$" not in qss, f"{th} 主题里还有没替换掉的占位符"
+        urls += re.findall(r'url\("([^"]+)"\)', qss)
+    assert urls, "QSS 里一个图标都没有"
+    bad = [u for u in urls if not (u.startswith(":/assets/qss/") and u.endswith(".png"))]
+    assert not bad, f"QSS 图标必须指 :/assets/qss/*.png：{bad}"
+    for u in sorted(set(urls)):
+        assert QFile(u).exists(), f"QSS 引用了不存在的资源：{u}"
 
 
 if __name__ == "__main__":

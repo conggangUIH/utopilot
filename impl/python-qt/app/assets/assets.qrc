@@ -1,0 +1,16 @@
+<RCC>
+  <qresource prefix="/assets">
+    <file>check-white.svg</file>
+    <file>chevron-down-dark.svg</file>
+    <file>chevron-down-light.svg</file>
+    <file>chevron-up-dark.svg</file>
+    <file>chevron-up-light.svg</file>
+    <file>logo-outline.svg</file>
+    <file>logo.svg</file>
+    <file>qss/check.png</file>
+    <file>qss/chevron-down-dark.png</file>
+    <file>qss/chevron-down-light.png</file>
+    <file>qss/chevron-up-dark.png</file>
+    <file>qss/chevron-up-light.png</file>
+  </qresource>
+</RCC>

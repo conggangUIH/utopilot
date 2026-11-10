@@ -4,14 +4,16 @@ token 与 docs/PRD-uTopilot.md 第 13 章、shared/theme.tokens.json 保持一�
 markdown 渲染（mdrender）也从此处取当前主题色，避免暗色下出现白底黑字。
 """
 from string import Template
-from pathlib import Path
 
 from PyQt5.QtCore import QTranslator
 from PyQt5.QtGui import QColor, QPalette
 
-# 少量矢量图标（SVG 文本，随主题取色）。
-# 用 SVG 而非 PNG：本机有加密系统，保存的 PNG 无法被读取。
-_ASSETS = Path(__file__).resolve().parent / "assets"
+from . import rc_assets  # noqa: F401  注册 :/assets/*，QSS 的 url() 才能取到（TH-27）
+
+# QSS 用到的位图图标走 qrc 里的 PNG，不走磁盘 SVG —— 两个原因，都在
+# `tools/make_qss_icons.py` 里写清了：磁盘 SVG 打包后是密文；qrc+SVG 会让
+# PyQt5 的 qsvg 插件硬崩。QSS 路径在此集中拼，别处不要写 url()。
+QSS_ICON_DIR = ":/assets/qss"
 
 LIGHT = dict(
     bg="#F5F7FB", card="#FFFFFF", text="#1F2430", sub="#6B7280", border="#E8EBF2",
@@ -575,9 +577,9 @@ QPushButton#CopyChip[tiny="true"]:hover { background: $hover; border-color: $pri
 def stylesheet(theme="light"):
     t = dict(DARK if theme == "dark" else LIGHT)
     suffix = "dark" if theme == "dark" else "light"
-    t["chev_up"] = (_ASSETS / f"chevron-up-{suffix}.svg").as_posix()
-    t["chev_down"] = (_ASSETS / f"chevron-down-{suffix}.svg").as_posix()
-    t["check"] = (_ASSETS / "check-white.svg").as_posix()
+    t["chev_up"] = f"{QSS_ICON_DIR}/chevron-up-{suffix}.png"
+    t["chev_down"] = f"{QSS_ICON_DIR}/chevron-down-{suffix}.png"
+    t["check"] = f"{QSS_ICON_DIR}/check.png"
     return _QSS.substitute(**t)
 
 

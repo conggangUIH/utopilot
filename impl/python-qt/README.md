@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.59，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.60，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -213,7 +213,7 @@ DEFAULTS = [
 
 ## 自检
 
-组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板 / 就地建议 / 采纳率统计 / 用户自建动作 / 只读答案 / 纠错与改写动作边界，共 86 项）：
+组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板 / 就地建议 / 采纳率统计 / 用户自建动作 / 只读答案 / 纠错与改写动作边界 / 打包契约 / 资源内嵌（qrc），共 104 项）：
 
 ```bat
 .venv\Scripts\python.exe tests\check_apps.py
@@ -263,7 +263,20 @@ dist\uTopilot-<版本>-setup.exe        ← 安装包（中文向导、不弹 UA
 ./.venv/Scripts/python tools/make_ico.py --stdout > app/assets/uTopilot.ico
 ```
 
-任务栏图标为什么会显示 Python 的：Windows 按 AppUserModelID 给任务栏按钮归组、并取该组 exe 的图标。`main.py` 启动时已调用 `SetCurrentProcessExplicitAppUserModelID`（`config.APP_ID`）把进程挂到自己的身份上，所以从源码直接跑也显示 Logo；但「右键任务栏 → 属性」里的程序名仍是 `python.exe`，只有打包成 exe 才会变成 uTopilot。
+任务栏图标为什么会显示 Python 的：Windows 按 AppUserModelID 给任务栏按钮归组、并取该组 exe 的图标。`main.py` 启动时已调用 `SetCurrentProcessExplicitAppUserModelID`（`config.APP_ID`）把进程挂到自己的身份上，所以从源码直接跑也显示 Logo；但「右键任务栏 → 属性」里的程序名仍是 `python.exe`，只有打包成 exe 才会变成 uTopilot。**光声明不够**：安装包还会在 `HKCU\Software\Classes\AppUserModelId\UIH.uTopilot` 登记 `DisplayName` / `IconUri`，否则 Windows 找不到这个 AppID 的名字和图标，按钮就是一块空白。
+
+### 图形资源为什么走 qrc（TH-27 / PK-9）
+
+`app/assets/*.svg` 是图形真源，但**运行时取图不读磁盘**：`pyrcc5` 把它们编进 `app/rc_assets.py`，`brand.py` 取 `:/assets/logo.svg`。原因是本机的透明加密系统按「写入进程」加密——PyInstaller 把 `logo.svg` 复制进 `dist/` 的那一刻落盘就是密文（文件头写着 `E-SafeNet LOCK`），只有 Python 进程能解，打包后的 exe 读到乱码，`QSvgRenderer` 直接 `isValid()=False`，于是 `QIcon` 七个尺寸全透明：任务栏一块空白、托盘没图、悬浮球整颗不见。qrc 编进 pyc，不经过文件系统。
+
+QSS 的 `url()` 吃不进内存资源，所以另有一份 PNG：`tools/make_qss_icons.py` 把箭头 / 对勾渲染成 `app/assets/qss/*.png`，同样进 qrc，QSS 指 `:/assets/qss/*.png`。**不能**让 QSS 指 qrc 里的 SVG——PyQt5 的 qsvg 插件在 resource engine 上会硬崩（`QPixmap(":/assets/x.svg")` 直接退出码 127，没有 traceback）。
+
+改了图之后（两份都要重生成；`build_exe.py` 在打包前会自动跑）：
+
+```bat
+.venv\Scripts\python.exe tools\make_qss_icons.py --all
+.venv\Scripts\python.exe tools\build_rc.py
+```
 
 ## 说明
 
