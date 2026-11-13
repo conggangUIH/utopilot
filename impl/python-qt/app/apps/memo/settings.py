@@ -30,4 +30,11 @@ DEFAULTS = [
         "default": True,
         "hint": "AI 结果替换正文前先弹确认，避免误覆盖已写好的内容",
     },
+    {
+        "key": "default_preview",
+        "label": "打开时预览",
+        "type": "bool",
+        "default": True,
+        "hint": "默认显示渲染后的 Markdown（只读），点「编辑」才进编辑模式；关掉后回到打开即编辑",
+    },
 ]

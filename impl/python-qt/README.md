@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.63，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.64，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -133,6 +133,20 @@ python -m venv .venv
 
 两个应用共用同一套 AI 能力：笔记「润色 / 摘要 / 续写」，备忘录「提取待办 / 整理归类」；
 结果以流式面板呈现，**点按钮才回写正文**，不会自动覆盖。无模型 / 无密钥时面板直接给出「去配置模型」。
+
+### Markdown 预览编辑控件（v3.64 / APP-R15）
+
+`app/ui/md_editor.py::MarkdownPreviewEditor` 是三个组件应用（笔记 / 备忘录 / 脚手架模板）共用的正文控件：
+**出厂默认预览**（`core/uikit.MarkdownView` 渲染后的 Markdown，只读），点工具条里带图标的「编辑」按钮
+或双击预览正文才切到 `MediaTextEdit` 源码；编辑态按钮变成「预览」可切回。空正文时预览页给一行提示
+和「开始编辑」按钮。单击**不**被接管——选中复制、点开图片、外链照旧。
+
+应用设置里的「打开时预览」（`default_preview`，默认 `true`）可关掉，回到打开即编辑；笔记与备忘录
+各存各的值（AS-2）。新建笔记 / 快速新增是例外：空正文直接给光标。
+
+控件只管显示：不碰落盘、不碰 AI、不认识 Controller。切回预览时页面通过 `modeChanged` 把未保存的
+改动收掉；预览态的 `TextSurface.widget()` 返回**当前可见控件**（TA-22），所以命令面板与 ✨ AI 菜单
+不会因编辑器隐藏而变空，取文按「无选中即整篇」，采纳后预览立刻刷新且不把用户踢进编辑态。
 
 新增应用：
 

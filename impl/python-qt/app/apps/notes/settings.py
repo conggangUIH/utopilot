@@ -28,7 +28,7 @@ DEFAULTS = [
         "key": "default_preview",
         "label": "打开时预览",
         "type": "bool",
-        "default": False,
-        "hint": "选中笔记直接显示渲染结果，适合只读复习；需要编辑时点「编辑」切回",
+        "default": True,
+        "hint": "默认显示渲染后的 Markdown（只读），点「编辑」才进编辑模式；关掉后回到打开即编辑",
     },
 ]

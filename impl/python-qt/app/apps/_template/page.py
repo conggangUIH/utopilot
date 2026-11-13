@@ -11,14 +11,15 @@
 from PyQt5.QtCore import QPoint, Qt, QTimer
 from PyQt5.QtGui import QTextCursor
 from PyQt5.QtWidgets import (
-    QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem, QPlainTextEdit,
+    QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem,
     QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ...core.storage import new_id, now_ms
 from ...core.text_ai import MODE_APPEND, MODE_INSERT, MODE_REPLACE, TextSurface
-from ...core.uikit import ListDetailPage, MarkdownView, insert_block_text
+from ...core.uikit import ListDetailPage, insert_block_text
 from ...ui.dialogs import ConfirmDialog
+from ...ui.md_editor import MarkdownPreviewEditor
 from ...ui.widgets import ElideLabel, EmptyState, TwoLineDelegate
 
 
@@ -34,6 +35,7 @@ class AppPage(ListDetailPage):
         self._loading = False
         self._query = ""
         self._rows = []
+        self._mode_applied = False          # 构造期按设置定一次态（NS-15 / APP-R15）
         self._build_ui()
         # 文本面注册（§19 TA-2）：声明「哪个控件是正文」，AI 就接上了
         self._rev = 0
@@ -50,6 +52,11 @@ class AppPage(ListDetailPage):
     def apply_settings(self):
         """设置改完后宿主会调这里，让新值立刻生效（不必重启）。"""
         self._save_timer.setInterval(max(300, int(self.ctx.settings.get("autosave_ms", 800) or 800)))
+        # 构造期定一次态；之后用户手动切过模式就不再被「保存设置」抢回去。
+        if self._mode_applied and self._cur_id:
+            return
+        self._set_mode(bool(self.ctx.settings.get("default_preview", True)))
+        self._mode_applied = True
 
     # ---------- 界面 ----------
     def _build_ui(self):
@@ -93,26 +100,19 @@ class AppPage(ListDetailPage):
         head.addWidget(btn_del)
         v.addLayout(head)
 
-        self.body_stack = QStackedWidget(pane)
-        self.editor = QPlainTextEdit(self.body_stack)
-        self.editor.setObjectName("MdEditor")
-        self.editor.setPlaceholderText("支持 Markdown")
-        self.editor.textChanged.connect(self._touch)
-        self.preview = MarkdownView(self.body_stack)
-        self.body_stack.addWidget(self.editor)
-        self.body_stack.addWidget(self.preview)
-        v.addWidget(self.body_stack, 1)
+        # 正文区用平台共享控件（APP-R15）：默认预览，点「编辑」才进编辑态。
+        self.body = MarkdownPreviewEditor(pane, default_preview=True)
+        self.body.modeChanged.connect(self._on_mode_changed)
+        self.body.editor.setPlaceholderText("支持 Markdown")
+        self.body.editor.textChanged.connect(self._touch)
+        # 别名：保存 / TextSurface 仍按老名字取正文，换成平台控件不必全页改写
+        self.editor = self.body.editor
+        self.preview = self.body.preview
+        self.body_stack = self.body.stack
+        v.addWidget(self.body, 1)
 
         modes = QHBoxLayout()
-        self.btn_edit = QPushButton("编辑", pane, objectName="GhostMini")
-        self.btn_edit.setCheckable(True)
-        self.btn_edit.setChecked(True)
-        self.btn_edit.clicked.connect(lambda: self._set_mode(False))
-        self.btn_preview = QPushButton("预览", pane, objectName="GhostMini")
-        self.btn_preview.setCheckable(True)
-        self.btn_preview.clicked.connect(lambda: self._set_mode(True))
-        modes.addWidget(self.btn_edit)
-        modes.addWidget(self.btn_preview)
+        modes.addWidget(self.body.mode_button())
         modes.addStretch(1)
         v.addLayout(modes)
 
@@ -173,8 +173,7 @@ class AppPage(ListDetailPage):
         else:
             self.stack.setCurrentIndex(1)
             self.title_edit.setText(item.get("title") or "")
-            self.editor.setPlainText(item.get("body") or "")
-            self.preview.set_markdown(item.get("body") or "")
+            self.body.set_text(item.get("body") or "")
         self._loading = False
 
     # ---------- 编辑 ----------
@@ -222,16 +221,21 @@ class AppPage(ListDetailPage):
         self.refresh()
         self.ctx.toast("已删除", "ok")
 
-    def _set_mode(self, preview):
-        self._flush()
+    def _is_preview(self):
+        """当前正文是不是只读渲染态（TA-22）。"""
+        return self.body.is_preview()
+
+    def _on_mode_changed(self, preview):
         if preview:
-            self.preview.set_markdown(self.editor.toPlainText())
-        self.body_stack.setCurrentIndex(1 if preview else 0)
+            self._flush()
+
+    def _set_mode(self, preview):
+        self.body.set_mode(bool(preview))
 
     # ---------- AI（§19） ----------
     def _show_ai_menu(self):
         """动作清单由宿主按 `AppBodySurface` 的声明生成，本页不维护按钮表。"""
-        menu = self.ctx.text_menu_for(self.editor, self)
+        menu = self.ctx.text_menu_for(self.body.ai_widget(), self)
         if menu is None:
             self.ctx.toast("文字助手不可用", "warn")
             return
@@ -254,7 +258,7 @@ class AppPage(ListDetailPage):
         self._flush()
 
     def apply_theme(self):
-        self.preview.apply_theme()
+        self.body.apply_theme()
         self.list.viewport().update()
 
 
@@ -279,13 +283,20 @@ class AppBodySurface(TextSurface):
         self._scope = ""
 
     def widget(self):
-        return self.page.editor
+        # TA-22：预览态必须返回当前可见控件，否则 visible_surfaces() 把
+        # 整个文本面判为不可见，命令面板 / 浮条 / AI 菜单会一起消失。
+        return self.page.body.ai_widget()
 
     def text(self):
         self._scope = "document"
         return self.page.editor.toPlainText()
 
     def selection(self):
+        if self.page._is_preview():
+            # 渲染文档回不到源码位置：预览态一律「无选中 → 整篇」（TA-21）。
+            self._scope = "document"
+            self._sel = None
+            return ""
         cur = self.page.editor.textCursor()
         if not cur.hasSelection():
             self._sel = None
@@ -295,6 +306,10 @@ class AppBodySurface(TextSurface):
         return cur.selectedText()
 
     def block(self):
+        if self.page._is_preview():
+            self._scope = "document"
+            self._blk = None
+            return ""
         cur = self.page.editor.textCursor()
         self._scope = "paragraph"
         self._blk = QTextCursor(cur)

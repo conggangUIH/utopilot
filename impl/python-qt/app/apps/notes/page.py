@@ -9,16 +9,17 @@ from pathlib import Path
 from PyQt5.QtCore import QPoint, Qt, QTimer
 from PyQt5.QtGui import QKeySequence, QTextCursor
 from PyQt5.QtWidgets import (
-    QApplication, QButtonGroup, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QListWidgetItem, QMenu, QPushButton, QShortcut, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ... import media
 from ...core.storage import now_ms
 from ...core.text_ai import MODE_APPEND, MODE_INSERT, MODE_REPLACE, TextSurface
-from ...core.uikit import ListDetailPage, MarkdownView, insert_block_text
+from ...core.uikit import ListDetailPage, insert_block_text
 from ...ui.dialogs import ConfirmDialog, InputDialog
-from ...ui.widgets import ElideLabel, EmptyState, MediaTextEdit, TwoLineDelegate
+from ...ui.md_editor import MarkdownPreviewEditor
+from ...ui.widgets import ElideLabel, EmptyState, TwoLineDelegate
 from .data import (
     NoteRepo, display_title, from_json, from_markdown, plain_preview,
     safe_filename, sub_line, to_markdown, unique_name,
@@ -37,6 +38,7 @@ class NotesPage(ListDetailPage):
         self._query = ""
         self._last_toast = 0.0
         self._rows = []                     # 当前列表展示的笔记（已过滤排序）
+        self._mode_applied = False          # 构造期按设置定一次态（NS-15）
 
         self._build_left()
         self._build_right()
@@ -66,11 +68,14 @@ class NotesPage(ListDetailPage):
         st = self.ctx.settings
         ms = int(st.get("autosave_ms", 800) or 800)
         self._save_timer.setInterval(max(300, ms))
-        if not self._cur_id:
-            preview = bool(st.get("default_preview", False))
-            self._set_mode(preview)
-            self.btn_preview.setChecked(preview)
-            self.btn_edit.setChecked(not preview)
+        # 构造期必须定一次态：refresh() 可能已经选中第一条笔记（_cur_id 非空），
+        # 只用 _cur_id 当哨兵会让「默认预览」被整段跳过。之后用户手动切过模式，
+        # 保存设置时就不该再把它抢回去（NS-15 / APP-R15）。
+        if self._mode_applied and self._cur_id:
+            return
+        preview = bool(st.get("default_preview", True))
+        self._set_mode(preview)
+        self._mode_applied = True
 
     def open_settings(self):
         """本应用的可调项（设置 / 提示词 / 数据）——交给宿主在「应用」页内嵌呈现。
@@ -147,17 +152,10 @@ class NotesPage(ListDetailPage):
         # 「有没有可加工的文字」这种状态会停在页面构造那一刻（§19 TA-3）。
         self.ai_btn.clicked.connect(self._show_ai_menu)
 
-        self.btn_edit = QPushButton("编辑", editor, objectName="GhostMini")
-        self.btn_preview = QPushButton("预览", editor, objectName="GhostMini")
-        for b in (self.btn_edit, self.btn_preview):
-            b.setCheckable(True)
-        self.mode_group = QButtonGroup(self)
-        self.mode_group.setExclusive(True)
-        self.mode_group.addButton(self.btn_edit, 0)
-        self.mode_group.addButton(self.btn_preview, 1)
-        self.btn_edit.setChecked(True)
-        self.btn_edit.clicked.connect(lambda: self._set_mode(False))
-        self.btn_preview.clicked.connect(lambda: self._set_mode(True))
+        # 模式按钮由共享控件提供（APP-R15）：默认预览，点「编辑」才进编辑态。
+        # 页面只负责把它摆进本页动作行，控件不认识本页布局、也不碰落盘。
+        self.body = MarkdownPreviewEditor(editor, base=self.data_dir, default_preview=True)
+        self.body.modeChanged.connect(self._on_mode_changed)
 
         self.btn_export = QPushButton("导出", editor, objectName="GhostMini")
         self.btn_export.clicked.connect(self.export_current)
@@ -170,26 +168,24 @@ class NotesPage(ListDetailPage):
         self.btn_del.clicked.connect(self.delete_current)
 
         bar.addWidget(self.ai_btn)
-        bar.addWidget(self.btn_edit)
-        bar.addWidget(self.btn_preview)
+        bar.addWidget(self.body.mode_button())
         bar.addStretch(1)
         bar.addWidget(self.btn_copy)
         bar.addWidget(self.btn_export)
         bar.addWidget(self.btn_del)
         v.addLayout(bar)
 
-        self.body_stack = QStackedWidget(editor)
-        self.editor = MediaTextEdit(self.body_stack)
-        self.editor.setObjectName("MdEditor")
-        self.editor.setPlaceholderText(
+        self.body.set_image_sink(self.insert_image)
+        self.body.editor.setPlaceholderText(
             "支持 Markdown：# 标题　- 列表　**粗体**　| 表格 |　``` 代码块 ```\n"
             "截图可直接 Ctrl+V 粘贴，图片文件可拖进来（右键也能插入）")
-        self.editor.set_image_sink(self.insert_image)
-        self.editor.textChanged.connect(self._touch)
-        self.preview = MarkdownView(self.body_stack, base=self.data_dir)
-        self.body_stack.addWidget(self.editor)
-        self.body_stack.addWidget(self.preview)
-        v.addWidget(self.body_stack, 1)
+        self.body.editor.textChanged.connect(self._touch)
+        # 别名：保存 / 导出 / 复制 / TextSurface 仍按老名字取正文，
+        # 换成平台控件不该逼着整页改写（APP-R15）。
+        self.editor = self.body.editor
+        self.preview = self.body.preview
+        self.body_stack = self.body.stack
+        v.addWidget(self.body, 1)
 
         self.stack.addWidget(empty)
         self.stack.addWidget(editor)
@@ -277,8 +273,7 @@ class NotesPage(ListDetailPage):
         else:
             self.stack.setCurrentWidget(self.editor_page)
             self.title_edit.setText(note.get("title") or "")
-            self.editor.setPlainText(note.get("body") or "")
-            self.preview.set_markdown(note.get("body") or "")
+            self.body.set_text(note.get("body") or "")
             self._update_meta(note)
         self._loading = False
 
@@ -311,7 +306,7 @@ class NotesPage(ListDetailPage):
         self._refresh_row(note)
         # 正文改动走防抖（不在击键路径重排），落盘时补一次置顶
         self._resort(keep=self._cur_id)
-        if self.mode_group.checkedId() == 1:
+        if self.body.is_preview():
             self.preview.set_markdown(body)
         now = time.time()
         if manual or now - self._last_toast > 3:
@@ -412,14 +407,17 @@ class NotesPage(ListDetailPage):
         self.refresh(select=keep, reload=False, keep=keep)
         return True
 
-    def _set_mode(self, preview):
+    def _is_preview(self):
+        """当前正文是不是只读渲染态（TA-22）。"""
+        return self.body.is_preview()
+
+    def _on_mode_changed(self, preview):
+        """控件切态后页面补业务动作：回预览前把未落盘的改动收掉。"""
         if preview:
             self._flush()
-            self.preview.set_markdown(self.editor.toPlainText())
-            self.body_stack.setCurrentWidget(self.preview)
-        else:
-            self.body_stack.setCurrentWidget(self.editor)
-            self.editor.setFocus()
+
+    def _set_mode(self, preview):
+        self.body.set_mode(bool(preview))
 
     # ================= 动作 =================
     def new_note(self):
@@ -478,7 +476,7 @@ class NotesPage(ListDetailPage):
         本页不知道有哪些动作、也不知道点了之后怎么请求——那些都在宿主。
         它只回答一件事：哪个控件是本页的正文（`NotesBodySurface`）。
         """
-        menu = self.ctx.text_menu_for(self.editor, self)
+        menu = self.ctx.text_menu_for(self.body.ai_widget(), self)
         if menu is None:
             self.ctx.toast("文字助手不可用", "warn")
             return
@@ -647,7 +645,7 @@ class NotesPage(ListDetailPage):
         self._resort()
 
     def apply_theme(self):
-        self.preview.apply_theme()
+        self.body.apply_theme()
         self.list.viewport().update()
 
 
@@ -673,13 +671,20 @@ class NotesBodySurface(TextSurface):
 
     # ---------- 取文 ----------
     def widget(self):
-        return self.page.editor
+        # TA-22：预览态必须返回当前可见控件，否则 visible_surfaces() 把
+        # 整个文本面判为不可见，命令面板 / 浮条 / AI 菜单会一起消失。
+        return self.page.body.ai_widget()
 
     def text(self):
         self._scope = "document"
         return self.page.editor.toPlainText()
 
     def selection(self):
+        if self.page._is_preview():
+            # 渲染文档回不到源码位置：预览态一律「无选中 → 整篇」（TA-21）。
+            self._scope = "document"
+            self._sel = None
+            return ""
         cur = self.page.editor.textCursor()
         if not cur.hasSelection():
             self._sel = None
@@ -689,6 +694,10 @@ class NotesBodySurface(TextSurface):
         return cur.selectedText()
 
     def block(self):
+        if self.page._is_preview():
+            self._scope = "document"
+            self._blk = None
+            return ""
         cur = self.page.editor.textCursor()
         self._scope = "paragraph"
         self._blk = QTextCursor(cur)

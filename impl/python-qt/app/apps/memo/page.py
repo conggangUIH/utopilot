@@ -21,9 +21,10 @@ from ...core.text_ai import (
     MODE_APPEND, MODE_INSERT, MODE_REPORT, MODE_REPLACE, SCOPE_DOCUMENT,
     SCOPE_SELECTION, TextAction, TextSurface,
 )
-from ...core.uikit import ListDetailPage, MarkdownView, insert_block_text
+from ...core.uikit import ListDetailPage, insert_block_text
 from ...ui.dialogs import ConfirmDialog
-from ...ui.widgets import ElideLabel, EmptyState, MediaTextEdit
+from ...ui.md_editor import MarkdownPreviewEditor
+from ...ui.widgets import ElideLabel, EmptyState
 from .data import (
     MemoRepo, display_title, from_checklist, plain_preview, sub_line, to_checklist,
 )
@@ -125,6 +126,7 @@ class MemoPage(ListDetailPage):
         self._filter = "all"
         self._last_toast = 0.0
         self._rows = []
+        self._mode_applied = False          # 构造期按设置定一次态（MM-12）
 
         self._build_left()
         self._build_right()
@@ -150,6 +152,12 @@ class MemoPage(ListDetailPage):
     def apply_settings(self):
         st = self.ctx.settings
         self._save_timer.setInterval(max(300, int(st.get("autosave_ms", 800) or 800)))
+        # 构造期定一次态（refresh 可能已经选中第一条，不能用 _cur_id 当哨兵），
+        # 之后用户手动切过模式就不再被「保存设置」抢回去（MM-12 / APP-R15）。
+        if self._mode_applied and self._cur_id:
+            return
+        self._set_mode(bool(st.get("default_preview", True)))
+        self._mode_applied = True
         key = str(st.get("default_filter", "all") or "all")
         btn = self._filter_btns.get(key)
         if btn is not None:
@@ -258,36 +266,25 @@ class MemoPage(ListDetailPage):
         self.ai_btn.clicked.connect(self._show_ai_menu)
         bar.addWidget(self.ai_btn)
 
-        self.btn_edit = QPushButton("编辑", editor, objectName="GhostMini")
-        self.btn_preview = QPushButton("预览", editor, objectName="GhostMini")
-        for b in (self.btn_edit, self.btn_preview):
-            b.setCheckable(True)
-        self.mode_group = QButtonGroup(self)
-        self.mode_group.setExclusive(True)
-        self.mode_group.addButton(self.btn_edit, 0)
-        self.mode_group.addButton(self.btn_preview, 1)
-        self.btn_edit.setChecked(True)
-        self.btn_edit.clicked.connect(lambda: self._set_mode(False))
-        self.btn_preview.clicked.connect(lambda: self._set_mode(True))
-        bar.addWidget(self.btn_edit)
-        bar.addWidget(self.btn_preview)
+        # 模式按钮由共享控件提供（APP-R15 / MM-12）：默认预览，点「编辑」才进编辑态。
+        self.body = MarkdownPreviewEditor(editor, base=self.data_dir, default_preview=True)
+        self.body.modeChanged.connect(self._on_mode_changed)
+        bar.addWidget(self.body.mode_button())
         bar.addStretch(1)
         self.btn_del = QPushButton("删除", editor, objectName="Danger")
         self.btn_del.clicked.connect(self.delete_current)
         bar.addWidget(self.btn_del)
         v.addLayout(bar)
 
-        self.body_stack = QStackedWidget(editor)
-        self.editor = MediaTextEdit(self.body_stack)
-        self.editor.setObjectName("MdEditor")
-        self.editor.setPlaceholderText(
+        self.body.set_image_sink(self.insert_image)
+        self.body.editor.setPlaceholderText(
             "补充说明、链接、子任务……支持 Markdown；截图可直接粘贴，图片文件可拖进来")
-        self.editor.set_image_sink(self.insert_image)
-        self.editor.textChanged.connect(self._touch)
-        self.preview = MarkdownView(self.body_stack, base=self.data_dir)
-        self.body_stack.addWidget(self.editor)
-        self.body_stack.addWidget(self.preview)
-        v.addWidget(self.body_stack, 1)
+        self.body.editor.textChanged.connect(self._touch)
+        # 别名：保存 / 导出 / 复制 / TextSurface 仍按老名字取正文（APP-R15）
+        self.editor = self.body.editor
+        self.preview = self.body.preview
+        self.body_stack = self.body.stack
+        v.addWidget(self.body, 1)
 
         self.stack.addWidget(empty)
         self.stack.addWidget(editor)
@@ -438,8 +435,7 @@ class MemoPage(ListDetailPage):
         else:
             self.stack.setCurrentWidget(self.editor_page)
             self.title_edit.setText(memo.get("title") or "")
-            self.editor.setPlainText(memo.get("body") or "")
-            self.preview.set_markdown(memo.get("body") or "")
+            self.body.set_text(memo.get("body") or "")
             self.done_chk.setChecked(bool(memo.get("done")))
             self.prio_btn.setChecked(memo.get("priority") == "high")
             self._update_meta(memo)
@@ -473,7 +469,7 @@ class MemoPage(ListDetailPage):
         self._refresh_row(memo)
         # 正文改动走防抖（不在击键路径重排），落盘时补一次置顶
         self._resort(keep=self._cur_id)
-        if self.mode_group.checkedId() == 1:
+        if self.body.is_preview():
             self.preview.set_markdown(body)
         now = time.time()
         if manual or now - self._last_toast > 3:
@@ -493,14 +489,16 @@ class MemoPage(ListDetailPage):
                 w.refresh_text(memo, live=live)
             return
 
-    def _set_mode(self, preview):
+    def _is_preview(self):
+        """当前正文是不是只读渲染态（TA-22）。"""
+        return self.body.is_preview()
+
+    def _on_mode_changed(self, preview):
         if preview:
             self._flush()
-            self.preview.set_markdown(self.editor.toPlainText())
-            self.body_stack.setCurrentWidget(self.preview)
-        else:
-            self.body_stack.setCurrentWidget(self.editor)
-            self.editor.setFocus()
+
+    def _set_mode(self, preview):
+        self.body.set_mode(bool(preview))
 
     # ================= 动作 =================
     def quick_add(self):
@@ -586,7 +584,7 @@ class MemoPage(ListDetailPage):
         旧版在这里直接把三条动作写进 `QMenu`，于是「菜单里有哪些」和
         「提示词里有哪些」靠人记着同步；现在两处由同一份声明生成。
         """
-        menu = self.ctx.text_menu_for(self.editor, self)
+        menu = self.ctx.text_menu_for(self.body.ai_widget(), self)
         if menu is None:
             self.ctx.toast("文字助手不可用", "warn")
             return
@@ -697,7 +695,7 @@ class MemoPage(ListDetailPage):
         self._resort()
 
     def apply_theme(self):
-        self.preview.apply_theme()
+        self.body.apply_theme()
         self.list.viewport().update()
 
 
@@ -722,13 +720,20 @@ class MemoBodySurface(TextSurface):
         self._scope = ""
 
     def widget(self):
-        return self.page.editor
+        # TA-22：预览态必须返回当前可见控件，否则 visible_surfaces() 把
+        # 整个文本面判为不可见，命令面板 / 浮条 / AI 菜单会一起消失。
+        return self.page.body.ai_widget()
 
     def text(self):
         self._scope = "document"
         return self.page.editor.toPlainText()
 
     def selection(self):
+        if self.page._is_preview():
+            # 渲染文档回不到源码位置：预览态一律「无选中 → 整篇」（TA-21）。
+            self._scope = "document"
+            self._sel = None
+            return ""
         cur = self.page.editor.textCursor()
         if not cur.hasSelection():
             self._sel = None
@@ -738,6 +743,10 @@ class MemoBodySurface(TextSurface):
         return cur.selectedText()
 
     def block(self):
+        if self.page._is_preview():
+            self._scope = "document"
+            self._blk = None
+            return ""
         cur = self.page.editor.textCursor()
         self._scope = "paragraph"
         self._blk = QTextCursor(cur)

@@ -6,7 +6,7 @@
 - `ListDetailPage` 左列表 + 右详情的两栏骨架
 - `FailurePage`   应用加载失败时的占位页
 """
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget,
     QTextBrowser, QVBoxLayout, QWidget,
@@ -48,7 +48,14 @@ def insert_block_text(edit, text: str):
 
 
 class MarkdownView(QTextBrowser):
-    """只读 Markdown 视图：记住原文，主题切换后重新渲染（APP-R7）。"""
+    """只读 Markdown 视图：记住原文，主题切换后重新渲染（APP-R7）。
+
+    v3.64 起额外发 `edit_requested`（双击普通正文）：应用正文默认就是这层
+    只读渲染，想改得有个顺手的入口。只发信号、不吞事件，也不碰单击——
+    预览里的选中复制、点开图片与外链必须原样保留。
+    """
+
+    edit_requested = pyqtSignal()
 
     def __init__(self, parent=None, object_name="DocView", base=None):
         super().__init__(parent)
@@ -74,6 +81,17 @@ class MarkdownView(QTextBrowser):
     def apply_theme(self):
         if self._md:
             self._img_full = mdrender.apply_to(self, self._md, base=self._base) or {}
+
+    # ---------------- 进入编辑（NS-15 / MM-12） ----------------
+    def mouseDoubleClickEvent(self, e):
+        """双击普通正文 → 请求切到编辑态；图片 / 外链那一下不算。
+
+        不 `accept()`、不吃掉事件：QTextBrowser 的双击选词照旧，
+        连没连信号由应用自己决定（问答答案区也用这个视图，但不会连）。
+        """
+        if e.button() == Qt.LeftButton and not self.anchorAt(e.pos()):
+            self.edit_requested.emit()
+        super().mouseDoubleClickEvent(e)
 
     # ---------------- 图片：点击看原图 ----------------
     def mouseReleaseEvent(self, e):

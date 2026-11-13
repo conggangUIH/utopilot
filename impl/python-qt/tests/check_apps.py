@@ -934,8 +934,10 @@ def test_settings_schema():
     assert [f["key"] for f in notes.schema()] == ["autosave_ms", "export_frontmatter",
                                                  "default_preview"]
     assert [f["key"] for f in memo.schema()] == ["default_filter", "autosave_ms",
-                                                 "confirm_replace"]
+                                                 "confirm_replace", "default_preview"]
     assert notes.get("autosave_ms") == 800 and memo.get("default_filter") == "all"
+    assert notes.get("default_preview") is True, "正文出厂默认就该是预览（NS-15）"
+    assert memo.get("default_preview") is True, "备忘录与笔记各存一份，但默认值一致（MM-12）"
     assert AppSettings("chat").schema() == [], "未声明设置的应用不应凭空有配置项"
 
 
@@ -956,7 +958,7 @@ def test_settings_validation():
     else:
         raise AssertionError("未知设置项被静默接受")
     st.reset()
-    assert st.get("autosave_ms") == 800 and not st.get("default_preview")
+    assert st.get("autosave_ms") == 800 and st.get("default_preview") is True
 
 
 def test_settings_take_effect():
@@ -2008,7 +2010,8 @@ def test_assist_wired_in_host():
         page = w._pages["notes"]
         ids = {s.surface_id for s in w.text_hub.all()}
         assert "notes.body" in ids, ids
-        menu = page.ctx.text_menu_for(page.editor, page)
+        # 默认预览态下正文控件是 MarkdownView，取菜单要交当前可见控件（TA-22）
+        menu = page.ctx.text_menu_for(page.body.ai_widget(), page)
         assert menu is not None and menu.actions(), "应用拿不到动作菜单"
         picks = [a.data() for a in menu.actions()]
         assert picks and all(picks), f"菜单项缺少动作 id：{picks}"
@@ -2303,6 +2306,7 @@ def test_ghost_request_gate():
     def probe(page_cls, app_id):
         ctx = make_ctx(app_id)
         page = page_cls(ctx)
+        page._set_mode(False)               # 就地建议只属于编辑态（TA-15 / TA-22）
         page.editor.setPlainText("第一行\n\n第二行")
         cur = page.editor.textCursor()
         cur.movePosition(QTextCursor.End)
@@ -3154,6 +3158,12 @@ def main():
     check("自注册幂等且不接管正式安装版", test_dev_appid_plan_is_safe)
     check("非冻结才注册 / 先登记再声明", test_dev_appid_wiring)
 
+    print("[24] Markdown 预览编辑控件（APP-R15 / NS-15 / MM-12 / TA-22 / v3.64）")
+    check("三应用共用控件且出厂默认预览", test_md_editor_default_preview)
+    check("按钮 / 双击 / 空态入口都能进编辑", test_md_editor_mode_switch)
+    check("预览态文字面仍可见可用", test_md_editor_surface_in_preview)
+    check("设置可回到编辑优先 / 新建例外", test_md_editor_settings_and_new)
+
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
     for _, name, err in failed:
@@ -3975,6 +3985,126 @@ def test_dev_appid_wiring():
     assert "app.setWindowIcon(brand.icon())" in body, "窗口图标仍是任务栏取图的最后一层"
     assert "argtypes = [ctypes.c_wchar_p]" in src, "声明 API 要显式 Unicode 签名"
     assert "fn(config.APP_ID) == 0" in src, "声明 API 要检查 HRESULT，失败不能报成功"
+
+
+# --------------------------------------- [24] v3.64 Markdown 预览编辑控件
+def _md_pages():
+    from app.apps.notes.page import NotesPage
+    from app.apps.memo.page import MemoPage
+    from app.apps._template.page import AppPage
+    return [NotesPage(make_ctx("notes")), MemoPage(make_ctx("memo")),
+            AppPage(make_ctx("_template"))]
+
+
+def test_md_editor_default_preview():
+    """APP-R15 / NS-15 / MM-12：三应用共用平台控件，出厂默认只读渲染。"""
+    from app.ui.md_editor import MarkdownPreviewEditor
+    pages = _md_pages()
+    try:
+        for p in pages:
+            assert isinstance(p.body, MarkdownPreviewEditor), "应用没接入共享控件"
+            assert p.body.is_preview() is True, "默认态不该是源码编辑器"
+            assert p.body.mode_button().text() == "编辑", "默认态按钮应指向编辑"
+            assert p.body.ai_widget() is p.preview, "预览态正文控件应是 MarkdownView"
+            assert p.editor is p.body.editor and p.preview is p.body.preview, \
+                "页面别名必须指向控件成员"
+    finally:
+        for p in pages:
+            p.hide()
+
+
+def test_md_editor_mode_switch():
+    """APP-R15：按钮 / 双击 / 空态按钮都能进编辑；单击不劫持。"""
+    from app.ui.md_editor import MarkdownPreviewEditor
+    w = MarkdownPreviewEditor(default_preview=True)
+    w.show()
+    app.processEvents()
+    try:
+        assert w.is_preview() and w.mode_button().text() == "编辑"
+        assert w.empty_row.isVisible(), "空正文要给出可行动的提示"
+        w.empty_edit_btn.click()
+        assert not w.is_preview() and w.mode_button().text() == "预览"
+
+        w.set_mode(True)
+        w.mode_button().click()
+        assert not w.is_preview(), "点编辑按钮要进编辑态"
+        w.set_mode(True)
+        w.preview.edit_requested.emit()          # 控件内部已接双击信号
+        assert not w.is_preview(), "双击预览应进编辑态"
+
+        w.set_mode(True)
+        w.set_text("# 标题\n\n正文")
+        assert not w.empty_row.isVisible(), "有正文就不该再压一行空态提示"
+        assert "# 标题" in w.preview.markdown(), "set_text 要同步渲染"
+        w.apply_theme()                          # 主题切换要能重绘图标 + 重渲染
+        assert w.mode_button().icon().isNull() is False, "模式按钮要有图标"
+    finally:
+        w.hide()
+
+    uikit = (ROOT / "app/core/uikit.py").read_text("utf-8")
+    body = uikit.split("class MarkdownView")[1].split("class ListDetailPage")[0]
+    assert "def mouseDoubleClickEvent" in body and "self.anchorAt(e.pos())" in body, \
+        "双击要排除图片 / 外链"
+    assert "def mousePressEvent" not in body, "预览不该接管单击（选中复制 / 点图要保留）"
+
+
+def test_md_editor_surface_in_preview():
+    """TA-22：预览态文本面仍可见、按整篇取文、采纳后预览刷新且不被踢进编辑态。"""
+    from app.apps.notes.page import NotesPage
+    from app.core.text_ai import MODE_REPLACE
+    from app.ui.assist import AssistHost
+
+    ctx = make_ctx("notes")
+    p = NotesPage(ctx)
+    p.show()
+    app.processEvents()
+    try:
+        note = p.repo.create(title="预览自检", body="# 标题\n\n正文一段")
+        p.refresh(select=note["id"])
+        app.processEvents()
+        s = p._surface
+        assert s.widget() is p.preview, "预览态 widget 必须是可见控件"
+        assert s.widget().isVisible(), "surface 判不可见会让 AI 入口全空"
+        assert s.text() == "# 标题\n\n正文一段", "正文唯一真源仍是 editor"
+        assert s.selection() == "" and s._scope == "document", "预览态按整篇（TA-21）"
+        assert s.block() == "" and s._scope == "document"
+
+        host = AssistHost(p, hub=ctx.text_ai, toast=ctx.toast)
+        try:
+            assert s in host.visible_surfaces(), "visible_surfaces 要收进预览态 surface"
+        finally:
+            host.detach()
+
+        s.apply("改好的正文", MODE_REPLACE)
+        assert p.body.is_preview() is True, "采纳不该把用户踢进编辑态"
+        assert p.preview.markdown() == "改好的正文", "预览要立刻跟着刷新"
+        assert p.body.text() == "改好的正文"
+    finally:
+        p.hide()
+
+
+def test_md_editor_settings_and_new():
+    """NS-15 / MM-12：设置可回到编辑优先；新建是唯一例外；两应用默认值独立。"""
+    from app.apps.notes.page import NotesPage
+    from app.apps.memo.page import MemoPage
+
+    ctx = make_ctx("notes")
+    ctx.settings.update({"default_preview": False})
+    p = NotesPage(ctx)
+    try:
+        assert p.body.is_preview() is False, "显式关掉预览后应打开即编辑"
+        p.new_note()
+        assert p.body.is_preview() is False, "新建笔记直接给光标"
+    finally:
+        ctx.settings.reset()                 # 别把临时值留给同批次其它用例
+        p.hide()
+
+    mctx = make_ctx("memo")
+    mp = MemoPage(mctx)
+    try:
+        assert mp.body.is_preview() is True, "备忘录默认值与笔记各自独立"
+    finally:
+        mp.hide()
 
 
 if __name__ == "__main__":
