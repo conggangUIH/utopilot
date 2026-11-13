@@ -93,6 +93,7 @@ SETTINGS_DEFAULTS = {
     "probe.concurrency": PROBE_CONCURRENCY,
     "probe.timeout": PROBE_TIMEOUT,
     "firstTokenTimeout": FIRST_TOKEN_TIMEOUT,
+    "showBall": True,
     "sessionTopmost": True,
     "hasSeenTrayTip": False,
 }

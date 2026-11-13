@@ -34,7 +34,7 @@ def _guard_streams():
 _guard_streams()
 
 from PyQt5.QtCore import Qt, QTimer
-from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
 from app import brand, config, llm, probe, router, store, theme
 from app.capture import capture_selection
@@ -46,6 +46,12 @@ from app.ui.float_ball import FloatBall
 from app.ui.main_window import MainWindow
 from app.ui.quick_window import QuickWindow
 from app.ui.session_window import SessionWindow
+
+# 显隐项文案（W4-R11 / W5-R8）：托盘与球右键菜单共用同一对常量，
+# 自检也读它们，避免「界面写『隐藏』、断言写『关闭』」这种假一致。
+BALL_HIDE_TEXT = "隐藏悬浮球"
+BALL_SHOW_TEXT = "显示悬浮球"
+BALL_HIDE_TIP = "悬浮球已隐藏，可在托盘菜单或设置页重新显示"
 
 
 def _log_exception(t, v, tb):
@@ -85,7 +91,7 @@ class Controller:
         self._setup_tray()
         self._wire_hotkeys()
 
-        self.ball.show()
+        self.ball.setVisible(self.ball_visible())   # W4-R11：启动就按持久状态，别无条件 show()
         self.main_win.show()
         self._warm_conn()                     # FL-16：先把连接握手付掉，别算进首字
         QTimer.singleShot(900, self._auto_probe)
@@ -169,9 +175,54 @@ class Controller:
                 lambda _, k=entry.id: self.show_main(page=k))
         return m
 
-    def refresh_tray_menu(self):
+    # ================= 悬浮球显隐 / 快捷菜单 =================
+    def ball_visible(self):
+        """唯一状态真源是 `settings.showBall`（W4-R11）。
+
+        不另外在内存里存一份布尔值：托盘、球、设置页、启动四处都从同一处读，
+        才不会出现「设置页说显示、托盘说隐藏」两套事实。
+        """
+        return bool(store.get_settings().get("showBall", True))
+
+    def set_ball_visible(self, on, notify=True):
+        """切换显隐并落盘；`on` 是目标值，不是「翻面」指令。
+
+        翻面（toggle）在这里是错的：菜单文案是打开菜单那一刻的状态快照，
+        期间状态若被设置页改过，`not 当前值` 会执行出与文案相反的动作。
+        """
+        on = bool(on)
+        ball = getattr(self, "ball", None)
+        if on and ball is not None:
+            # 显示器拔掉 / 分辨率改了之后，旧 ballPos 可能在屏幕外；不重校验一次，
+            # 用户点「显示悬浮球」的表现就是「点了没反应」。
+            ball.restore_position()
+        if ball is not None:
+            ball.setVisible(on)          # hide() 不销毁窗口，位置与对象都留着
+        store.save_settings({"showBall": on})
+        # 托盘菜单里也有一枚显隐项，状态一变必须立刻重建，否则球没了托盘还写「隐藏」
+        if getattr(self, "tray", None) is not None:
+            self.refresh_tray_menu()
+        mw = getattr(self, "main_win", None)
+        sync = getattr(mw, "sync_ball_setting", None)
+        if sync is not None:
+            sync()                       # 已打开的设置页也要跟着变，不能只在构造时回填
+        if notify:
+            if mw is not None and getattr(mw, "isVisible", lambda: False)():
+                mw.toast(BALL_HIDE_TIP if not on else "悬浮球已显示", "ok")
+            tray = getattr(self, "tray", None)
+            if not on and tray is not None and tray.isVisible():
+                tray.showMessage("uTopilot", BALL_HIDE_TIP,
+                                 QSystemTrayIcon.Information, 4000)
+        return on
+
+    def quick_menu(self, parent=None):
+        """托盘与悬浮球共用的**整份**右键菜单（APP-R8 / W5-R8）。
+
+        v3.37 只把「应用」子菜单抽成一份，其余条目仍是两处各写一遍；本期显隐项
+        的文案要随状态变，再各写一遍就必然分叉。菜单顺序即 PRD W4-R7 / W5-R4。
+        """
         hk = store.get_settings().get("hotkeys") or config.DEFAULT_HOTKEYS
-        m = QMenu()
+        m = QMenu(parent)
         m.addAction(f"💬 快速提问 ({hk.get('quick', 'Alt+Space')})").triggered.connect(self.show_quick)
         m.addAction(f"✂ 划词提问 ({hk.get('selection', 'Alt+Q')})").triggered.connect(self.capture_and_quick)
         m.addAction("🗂 打开主窗口").triggered.connect(self.show_main)
@@ -179,9 +230,27 @@ class Controller:
         if sub:
             m.addMenu(sub)
         m.addSeparator()
+        visible = self.ball_visible()
+        target = not visible             # 写着「隐藏」就只做隐藏，不猜当前状态
+        label = BALL_HIDE_TEXT if visible else BALL_SHOW_TEXT
+        # 延后一拍：在球自己的右键菜单里当场 hide() 会把正在弹出的菜单一起带走。
+        m.addAction(label).triggered.connect(
+            lambda _, s=self, t=target: QTimer.singleShot(0, lambda: s.set_ball_visible(t)))
         m.addAction("⏻ 退出 uTopilot").triggered.connect(self.quit)
+        return m
+
+    def refresh_tray_menu(self):
+        # 显隐切换会频繁重建托盘菜单。无 parent 的 QMenu 一旦被 Python wrapper
+        # 回收就连同 C++ 对象一起 delete，而托盘可能还指着它；挂到长生命周期的
+        # 主窗口上，被换下的那份再走 deleteLater()（下一轮事件循环再删），
+        # 既不悬空也不随切换次数累积菜单对象。
+        old = getattr(self, "_tray_menu", None)
+        parent = getattr(self, "main_win", None)
+        m = self.quick_menu(parent if isinstance(parent, QWidget) else None)
         self.tray.setContextMenu(m)
         self._tray_menu = m
+        if old is not None:
+            old.deleteLater()
 
     def _on_tray(self, reason):
         if reason == QSystemTrayIcon.Trigger:

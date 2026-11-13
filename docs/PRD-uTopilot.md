@@ -1,9 +1,10 @@
 # uTopilot 产品需求文档（PRD）
 
-> 版本：v3.61 ｜ 日期：2026-11-10 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
+> 版本：v3.62 ｜ 日期：2026-11-13 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
 > 产品名：**uTopilot**（工程名 / 数据目录名沿用 `uih.topilot`，不随产品名变更）
 > 目标实现：**Python + PyQt5**（Electron 版已归档至 `archive/electron/`，不再演进）
 >
+> v3.62 变更：**让常驻的悬浮球可以关掉，但关掉之后必须还能找回来**——W4-R2 从第一版就写「常驻置顶」，启动时无条件 `ball.show()`，用户截屏、共享屏幕、录屏时那颗球一直在画面里，挡住内容也没有任何开关；但只加一枚「隐藏」按钮会造出更糟的故障：悬浮球自己就是四个入口之一，隐藏它等于把「取消隐藏」这个入口也一起删了，用户只能去手工改 `settings.json`。所以本期把显隐做成**持久状态 + 球之外的恢复路径**，而不是一次性动作：① **`settings.showBall`（bool，默认 `true`）是唯一状态真源**——启动时按它 `setVisible()`，每次切换即落盘、重启保持；隐藏用 `hide()` 不销毁不重建，`ballPos` 原样留着，重新显示时再按 W4-R6 校验一次位置是否仍在屏幕可用区（显示器拔掉 / 分辨率改了之后，不做这一步的表现是「点了显示却什么都没出现」）；② **恢复入口至少两条、且都不在球上**——托盘右键菜单新增「显示 / 隐藏悬浮球」，设置页「通用」加「显示悬浮球」勾选框；球右键菜单里也有隐藏项，但它隐藏后不可达，**不许被当作恢复路径**；托盘不可用的极端环境下主窗口仍按启动流程显示、`Alt+Shift+U` 仍在，与 W5-R6「窗口消失且无法找回」是同一条底线；③ **趁这次把两份菜单收成一份构造**——v3.37 APP-R8 只统一了「应用」子菜单，其余条目托盘与球各写一遍，而显隐项的文案要随状态变，两处各写一遍必然出现「球已经没了、托盘还写着隐藏」；现整体由 `Controller.quick_menu()` 生成，`set_ball_visible()` 立刻 `refresh_tray_menu()`，菜单点击经 `QTimer.singleShot(0)` 延后一拍执行（在球自己的右键菜单里当场 `hide()` 会把正在弹出的菜单一起带走）；显隐切换会频繁重建托盘菜单，顺带把菜单所有权收住（无 parent 的 `QMenu` 被 Python wrapper 回收时会连 C++ 对象一起删、托盘却还指着它：改挂长生命周期 `QWidget` + 旧菜单 `deleteLater()`）；④ **隐藏要有确定性反馈**——主窗可见时 toast、托盘可见时气泡，都写明「可在托盘菜单或设置页重新显示」，设置页勾选框自带同一句说明，不做「隐藏后自动再显示」这类替代用户决定的行为。新增 W4-R11 / W4-R12 / W5-R8，升级 APP-R8，同步 §3.2 导航图 / §3.6 / §3.7 / §4.1 入口矩阵 / §2.4 / §12 / §16.1 验收与三处 README；自检 106→111。
 > v3.61 变更：**可执行程序名带公司前缀**——主程序此前叫 `uTopilot.exe`，跟着产品名走，但不符合「UIH 出品一律 `uih.` 前缀」的命名规范，也和数据目录 `uih.topilot` 对不上：一个软件在磁盘上叫三个名字，运维和分发渠道都容易认错。本期新增 **PK-10 命名规范**：① **exe 名 = `app/config.py::APP_NAME`（`uih.topilot`）**——产物 `dist/uih.topilot/uih.topilot.exe`、安装包 `dist/uih.topilot-<版本>-setup.exe`，`packaging/uTopilot.spec` 直接 `from app.config import APP_NAME` 取 EXE 与 COLLECT 名，`tools/build_exe.py` 用 `_config_str("APP_NAME")` 读取并以 `/DAppDirName=` / `/DAppExe=` 传给 Inno Setup，`packaging/uTopilot.iss` 里的 `#define` 只作「直接编译 iss」的兜底并由自检钉住——**三处各写一遍必然漂移，而漂移后的表现不是报错，是「安装包装到一半说找不到主程序」**；② **安装目录同步为 `%LOCALAPPDATA%\Programs\uih.topilot`**，与 exe 同名、与数据目录 `%APPDATA%\uih.topilot` 对齐；③ **改名只发生在文件名层面**——开始菜单 / 桌面 / 开机启动快捷方式的显示名、`AppName`、窗口标题、属性页 `ProductName` 仍是 `uTopilot`，用户不必因为改名重新找程序；④ **`APP_ID` 不动**（`UIH.uTopilot`），任务栏归组、托盘身份、既有安装的升级路径都不受影响；⑤ **自检 104→106**——`可执行文件名带 uih 前缀且单源`（config / spec / build_exe 对齐，且全仓代码里不再出现 `uTopilot.exe`）、`安装包用同一份 exe 名`（`DefaultDirName` / `OutputBaseFilename` / `[Files]` 都走 `{#AppDirName}`）。同步 §2.3 目录树 / §15.1 与 §16.10 及三处 README。
 > v3.60 变更：**图标在装完之后全空，不是「没打包」，是「打包机把资源加密了」**——用户装完 3.0.0 反馈「悬浮球、系统托盘、任务栏及图标」都没图，任务栏上是一块空白 / 黑块。排查排除了 PyInstaller 漏带（`_internal/app/assets` 里文件确实在），真因是本机装了**按写入进程生效的透明加密系统**：PyInstaller 把 `logo.svg` 复制到 `dist/` 时，落盘的字节已经是密文（文件头明写着 `E-SafeNet LOCK`），只有 Python 进程自己能透明解密，打包后的 exe 读到的是乱码 → `QSvgRenderer.isValid()` 为 False → `QIcon` 的 7 个尺寸**全透明** → 任务栏空块、托盘无图、悬浮球整颗消失。`manifest.json` 这类文本不受影响（应用列表一直是好的），受影响的只有图形文件。本期新增 **TH-27 资源内嵌**：① **图形编进 qrc**——`app/assets/assets.qrc` 经 `pyrcc5` 编译成 `app/rc_assets.py`（每张图是 base64 常量，随 pyc 进包），`brand.renderer()` 先取 `:/assets/logo.svg`、磁盘文件只作开发期兜底；qrc 不经过文件系统，加密系统整条链路都碰不到；② **QSS 图标改用 qrc 里的 PNG**——QSS 的 `url()` 吃不进内存资源，而两条绕法都是坑：指磁盘 SVG，打包后是密文（下拉箭头 / 勾选中对勾**静默消失**）；指 qrc 里的 SVG，PyQt5 的 qsvg 插件在 resource engine 上**硬崩**（`QPixmap(":/assets/x.svg")` 直接退出码 127，没有任何 traceback）。PNG 由 QtGui 内建解码，两端都安全，故用 `tools/make_qss_icons.py` 预渲染 5 张 PNG 进 qrc；③ **任务栏身份补注册**（PK-9）——只调 `SetCurrentProcessExplicitAppUserModelID` 而没在注册表登记 `AppUserModelId`，Windows 找不到这个 AppID 的显示名与图标资源，按钮就退成一块空白；安装包补 `[Registry]` 的 `DisplayName` / `IconUri`，快捷方式带 `AppUserModelID`；④ **三条自检钉住生成物**——`qrc 清单与 rc_assets.py 同步`（挡「改了 logo 忘跑 build_rc」，那种情况开发环境照样正常、只有打包后才空）、`图标与悬浮球真的渲染出像素`（**非空 ≠ 看得见**：全透明 QIcon 的 `isNull()` 也是 False）、`QSS 图标只指 qrc 里的 PNG`；构建脚本在 PyInstaller 之前自动重生成这两份资源。同步 §2.3 目录树 / §13 TH-27 / §15 与 §15.1 PK-2、PK-9 / §16.10 验收与三处 README；自检 101→104。
 > v3.59 变更：**把「能跑起来的源码」变成「能装给别人的程序」**——此前只有 `run.bat` + venv，交付给别人等于让他装 Python、装依赖、再改环境变量；exe 图标与版本资源也只写在 W5-R7 的约束里、没有落成构建产物。本期新增 §15.1 打包与分发（PK-1~PK-8）：① **一条命令出两个产物**——`tools/build_exe.py` 调 PyInstaller（onedir、`--windowed`、带 icon 与 version 资源）出 `dist/uTopilot/uTopilot.exe`，再调 Inno Setup 出 `dist/uTopilot-<版本>-setup.exe`；② **图标体现在 exe 上**——exe 图标、开始菜单与桌面快捷方式、卸载项图标全部取自 `app/assets/uTopilot.ico`（唯一真源仍是 `logo.svg`，`tools/make_ico.py` 派生），资源管理器 / 任务栏 / Alt+Tab 里看到的是我们的 Logo 而不是 Python 的；③ **版本资源与代码同源**——`FileVersion` / `ProductVersion` 由 `app/config.py::VERSION` 读出后生成，不手写第二份版本号；④ **安装包按用户装、不弹 UAC**——`PrivilegesRequired=lowest`，默认装到 `%LOCALAPPDATA%\Programs\uih.topilot`，开始菜单快捷方式必有、桌面快捷方式可选；⑤ **卸载默认保留数据**——程序文件与 `%APPDATA%\uih.topilot`（笔记 / 备忘 / 密钥 / 采纳日志）严格分离，删数据要在卸载时二次确认，避免「手滑卸载 = 笔记全没」；⑥ **冻结环境可用的资源发现**——`app/assets` 与 `app/apps/*/manifest.json` 必须随包带出，缺失时图标静默变空（W5-R7 的坑），自检加一条「冻结布局资源齐全」的断言。同步 §2.3 目录树 / §15 / §16.10 与三处 README；自检 98→101。
@@ -109,7 +110,7 @@
 | 窗口（Window） | 应用内的顶层窗体，全部为无边框（windowless）自绘窗体 |
 | 快速条（QuickBar） | 仅含一条大搜索栏的极简输入窗口，按 Enter 后转入会话 |
 | 会话窗（SessionWindow） | 单次会话的浏览窗口：顶部搜索条 + 下方内容区 |
-| 悬浮球（FloatBall） | 常驻置顶的异形（圆形）小窗 |
+| 悬浮球（FloatBall） | 置顶的异形（圆形）小窗，可由用户隐藏（W4-R11） |
 | 轮次（Round） | 会话内的一次「提问 + 完整答案」 |
 | 模板（Template） | 提示词模板，决定 system prompt 与输出结构 |
 | 路由（Routing） | 依据探测结果自动选择本次请求使用的模型 |
@@ -247,7 +248,7 @@ impl/python-qt/
 │     ├─ prompt_dialog.py       #   PromptForm 提示词编辑区 / CustomActionDialog 自定义动作表单
 │     ├─ quick_window.py        #   W2 快速搜索条
 │     ├─ session_window.py      #   W3 单次会话窗
-│     ├─ float_ball.py          #   W4 悬浮球
+│     ├─ float_ball.py          #   W4 悬浮球（显隐与菜单委托 Controller.quick_menu）
 │     ├─ error_window.py        #   W6 错误提示窗 + 栈式管理
 │     └─ dialogs.py             #   Provider / 确认 / 输入对话框（同样无边框）
 ```
@@ -264,7 +265,7 @@ impl/python-qt/
 | `favorites.json` / `favorite_folders.json` | 全局 | 收藏条目与收藏夹 |
 | `prompt_templates.json` | 全局 | 问答模板（历史沿革，不迁移；见 PR-3） |
 | `llm_providers.json` / `llm_models.json` | 全局 | Provider 与探测结果（§14.1） |
-| `settings.json` | 全局 | 主题 / 热键 / 路由 / 窗口几何（§12） |
+| `settings.json` | 全局 | 主题 / 热键 / 路由 / 窗口几何 / 悬浮球显隐（§12 / W4-R11） |
 | `error_policy.json` | 全局 | 错误响应策略的用户覆盖（§3.9.7 / ERR-R5），首次启动生成示例文件 |
 | `text_ai_log.json` | 全局 | AI 文字助手的采纳日志（§19 / TA-11）：只记 app / action / 字符数 / 耗时 / 是否采纳（放弃也记 `adopted=false`，TA-15），**不记原文**，环形保留 500 条；统计面板只读聚合，不改动日志内容（TA-16） |
 
@@ -327,7 +328,7 @@ impl/python-qt/
                               ├ 应用（应用卡片总览 → 应用面板，同一页两视图）
                               └ 设置
 
-   W4 悬浮球（常驻置顶） / W5 系统托盘（常驻）
+   W4 悬浮球（置顶，可隐藏 / W4-R11） / W5 系统托盘（常驻）
 ```
 
 | 窗口 | 默认尺寸 | 最小尺寸 | 可最大化 | 置顶 | 任务栏 |
@@ -575,15 +576,17 @@ impl/python-qt/
 | 编号 | 需求 |
 |---|---|
 | W4-R1 | 60×60 异形窗（`WA_TranslucentBackground`），绘制**整枚 Logo 气泡剪影**（`brand.ball_pixmap(60)`，圆角方底 + 尾巴 + 白 U + 红点，与托盘/徽标同一 SVG 真源）；无边框、无标题栏，命中区为 60×60 方窗 |
-| W4-R2 | 常驻置顶，不占任务栏，不出现在 Alt+Tab |
+| W4-R2 | 置顶，不占任务栏，不出现在 Alt+Tab；**可由用户隐藏**（W4-R11），隐藏期间不响应任何点击 / 拖动 / 右键 |
 | W4-R3 | **单击**（按下到抬起位移 < 3px）= 呼出 W2 快速条，220ms 内等待是否双击 |
 | W4-R4 | **双击** = 打开 W1 主窗口，并抑制单击触发 |
 | W4-R5 | **拖动** = 移动位置；松手后吸附到屏幕边缘：距左右边缘 < 24px 时贴边（横向靠齐），纵向保持 |
 | W4-R6 | 位置记入 `settings.ballPos`，重启恢复；若该点不在任何屏幕可用区，则回到默认（右侧 80px、纵向 38%） |
-| W4-R7 | **右键**弹原生菜单：`💬 快速提问 (Alt+Space)` / `✂ 划词提问 (Alt+Q)` / `🗂 打开主窗口` / **`🧩 应用` 子菜单** / 分隔线 / `⏻ 退出 uTopilot`；应用子菜单由注册表生成，与托盘菜单同一份构造（APP-R8） |
+| W4-R7 | **右键**弹原生菜单：`💬 快速提问 (Alt+Space)` / `✂ 划词提问 (Alt+Q)` / `🗂 打开主窗口` / **`🧩 应用` 子菜单** / 分隔线 / `隐藏悬浮球` 或 `显示悬浮球`（W4-R11）/ `⏻ 退出 uTopilot`；整份菜单与托盘菜单由 `Controller.quick_menu()` 一次生成，不许两处各写一遍（APP-R8 / W5-R8） |
 | W4-R8 | 菜单项显示当前实际热键值，改键后菜单文案同步更新 |
 | W4-R9 | 拖动过程中不显示 tooltip；静止时 tooltip 为「uTopilot · 单击快速提问，双击主窗口」 |
 | W4-R10 | 悬浮球不响应滚轮、不响应 hover 变形（P1 可选呼吸光环） |
+| W4-R11 | **显隐是状态，不是一次性动作**（v3.62）：`settings.showBall`（bool，默认 `true`）是唯一状态真源，启动时按它 `setVisible()`、每次切换即落盘、重启保持；隐藏走 `hide()`，**不销毁、不重建窗口**，`ballPos` 原样保留；重新显示时须按 W4-R6 再校验一次位置仍在任一屏幕可用区，否则回默认位。显隐项文案随状态在「隐藏悬浮球 / 显示悬浮球」间切换，且**以构造菜单那一刻的状态为准**（菜单写着隐藏就只做隐藏，不用 `toggle` 猜） |
+| W4-R12 | **恢复入口必须在球之外且至少两条**（v3.62）：① 托盘右键菜单（隐藏后的首要入口，W5-R8）；② 设置页「通用」›「显示悬浮球」勾选框。球右键菜单的显隐项在球隐藏后不可达，**不算恢复路径**；托盘不可用时主窗口仍按启动流程显示、`Alt+Shift+U` 仍可召回，不制造「窗口消失且无法找回」（W5-R6）。隐藏当次须给确定性反馈并写明恢复路径：主窗可见时 toast、托盘可见时气泡、设置页勾选框常驻说明；③ 设置页勾选框要在**状态切换与每次进「设置」页时**重新对齐 `settings.showBall`（页面只构造一次，只在构造时回填就会出现「球已经从托盘藏了、设置页还勾着」两套事实），同步须 `blockSignals`，否则 `setChecked` 会反向触发 `_change_ball` 再写一次盘；**不自动重新显示** |
 
 ### 3.7 W5 系统托盘
 
@@ -592,10 +595,11 @@ impl/python-qt/
 | W5-R1 | 托盘图标为 Logo 徽标（同一 SVG 渲染多尺寸 16 / 24 / 32 / 48 / 64 / 128 / 256，交给系统按 DPI 取用）；tooltip「uTopilot · 桌面 AI 助手」；任务栏/窗口图标使用同一图标；打包用的 `app/assets/uTopilot.ico` 由 `tools/make_ico.py` 从同一 SVG 生成（7 档尺寸，≤64px 用 32bpp BMP、128/256 用 PNG），**禁止手工编辑 ico** |
 | W5-R2 | **单击** = 打开快速条 W2 |
 | W5-R3 | **双击** = 打开主窗口 W1 |
-| W5-R4 | 右键菜单：`💬 快速提问` / `✂ 划词提问` / `🗂 打开主窗口` / 分隔线 / `⏻ 退出` |
+| W5-R4 | 右键菜单：`💬 快速提问` / `✂ 划词提问` / `🗂 打开主窗口` / `🧩 应用` / 分隔线 / `隐藏或显示悬浮球`（W5-R8）/ `⏻ 退出`；整份与悬浮球右键菜单同源（APP-R8） |
 | W5-R5 | 「退出」必须彻底结束进程：注销热键、关闭所有窗口、停止工作线程 |
 | W5-R6 | 关闭主窗口时若托盘不可用（极端环境），改为最小化而非隐藏，避免「窗口消失且无法找回」 |
 | W5-R7 | **应用身份**：启动时调用 `SetCurrentProcessExplicitAppUserModelID`（`config.APP_ID` = `UIH.uTopilot`），任务栏按钮才按自己的 AppID 归组、采用窗口图标；不声明时从 `python.exe` 启动，任务栏显示的是 Python 的 Logo 与名称，`setWindowIcon` 只改得了窗口标题栏。打包 exe 必须带 `--icon app\assets\uTopilot.ico`，且 `--add-data "app/assets;app/assets"`（漏了 add-data，运行期找不到 SVG，图标变空且不报错）。声明失败静默降级，不阻断启动。**光声明不够**（v3.60）：还要在 `HKCU\Software\Classes\AppUserModelId\UIH.uTopilot` 登记 `DisplayName` 与 `IconUri`（安装包负责），否则 Windows 找不到这个 AppID 的显示名与图标资源，任务栏按钮退成一块空白/黑块——很容易被误判成「图标没打包」（PK-9） |
+| W5-R8 | **托盘是悬浮球隐藏后的首要恢复入口**（v3.62）：右键菜单新增显隐项，文案随 `settings.showBall` 在「隐藏悬浮球 / 显示悬浮球」间切换；`set_ball_visible()` 必须**立刻** `refresh_tray_menu()`，否则球已经没了而托盘还写着「隐藏」。整份菜单（含应用子菜单与显隐项）与球右键菜单由 `Controller.quick_menu()` **同一份构造**生成（APP-R8 升级：v3.37 只统一了应用子菜单）；显隐项点击经 `QTimer.singleShot(0)` 延后一拍执行，避免在球自己的右键菜单弹出期间 `hide()` 把菜单一起带走。显隐切换会频繁重建托盘菜单，**顺带收住菜单所有权**：无 parent 的 `QMenu` 被 Python wrapper 回收时会连 C++ 对象一起 delete，而托盘可能还指着它——菜单须挂到长生命周期 `QWidget`（主窗口）上，被换下的一份走 `deleteLater()` 延迟删除，既不悬空也不随切换次数累积。球隐藏时托盘可见则补一条气泡，写明「可在托盘菜单或设置页重新显示」 |
 
 ### 3.8 快速条 → 会话窗的交接流程
 
@@ -822,7 +826,11 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | 划词提问 | 右键菜单 | 右键菜单 | `Alt+Q` | — |
 | 主窗口 | 双击 / 右键菜单 | 双击 / 右键菜单 | `Alt+Shift+U` | — |
 | 应用直达 | 右键菜单 › 应用 | 右键菜单 › 应用 | — | 侧栏导航 |
+| 悬浮球显隐 | 右键菜单（仅球可见时可隐藏） | 右键菜单（隐藏后的首要恢复入口） | — | 设置页 › 通用 |
 | 退出 | 右键菜单 | 右键菜单 | — | 托盘菜单 |
+
+> 显隐这一行的不对称是**故意的**（v3.62）：球右键里的「隐藏」点了之后自己就不可达了，
+> 恢复只能靠托盘或设置页这两条球之外的路径（W4-R12 / W5-R8）。
 
 ### 4.2 热键规则
 
@@ -1135,6 +1143,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | `sessionWin` | `{x,y,w,h}` | null | 会话窗几何 |
 | `sessionTopmost` | bool | true | 会话窗置顶 |
 | `ballPos` | `{x,y}` | null | 悬浮球位置 |
+| `showBall` | bool | true | 是否显示悬浮球（W4-R11）；隐藏不清除 `ballPos`，重启仍保持上次选择 |
 | `mainWin` | `{x,y,w,h}` | null | 主窗几何 |
 | `hasSeenTrayTip` | bool | false | 是否已提示「仍在后台运行」 |
 
@@ -1351,6 +1360,9 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 - [ ] 关闭主窗口后进程仍驻留托盘，重开位置尺寸保持
 - [ ] 快速条失焦 300ms 自动隐藏，`Esc` 隐藏但保留文本
 - [ ] 悬浮球单击/双击/拖动/贴边/右键菜单均符合 W4
+- [ ] 悬浮球显隐（W4-R11 / W4-R12 / W5-R8）：球右键隐藏 → 球消失；**托盘右键该项已变成「显示悬浮球」**，点它球回到原位；设置页取消 / 重勾「显示悬浮球」同样生效；两处菜单除显隐项外的条目顺序与文案逐项一致
+- [ ] 显隐是持久状态：隐藏后重启，球仍不出现、`settings.json` 里 `showBall=false`；重新显示后重启，球出现且位置沿用隐藏前的 `ballPos`（隐藏不销毁窗口、不写位置）
+- [ ] 隐藏期间把 `ballPos` 手工改成屏幕外坐标再点「显示」：球回到默认可见位置（右侧 80px、纵向 38%），不是「点了没反应」；隐藏当次能看到写明恢复路径的提示
 - [ ] 图标同源：托盘、悬浮球、窗口标题栏、任务栏（Alt+Tab）都显示设计 Logo，无 Python 默认图标；悬浮球右键菜单含「🧩 应用」子菜单（W4-R7）
 - [ ] 应用身份：任务栏按钮按 `config.APP_ID` 归组，不出现第二个 Python 分组；`app/assets/uTopilot.ico` 七档尺寸齐全，与 `logo.svg` 同源（`tests/check_apps.py` 的「图标链与任务栏身份」）
 - [ ] 会话窗置顶开关生效并持久化
@@ -1610,7 +1622,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | APP-R5 | **导航动态生成**：应用层由注册表生成（内置问答在前，组件应用按 `order` 升序），系统层固定四项；分段标题不可点 | 新增应用重启即出现，`main_window.py` 无改动 |
 | APP-R6 | **搜索转发**：宿主把顶栏关键词转给当前页 `on_search(text)`，页内实时过滤并回写「匹配 N 项」；`manifest.searchable=false` 时隐藏搜索框。关键词**跨页保留**（切页不清空），因此应用无权清空它——需要让某条不被过滤时只能靠页内的 `keep` 豁免（NS-13 / MM-10），不许出现「搜索框里还有词、列表却按空词渲染」的两套事实 | 笔记/备忘录页搜索生效；设置页无搜索框；搜索态下新建条目仍可见 |
 | APP-R7 | **主题联动**：亮/暗切换后，宿主调用应用页的 `apply_theme()`（若实现），Markdown 预览必须重渲染，禁止残留上一主题色 | 见 16.8 主题条目 |
-| APP-R8 | **入口一致**：托盘菜单与悬浮球右键菜单都带「应用」子菜单，**由同一份构造生成**（条目、顺序、文案、落点一次生成，不许两处各写一遍）；应用出现在导航即出现在每个快捷入口 | 托盘与悬浮球右键均可见 问答 / 笔记 / 备忘录，点「笔记」直达笔记页 |
+| APP-R8 | **入口一致**：托盘菜单与悬浮球右键菜单整体由 `Controller.quick_menu()` **同一份构造生成**（条目、顺序、文案、落点一次生成，不许两处各写一遍）；v3.37 只统一了「应用」子菜单，v3.62 起连显隐项一起收编——显隐文案要随状态变，两处各写一遍必然出现「球已经没了、托盘还写着隐藏」。应用出现在导航即出现在每个快捷入口 | 托盘与悬浮球右键均可见 问答 / 笔记 / 备忘录，点「笔记」直达笔记页；球隐藏后托盘显隐项立刻变成「显示悬浮球」 |
 | APP-R9 | **脚手架**：`python tools/scaffold_app.py new <id> --name <名> [--icon <图标>]` 生成可运行的应用骨架（含列表 + 详情 + 示例 AI 动作）；`list` 列出已发现应用 | 生成后重启即出现，无需手改宿主 |
 | APP-R10 | **反向依赖禁令**：应用不得持有 `Controller` / 其他应用引用；宿主能力只经 `AppContext` 的窄接口（ai / data_dir / toast / open_page / tokens / log / doc）暴露 | 代码评审 + 自检脚本静态断言 |
 | APP-R11 | **AI 并发约束**：同一页面同一时刻只允许一个 AI 任务，新任务先 `stop()` 旧任务；面板必须提供「停止」并保留已产出内容 | 连点两个 AI 动作，前一个被停止且不写回 |

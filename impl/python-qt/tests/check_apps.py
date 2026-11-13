@@ -20,7 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["UTOPILOT_DATA_DIR"] = tempfile.mkdtemp(prefix="utopilot-check-")
 
 from PyQt5.QtCore import QEventLoop, QTimer          # noqa: E402
-from PyQt5.QtWidgets import QApplication             # noqa: E402
+from PyQt5.QtWidgets import QApplication, QWidget             # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -439,6 +439,9 @@ class _Ctl:
     def set_autostart(self, on):
         pass
 
+    def set_ball_visible(self, on, notify=True):
+        return bool(on)
+
     def register_hotkeys(self, hk):
         return hk, ""
 
@@ -537,6 +540,9 @@ def test_quick_entries_have_apps():
     ctl.opened = []
     ctl.show_main = lambda page="chat", **kw: ctl.opened.append(page)
     ctl.app_menu = lambda parent=None: Controller.app_menu(ctl, parent)
+    # 球右键菜单已整体委托给 Controller.quick_menu（APP-R8 / W5-R8）
+    ctl.ball_visible = lambda: Controller.ball_visible(ctl)
+    ctl.quick_menu = lambda parent=None: Controller.quick_menu(ctl, parent)
 
     want = [e.label for e in w.app_entries]
     assert len(want) >= 2, want                 # 至少有问答 + 一个组件应用
@@ -3137,6 +3143,13 @@ def main():
     check("图标与悬浮球真的渲染出像素", test_brand_icon_renders_pixels)
     check("QSS 图标只指 qrc 里的 PNG", test_qss_icons_are_qrc_png)
 
+    print("[22] 悬浮球显隐（W4-R11/R12 / W5-R8 / v3.62）")
+    check("showBall 默认显示且启动按状态显隐", test_ball_visibility_setting)
+    check("托盘与球右键菜单同源且文案随状态", test_ball_menus_share_one_construction)
+    check("菜单点击只执行文案写的那个动作", test_ball_toggle_from_menus)
+    check("隐藏不销毁不丢位置 / 重显重校验位置", test_ball_hide_keeps_position_and_window)
+    check("设置页勾选框回填与接线", test_ball_settings_checkbox)
+
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
     for _, name, err in failed:
@@ -3694,6 +3707,229 @@ def test_qss_icons_are_qrc_png():
     assert not bad, f"QSS 图标必须指 :/assets/qss/*.png：{bad}"
     for u in sorted(set(urls)):
         assert QFile(u).exists(), f"QSS 引用了不存在的资源：{u}"
+
+
+# ---------------------------------------------------------------- [22] v3.62 悬浮球显隐（W4-R11/R12 / W5-R8）
+class _TrayStub:
+    """托盘最小替身：只记菜单与气泡，不碰系统托盘（离屏环境没有托盘）。"""
+
+    def __init__(self):
+        self.menu = None
+        self.messages = []
+
+    def setContextMenu(self, m):
+        self.menu = m
+
+    def isVisible(self):
+        return True
+
+    def showMessage(self, *args):
+        self.messages.append(args)
+
+
+class _SettingsPageStub(QWidget):
+    """设置页最小替身：只关心显隐状态有没有被同步过来。
+
+    继承 QWidget 是为了和真实主窗口一样，能当托盘菜单的 parent（QMenu 只收
+    QWidget，不收 QObject）——测试路径与运行路径必须走同一条所有权链。
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.synced = 0
+        self.toasts = []
+
+    def sync_ball_setting(self):
+        self.synced += 1
+
+    def isVisible(self):
+        return True
+
+    def toast(self, *args):
+        self.toasts.append(args)
+
+
+def _ball_ctl():
+    """只装配显隐链路，不跑 Controller._boot()（那会一次开出五个窗口）。"""
+    from types import SimpleNamespace
+    from main import Controller
+    from app.ui.float_ball import FloatBall
+
+    ctl = SimpleNamespace()
+    ctl.ball = FloatBall(ctl)
+    ctl.ball.show()
+    ctl.tray = _TrayStub()
+    ctl.main_win = _SettingsPageStub()
+    ctl.app_menu = lambda parent=None: None
+    ctl.ball_visible = lambda: Controller.ball_visible(ctl)
+    ctl.set_ball_visible = lambda on, notify=True: Controller.set_ball_visible(ctl, on, notify)
+    ctl.quick_menu = lambda parent=None: Controller.quick_menu(ctl, parent)
+    ctl.refresh_tray_menu = lambda: Controller.refresh_tray_menu(ctl)
+    ctl.show_quick = lambda *a, **k: None
+    ctl.capture_and_quick = lambda *a, **k: None
+    ctl.show_main = lambda *a, **k: None
+    ctl.quit = lambda *a, **k: None
+    return ctl
+
+
+def test_ball_visibility_setting():
+    """`showBall` 是唯一状态真源：默认显示、落盘生效、启动按它决定显隐。
+
+    最后两条是源码断言——挡的是「设置页做得挺好，但 _boot 里还是无条件
+    ball.show()」：这种错在开发环境里要改一次 settings.json 才看得出来。
+    """
+    from app import store
+    from main import Controller
+
+    assert config.SETTINGS_DEFAULTS.get("showBall") is True, "出厂必须显示悬浮球"
+    try:
+        store.save_settings({"showBall": False})
+        assert Controller.ball_visible(None) is False
+        store.save_settings({"showBall": True})
+        assert Controller.ball_visible(None) is True
+    finally:
+        store.save_settings({"showBall": True})
+    src = (ROOT / "main.py").read_text(encoding="utf-8")
+    assert "self.ball.setVisible(self.ball_visible())" in src, "启动必须读持久状态"
+    assert "self.ball.show()" not in src, "不该再留一个无条件的 show()"
+    assert "sync_ball_setting" in src, "切换显隐必须同步已打开的设置页"
+
+
+def test_ball_menus_share_one_construction():
+    """托盘与球右键是同一份构造；状态一变，托盘菜单必须立刻重建。
+
+    显隐文案随状态变，正是「两处各写一遍」最容易分叉的地方：球已经没了，
+    托盘还写着「隐藏悬浮球」，用户就会再点一次、什么也没发生。
+    """
+    from app import store
+    from main import BALL_HIDE_TEXT, BALL_SHOW_TEXT, Controller
+
+    ctl = _ball_ctl()
+    try:
+        # 菜单必须留住 Python 引用：QMenu(parent=None) 的 wrapper 一被 GC，
+        # C++ 对象会连同它的 QAction 一起删掉，再遍历 actions() 就抛 RuntimeError。
+        tray_menu = Controller.quick_menu(ctl, None)
+        ball_menu = ctl.ball._context_menu()
+        tray = [a.text() for a in tray_menu.actions()]
+        ball = [a.text() for a in ball_menu.actions()]
+        assert tray == ball, (tray, ball)
+        assert BALL_HIDE_TEXT in tray and BALL_SHOW_TEXT not in tray
+        assert "⏻ 退出 uTopilot" in tray, "退出项不能在这轮收编里丢掉"
+
+        ctl.set_ball_visible(False, notify=False)
+        assert ctl.ball.isVisible() is False
+        assert ctl.main_win.synced >= 1, "状态变了，已打开的设置页必须同步"
+        tray_menu2 = Controller.quick_menu(ctl, None)
+        ball_menu2 = ctl.ball._context_menu()
+        tray2 = [a.text() for a in tray_menu2.actions()]
+        ball2 = [a.text() for a in ball_menu2.actions()]
+        assert tray2 == ball2 and BALL_SHOW_TEXT in tray2 and BALL_HIDE_TEXT not in tray2
+        assert BALL_SHOW_TEXT in [a.text() for a in ctl.tray.menu.actions()], \
+            "托盘菜单没立刻刷新：球没了托盘还写着隐藏"
+    finally:
+        ctl.ball.hide()
+        store.save_settings({"showBall": True})
+
+
+def test_ball_toggle_from_menus():
+    """菜单项执行的是「打开那一刻写下的动作」，不是点击当时的翻面。
+
+    顺带钉住 QTimer 延后一拍：在球自己的右键菜单里当场 hide() 会把正在
+    弹出的菜单一起带走，所以 trigger 返回时切换还没发生是正常的。
+    """
+    from app import store
+    from main import BALL_HIDE_TEXT, BALL_SHOW_TEXT
+
+    ctl = _ball_ctl()
+    try:
+        calls = []
+        real = ctl.set_ball_visible
+        ctl.set_ball_visible = lambda on, notify=True: (calls.append(on), real(on, notify))[1]
+
+        m = ctl.quick_menu(None)
+        item = next(a for a in m.actions() if a.text() == BALL_HIDE_TEXT)
+        store.save_settings({"showBall": False})   # 模拟菜单开着时设置页先改了状态
+        item.trigger()
+        assert calls == [], "切换必须延后一拍，不能当场 hide()"
+        assert wait_until(lambda: bool(calls), timeout=2.0), "QTimer 没把切换跑起来"
+        assert calls == [False], f"菜单写着「隐藏」却执行了别的动作：{calls}"
+        assert ctl.ball.isVisible() is False
+
+        m2 = ctl.quick_menu(None)
+        item2 = next(a for a in m2.actions() if a.text() == BALL_SHOW_TEXT)
+        item2.trigger()
+        assert wait_until(lambda: len(calls) >= 2, timeout=2.0), "「显示」没生效"
+        assert calls == [False, True], calls
+        assert ctl.ball.isVisible() is True, "托盘/球上的显示项要真把球找回来"
+    finally:
+        ctl.ball.hide()
+        store.save_settings({"showBall": True})
+
+
+def test_ball_hide_keeps_position_and_window():
+    """隐藏只改可见性：窗口对象、ballPos 都不动；重显还要重校验位置。
+
+    显示器拔掉 / 改分辨率之后旧坐标可能在屏幕外，直接 show() 的表现是
+    「点了显示却什么都没出现」——这条比「没写盘」更像灵异故障。
+    """
+    from PyQt5.QtCore import QPoint
+    from app import store
+
+    ctl = _ball_ctl()
+    ball0 = ctl.ball
+    try:
+        store.save_settings({"ballPos": {"x": 300, "y": 240}})
+        ball0.restore_position()
+        before = (ball0.x(), ball0.y())
+        ctl.set_ball_visible(False, notify=False)
+        assert ball0.isVisible() is False
+        assert ctl.ball is ball0, "隐藏不该销毁 / 重建窗口"
+        assert store.get_settings().get("ballPos") == {"x": 300, "y": 240}, "位置被清掉了"
+        assert store.get_settings().get("showBall") is False
+        ctl.set_ball_visible(True, notify=False)
+        assert ball0.isVisible() is True
+        assert (ball0.x(), ball0.y()) == before, "重新显示应回到原位置"
+
+        store.save_settings({"ballPos": {"x": 99000, "y": 99000}})
+        ctl.set_ball_visible(False, notify=False)
+        ctl.set_ball_visible(True, notify=False)
+        g = QApplication.primaryScreen().availableGeometry()
+        assert g.adjusted(-6, -6, 6, 6).contains(QPoint(ball0.x(), ball0.y())), \
+            f"屏幕外坐标没回默认位：{(ball0.x(), ball0.y())} / {g}"
+    finally:
+        ctl.ball.hide()
+        store.save_settings({"showBall": True, "ballPos": {"x": 300, "y": 240}})
+
+
+def test_ball_settings_checkbox():
+    """设置页是球之外的第二条恢复路径：回填不写盘，勾选才传给控制器。"""
+    from app import store
+    from app.ui.main_window import MainWindow
+
+    ctl = _Ctl()
+    calls = []
+    ctl.set_ball_visible = lambda on, notify=True: calls.append(on)
+    w = MainWindow(ctl)
+    try:
+        assert w.show_ball.isChecked() is True, "出厂默认应勾选"
+        store.save_settings({"showBall": False})
+        w._load_settings()
+        assert w.show_ball.isChecked() is False, "设置页没读到持久状态"
+        assert calls == [], "单纯进设置页 / 回填不该写一次盘"
+        w.show_ball.setChecked(True)
+        assert calls == [True], f"勾选没把目标值交给 Controller：{calls}"
+        # 球从托盘 / 右键被隐藏时，已打开的设置页必须跟着变，且不反向触发一次保存
+        store.save_settings({"showBall": False})
+        w.sync_ball_setting()
+        assert w.show_ball.isChecked() is False
+        assert calls == [True], "同步不该再触发 _change_ball"
+        w.show_ball.setChecked(True)       # UI 临时与磁盘不一致
+        store.save_settings({"showBall": False})
+        w.goto("set")                     # 进设置页必须重新对齐磁盘状态
+        assert w.show_ball.isChecked() is False
+    finally:
+        store.save_settings({"showBall": True})
+        w.hide()
 
 
 if __name__ == "__main__":

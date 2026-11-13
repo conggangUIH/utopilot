@@ -21,7 +21,7 @@
 uTopilot/
 ├─ README.md                # 项目总览（本文件）
 ├─ docs/                    # 【共享】需求 / 契约 / 架构
-│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.61（唯一有效需求源）
+│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.62（唯一有效需求源）
 │  ├─ APP-PLATFORM.md       #   组件化应用平台契约（manifest / 内核 / 应用资产）
 │  ├─ AI-TEXT-ASSISTANT.md  #   AI 文字助手设计（PRD §19 详版，P0~P3-5 全部落地）
 │  ├─ ARCHITECTURE.md       #   工程架构与分层
@@ -54,7 +54,7 @@ uTopilot/
 ## 文档
 
 - [文档索引](docs/README.md)
-- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.61）
+- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.62）
 - [组件化应用平台契约](docs/APP-PLATFORM.md)
 - [AI 文字助手设计](docs/AI-TEXT-ASSISTANT.md)（PRD §19 详版，P0~P3 全部落地，v3.58 把取文默认反转为「无选中即整篇」）
 - [工程架构](docs/ARCHITECTURE.md)

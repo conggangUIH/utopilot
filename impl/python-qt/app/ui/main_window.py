@@ -371,6 +371,9 @@ class MainWindow(FramelessWindow):
         self.page_title.setText(getattr(entry, "title", entry.name))
         self.search.setVisible(entry.searchable)
         if page == "set":
+            # 勾选框可能在页面构造之后被托盘 / 球右键改过状态；进页再对齐一次，
+            # 不靠「用户切走再切回来」才看见真相（W4-R11 唯一状态真源）。
+            self.sync_ball_setting()
             card = getattr(self, "text_ai_stats", None)
             if card is not None:
                 card.refresh()          # 进设置页才读盘，不常驻轮询（TA-16）
@@ -1800,6 +1803,16 @@ class MainWindow(FramelessWindow):
         self.autostart = QCheckBox("登录系统后自动启动", card1)
         self.autostart.stateChanged.connect(self._change_autostart)
         c1.addWidget(self._form_row(card1, "开机自启", self.autostart))
+        # 悬浮球显隐（W4-R11）：球藏起来之后它自己的右键入口也没了，这条是
+        # 与托盘菜单并列的第二条恢复路径，所以说明文字常驻、不靠 toast 一次性提示。
+        self.show_ball = QCheckBox("在桌面显示悬浮球", card1)
+        self.show_ball.stateChanged.connect(self._change_ball)
+        c1.addWidget(self._form_row(card1, "悬浮球", self.show_ball))
+        ball_tip = QLabel("隐藏后可在托盘右键菜单或本页重新显示；重启仍保持上次选择。",
+                          card1, objectName="Tiny")
+        ball_tip.setWordWrap(True)
+        ball_tip.setContentsMargins(self.FIELD_LABEL_W + 12, 0, 0, 0)
+        c1.addWidget(ball_tip)
         v.addWidget(card1)
 
         # ---------- 应用设置（每个应用自己的配置与提示词，§18.7） ----------
@@ -1895,6 +1908,20 @@ class MainWindow(FramelessWindow):
         self._load_settings()
         return page
 
+    def sync_ball_setting(self):
+        """把设置页勾选框对齐唯一状态真源（`settings.showBall`）。
+
+        页面只在构造时 `_load_settings()` 回填一次，而球能从托盘 / 球右键直接
+        隐藏；不同步就会出现「球没了、设置页还勾着」两套事实。必须 blockSignals，
+        否则 `setChecked` 会反向触发 `_change_ball` → 再调一次 `set_ball_visible`。
+        """
+        w = getattr(self, "show_ball", None)
+        if w is None:
+            return
+        w.blockSignals(True)
+        w.setChecked(bool(store.get_settings().get("showBall", True)))
+        w.blockSignals(False)
+
     def _load_settings(self):
         s = store.get_settings()
         i = self.theme_combo.findData(s.get("theme", "light"))
@@ -1904,6 +1931,7 @@ class MainWindow(FramelessWindow):
         self.autostart.blockSignals(True)
         self.autostart.setChecked(bool(s.get("autoStart")))
         self.autostart.blockSignals(False)
+        self.sync_ball_setting()
         hk = s.get("hotkeys") or config.DEFAULT_HOTKEYS
         for k, e in self.hk_edits.items():
             e.set_key(hk.get(k, ""))
@@ -1920,6 +1948,10 @@ class MainWindow(FramelessWindow):
         on = bool(state)
         self.c.set_autostart(on)
         self.toast("已开启开机自启" if on else "已关闭开机自启", "ok")
+
+    def _change_ball(self, state):
+        # 传目标值而不是「翻面」：状态真源在 Controller，UI 不持有第二份布尔值。
+        self.c.set_ball_visible(bool(state))
 
     def _save_hotkeys(self):
         hk = {k: e.key() for k, e in self.hk_edits.items() if e.key()}
