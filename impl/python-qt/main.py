@@ -424,8 +424,65 @@ class Controller:
         self.app.quit()
 
 
+def _dev_appid_plan(current_icon_uri, ico_path):
+    """源码启动自注册：按注册表里现存的 IconUri 决定本次要写什么（PRD W5-R9）。
+
+    纯函数，不碰注册表，自检可以直接测规则。返回 None = 别动这个键：
+    - 已经是本仓库 ico 路径 → 幂等跳过；
+    - 指向一个仍然有效的 .exe → **正式安装版**，绝不接管（否则开发机跑一次
+      就把已装版本的任务栏图标改坏）；
+    - 键缺失 / 指向 .ico / 指向已失效路径 → 可写或校正，仓库移动后旧路径
+      会自动跟着更新。
+    """
+    ico = str(ico_path)
+    cur = str(current_icon_uri or "").strip()
+    if cur == ico:
+        return None
+    if cur and not (cur.lower().endswith(".ico") or not os.path.isfile(cur)):
+        return None
+    return {"DisplayName": config.APP_TITLE, "IconUri": ico}
+
+
+def _ensure_dev_appid():
+    """源码（非冻结）启动时幂等登记任务栏身份，返回是否真的写了（PRD W5-R9）。
+
+    v3.38 起 main() 会调 SetCurrentProcessExplicitAppUserModelID 声明「我是谁」，
+    v3.60 又查明「光声明不注册，Windows 找不到这个 AppID 的显示名与图标资源」，
+    于是让安装包在 HKCU\\Software\\Classes\\AppUserModelId\\<APP_ID> 写
+    DisplayName / IconUri。问题是 run.bat / pythonw.exe main.py **从不跑安装包**，
+    开发机上这个键一直是空的 —— 任务栏按钮退成空白/黑块，还容易被误判成
+    「qrc 没编进去」。这里补上源码路径：只写 HKCU（不需 UAC）、只在非冻结
+    进程、只在键缺失或可由开发版接管时写；打包后的 exe 完全交给 iss，运行期
+    不改注册表（卸载时 uninsdeletekey 才能干净清掉）。
+
+    任何一步失败都静默降级：图标不对不该拦住程序启动。
+    """
+    if sys.platform != "win32" or getattr(sys, "frozen", False):
+        return False
+    try:
+        import winreg
+        ico = (brand.ASSETS / "uTopilot.ico").resolve()
+        if not ico.is_file():
+            return False
+        subkey = r"Software\Classes\AppUserModelId" + "\\" + config.APP_ID
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0,
+                                winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+            try:
+                current = winreg.QueryValueEx(key, "IconUri")[0]
+            except OSError:                  # 键刚建、值还不存在
+                current = ""
+            values = _dev_appid_plan(current, ico)
+            if not values:
+                return False
+            for name, value in values.items():
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+        return True
+    except Exception:
+        return False
+
+
 def _claim_taskbar_identity():
-    """把进程挂到自己的 AppUserModelID（PRD W5-R7）。
+    r"""把进程挂到自己的 AppUserModelID（PRD W5-R7 / v3.63）。
 
     Windows 10 起任务栏按钮按 AppID 归组，并从 exe 资源取分组的图标与名称。
     不声明这一条，从 python.exe 启动时任务栏显示的是 Python 的 Logo 和「Python」，
@@ -433,14 +490,24 @@ def _claim_taskbar_identity():
     声明之后，任务栏用窗口图标（我们的 Logo）；打包成 exe 后再配上 `--icon`，
     连资源管理器里的文件图标与右键「属性」都是同一枚。
 
+    **声明 ≠ 登记**：AppID 的显示名与图标资源还得在 `HKCU\...\AppUserModelId\<APP_ID>`
+    注册，Windows 才找得到（源码启动走 `_ensure_dev_appid()`，安装版走 iss `[Registry]`），
+    否则按钮仍是一块空白/黑块（PK-9 / W5-R9）。
+
     非 Windows / 调用失败返回 False，静默放过——图标不对不该拦住启动。
     """
     if sys.platform != "win32":
         return False
     try:
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(config.APP_ID)
-        return True
+        # 不写 argtypes 时全靠 ctypes 隐式转换传参，签名对不上会静默失败；
+        # 原来的实现也不看 HRESULT，调用失败照样 return True —— 图标不对时
+        # 完全无从查起。显式声明 Unicode 参数并只认 S_OK（v3.63）。
+        fn = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        fn.argtypes = [ctypes.c_wchar_p]
+        fn.restype = ctypes.c_long        # HRESULT；用 c_long 而非 ctypes.HRESULT，
+                                          # 失败时我们要自己降级，不要让它抛 OSError
+        return fn(config.APP_ID) == 0
     except Exception:
         return False
 
@@ -465,7 +532,8 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(config.APP_NAME)
     app.setApplicationDisplayName(config.APP_TITLE)
-    _claim_taskbar_identity()              # 先声明「我是谁」，再谈图标
+    _ensure_dev_appid()                    # 源码启动先登记「我是谁 / 图标在哪」（W5-R9）
+    _claim_taskbar_identity()              # 再声明进程身份，两者都要赶在第一个窗口之前
     app.setWindowIcon(brand.icon())        # 任务栏 / Alt+Tab 图标（PRD W5-R1）
     app.setQuitOnLastWindowClosed(False)
     sys.excepthook = _log_exception

@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.62，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.63，唯一需求源）。
 
 ## 五个无边框窗口
 
@@ -113,6 +113,13 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt -i https://pypi.org/simple
 .venv\Scripts\pythonw.exe main.py
 ```
+
+> **源码启动的任务栏图标（v3.63 / W5-R9）**：`run.bat` 首次启动会在
+> `HKCU\Software\Classes\AppUserModelId\UIH.uTopilot` 幂等写下 `DisplayName=uTopilot`
+> 与 `IconUri=<本仓库>\app\assets\uTopilot.ico`，只写 HKCU、不需要管理员权限。
+> 安装包写的是同一个键（指向 exe）；**已装过正式版时源码启动不会改写它**。
+> 想撤销开发版注册，删掉这个键即可，程序不依赖它才能跑。首次注册后任务栏若仍是
+> 旧图标，重启 Explorer 或注销一次刷新任务栏缓存。详见下方「任务栏图标为什么…」。
 
 ## 组件应用
 
@@ -263,7 +270,14 @@ dist\uih.topilot-<版本>-setup.exe     ← 安装包（中文向导、不弹 UA
 ./.venv/Scripts/python tools/make_ico.py --stdout > app/assets/uTopilot.ico
 ```
 
-任务栏图标为什么会显示 Python 的：Windows 按 AppUserModelID 给任务栏按钮归组、并取该组 exe 的图标。`main.py` 启动时已调用 `SetCurrentProcessExplicitAppUserModelID`（`config.APP_ID`）把进程挂到自己的身份上，所以从源码直接跑也显示 Logo；但「右键任务栏 → 属性」里的程序名仍是 `python.exe`，只有打包成 exe 才会变成 uTopilot。**光声明不够**：安装包还会在 `HKCU\Software\Classes\AppUserModelId\UIH.uTopilot` 登记 `DisplayName` / `IconUri`，否则 Windows 找不到这个 AppID 的名字和图标，按钮就是一块空白。
+任务栏图标为什么会显示 Python 的：Windows 按 AppUserModelID 给任务栏按钮归组、并取该组 exe 的图标。`main.py` 启动时先登记身份、再调 `SetCurrentProcessExplicitAppUserModelID`（`config.APP_ID`）把进程挂到自己的 AppID 上，`setWindowIcon(brand.icon())` 供窗口取图。**「声明」与「登记」是两件事**：缺了后者，Windows 找不到这个 AppID 的显示名与图标资源，按钮就是一块空白 / 黑块——很容易被误判成「qrc 又没编进去」，其实是另一条链路。
+
+两条启动路径各自补齐登记：
+
+- **打包版**：安装包 `packaging/uTopilot.iss` 的 `[Registry]` 写 `DisplayName` / `IconUri`（指向 `uih.topilot.exe`），快捷方式带 `AppUserModelID`；
+- **源码 / `run.bat`（v3.63 / W5-R9）**：不经过安装包，`main._ensure_dev_appid()` 在启动早期往同一个 `HKCU\Software\Classes\AppUserModelId\UIH.uTopilot` 幂等写入 `DisplayName=uTopilot` 与 `IconUri=<仓库>\app\assets\uTopilot.ico`。只在非冻结进程执行、只写 HKCU（不需 UAC）、指向有效 exe 的正式安装版一律不接管；仓库移动后会自动校正旧路径；删掉这个键即可撤销。
+
+首次注册或改了 `IconUri` 后任务栏可能仍显示旧图标，重启 Explorer / 注销一次刷新缓存即可。源码模式下「任务栏右键 → 属性」里的宿主名仍是 `pythonw.exe`、`IconUri` 指向仓库路径，这两点只有打包成 exe 才能消除。
 
 ### 图形资源为什么走 qrc（TH-27 / PK-9）
 

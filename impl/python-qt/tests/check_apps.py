@@ -3150,6 +3150,10 @@ def main():
     check("隐藏不销毁不丢位置 / 重显重校验位置", test_ball_hide_keeps_position_and_window)
     check("设置页勾选框回填与接线", test_ball_settings_checkbox)
 
+    print("[23] 源码启动的任务栏身份（W5-R9 / PK-9 / v3.63）")
+    check("自注册幂等且不接管正式安装版", test_dev_appid_plan_is_safe)
+    check("非冻结才注册 / 先登记再声明", test_dev_appid_wiring)
+
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
     for _, name, err in failed:
@@ -3930,6 +3934,47 @@ def test_ball_settings_checkbox():
     finally:
         store.save_settings({"showBall": True})
         w.hide()
+
+
+# ------------------------------------------------- [23] v3.63 源码启动的任务栏身份
+def test_dev_appid_plan_is_safe():
+    """W5-R9：源码自注册必须幂等、不接管正式安装版、仓库搬走能校正。
+
+    只调纯函数 `_dev_appid_plan()`，全程不碰测试机的注册表 —— 自检永远不该
+    为了测一条规则去改 HKCU。
+    """
+    import main as entry
+    from app import brand, config
+
+    ico = (brand.ASSETS / "uTopilot.ico").resolve()
+    assert ico.is_file(), "IconUri 指向的仓库 ico 不存在"
+    assert ico.read_bytes()[:4] == b"\x00\x00\x01\x00", \
+        "IconUri 必须是 Windows 可读的明文 ICO（本机加密系统写出的读不了）"
+
+    want = {"DisplayName": config.APP_TITLE, "IconUri": str(ico)}
+    assert entry._dev_appid_plan("", ico) == want, "键缺失时要写全两项"
+    assert entry._dev_appid_plan(None, ico) == want
+    assert entry._dev_appid_plan(str(ico), ico) is None, "同路径必须幂等，别每次启动都写盘"
+    assert entry._dev_appid_plan(str(ico.parent / "moved" / "uTopilot.ico"), ico) == want, \
+        "仓库移动后要能校正旧 ico 路径"
+    assert entry._dev_appid_plan("C:/gone/uih.topilot.exe", ico) == want, \
+        "指向已失效 exe 时允许接管"
+    assert entry._dev_appid_plan(sys.executable, ico) is None, \
+        "指向有效 exe = 正式安装版，源码启动绝不能抢"
+
+
+def test_dev_appid_wiring():
+    """W5-R9 / PK-9：只在非冻结进程生效，先登记再声明，声明 API 要有显式签名。"""
+    src = (ROOT / "main.py").read_text("utf-8")
+    assert 'getattr(sys, "frozen", False)' in src, "打包后的 exe 必须跳过运行期自注册"
+    assert "import winreg" in src and "HKEY_CURRENT_USER" in src, "只写 HKCU，不需 UAC"
+    body = src[src.index("def main()"):]
+    assert "_ensure_dev_appid()" in body and "_claim_taskbar_identity()" in body
+    assert body.index("_ensure_dev_appid()") < body.index("_claim_taskbar_identity()"), \
+        "必须先登记显示名/图标，再声明进程身份"
+    assert "app.setWindowIcon(brand.icon())" in body, "窗口图标仍是任务栏取图的最后一层"
+    assert "argtypes = [ctypes.c_wchar_p]" in src, "声明 API 要显式 Unicode 签名"
+    assert "fn(config.APP_ID) == 0" in src, "声明 API 要检查 HRESULT，失败不能报成功"
 
 
 if __name__ == "__main__":
