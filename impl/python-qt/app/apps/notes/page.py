@@ -6,8 +6,8 @@
 import time
 from pathlib import Path
 
-from PyQt5.QtCore import QPoint, Qt, QTimer
-from PyQt5.QtGui import QKeySequence, QTextCursor
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtGui import QKeySequence
 from PyQt5.QtWidgets import (
     QApplication, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
     QListWidgetItem, QMenu, QPushButton, QShortcut, QStackedWidget, QVBoxLayout, QWidget,
@@ -15,10 +15,9 @@ from PyQt5.QtWidgets import (
 
 from ... import media
 from ...core.storage import now_ms
-from ...core.text_ai import MODE_APPEND, MODE_INSERT, MODE_REPLACE, TextSurface
-from ...core.uikit import ListDetailPage, insert_block_text
+from ...core.uikit import ListDetailPage
 from ...ui.dialogs import ConfirmDialog, InputDialog
-from ...ui.md_editor import MarkdownPreviewEditor
+from ...ui.md_editor import MarkdownAI, MarkdownPreviewEditor
 from ...ui.widgets import ElideLabel, EmptyState, TwoLineDelegate
 from .data import (
     NoteRepo, display_title, from_json, from_markdown, plain_preview,
@@ -44,12 +43,9 @@ class NotesPage(ListDetailPage):
         self._build_right()
         self._bind_shortcuts()
 
-        # 文本面注册（§19 TA-2）：本页只声明「这段文字是什么」，
-        # 浮条 / 动作菜单 / 命令面板 / 结果卡全由宿主装配，页面只声明 TextSurface。
-        # `_rev` 是内容的版本号，采纳前用它拦住「看结果的功夫里正文被换掉了」。
-        self._rev = 0
-        self._surface = NotesBodySurface(self)
-        self.ctx.text_ai.attach(self._surface)
+        # 文本面由正文控件内建并自注册（APP-R16 / TA-23）：这里只留别名，
+        # 宿主、命令面板与既有验收照旧用 `page._surface`。
+        self._surface = self.body.surface()
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -146,16 +142,25 @@ class NotesPage(ListDetailPage):
         # 动作行单独一行：最小窗宽下（右侧仅约 400px）六个按钮与标题挤在一起会溢出
         bar = QHBoxLayout()
         bar.setSpacing(8)
-        self.ai_btn = QPushButton("✨ AI", editor, objectName="GhostMini")
-        self.ai_btn.setToolTip("对选中的文字或整篇做 AI 加工")
-        # 不 setMenu：动作菜单在每次点击时才向宿主生成。菜单是静态对象的话，
-        # 「有没有可加工的文字」这种状态会停在页面构造那一刻（§19 TA-3）。
-        self.ai_btn.clicked.connect(self._show_ai_menu)
-
-        # 模式按钮由共享控件提供（APP-R15）：默认预览，点「编辑」才进编辑态。
-        # 页面只负责把它摆进本页动作行，控件不认识本页布局、也不碰落盘。
-        self.body = MarkdownPreviewEditor(editor, base=self.data_dir, default_preview=True)
+        # 模式按钮与 ✨ AI 按钮都由共享控件提供（APP-R15 / APP-R16）：
+        # 默认预览；控件自己注册文本面、自己生成动作菜单、自己防误写，
+        # 页面只负责摆按钮与落盘。
+        self.body = MarkdownPreviewEditor(
+            editor, base=self.data_dir, default_preview=True, ctx=self.ctx,
+            ai=MarkdownAI(
+                surface_id="notes.body",
+                label="笔记正文",
+                ghost_action="continue",
+                constraints={
+                    "format": "Markdown（标题层级、列表、代码块按原文保留）",
+                    "must_keep": ["原文的 Markdown 结构",
+                                  "图片引用（形如 ![说明](media/xxx.png)）"],
+                    "must_avoid": ["「以下是…」这类前后缀", "正文之外的说明"],
+                },
+            ),
+        )
         self.body.modeChanged.connect(self._on_mode_changed)
+        self.body.aiApplied.connect(self._flush)
 
         self.btn_export = QPushButton("导出", editor, objectName="GhostMini")
         self.btn_export.clicked.connect(self.export_current)
@@ -167,7 +172,7 @@ class NotesPage(ListDetailPage):
         self.btn_del = QPushButton("删除", editor, objectName="Danger")
         self.btn_del.clicked.connect(self.delete_current)
 
-        bar.addWidget(self.ai_btn)
+        bar.addWidget(self.body.ai_button())
         bar.addWidget(self.body.mode_button())
         bar.addStretch(1)
         bar.addWidget(self.btn_copy)
@@ -180,7 +185,7 @@ class NotesPage(ListDetailPage):
             "支持 Markdown：# 标题　- 列表　**粗体**　| 表格 |　``` 代码块 ```\n"
             "截图可直接 Ctrl+V 粘贴，图片文件可拖进来（右键也能插入）")
         self.body.editor.textChanged.connect(self._touch)
-        # 别名：保存 / 导出 / 复制 / TextSurface 仍按老名字取正文，
+        # 别名：保存 / 导出 / 复制仍按老名字取正文，
         # 换成平台控件不该逼着整页改写（APP-R15）。
         self.editor = self.body.editor
         self.preview = self.body.preview
@@ -267,7 +272,7 @@ class NotesPage(ListDetailPage):
         self._save_timer.stop()
         self._dirty = False
         self._cur_id = note["id"] if note else ""
-        self._rev += 1                     # 换了一条笔记也算内容变了
+        self.body.set_document_key(self._cur_id)   # revision 的条目部分（TA-11 / TA-23）
         if note is None:
             self.stack.setCurrentWidget(self.empty_page)
         else:
@@ -286,9 +291,8 @@ class NotesPage(ListDetailPage):
         if self._loading or not self._cur_id:
             return
         self._dirty = True
-        # 内容版本号：AI 结果卡在你「看结果」的时候如果正文被改过，
-        # 采纳时会被这个号拦住（§19 TA-11），不会把答案盖到别的笔记上。
-        self._rev += 1
+        # 内容版本号由正文控件维护（APP-R16 / TA-23）：editor.textChanged
+        # 同时让控件 _rev 递增，旧结果卡采纳时自动被拒（§19 TA-11）。
         self.meta.setText("未保存…")
         self._save_timer.start()
 
@@ -469,21 +473,6 @@ class NotesPage(ListDetailPage):
         self.refresh(select=nid)
         self.ctx.toast("已重命名", "ok")
 
-    # ================= AI（§19 TA-1~TA-12） =================
-    def _show_ai_menu(self):
-        """工具栏 ✨：向宿主要一份动作菜单，在按钮下方弹出。
-
-        本页不知道有哪些动作、也不知道点了之后怎么请求——那些都在宿主。
-        它只回答一件事：哪个控件是本页的正文（`NotesBodySurface`）。
-        """
-        menu = self.ctx.text_menu_for(self.body.ai_widget(), self)
-        if menu is None:
-            self.ctx.toast("文字助手不可用", "warn")
-            return
-        if not menu.actions():
-            return
-        menu.exec_(self.ai_btn.mapToGlobal(QPoint(0, self.ai_btn.height() + 4)))
-        menu.deleteLater()          # 每次点击都新建菜单，用完就回收
     # ================= 图片（RD-12） =================
     def insert_image(self, payload):
         """把剪贴板截图 / 本地图片收进 media/，返回要插入的 Markdown。
@@ -647,119 +636,6 @@ class NotesPage(ListDetailPage):
     def apply_theme(self):
         self.body.apply_theme()
         self.list.viewport().update()
-
-
-class NotesBodySurface(TextSurface):
-    """笔记正文的文本面（§19 TA-1）。
-
-    五个取文方法 + 一个回写方法就是全部契约。页面不再拼 messages、不再建面板，
-    也不再自己记「该插入还是该替换」——那些由动作声明与本次取文范围决定。
-    """
-
-    app_id = "notes"
-    surface_id = "notes.body"
-    label = "笔记正文"
-    # 笔记是连续写作：光标后接一句续写成立，因此声明就地建议（TA-15）。
-    # 复用已有的 `continue` 提示词，不新增动作，也不改取文与回写语义。
-    ghost_action = "continue"
-
-    def __init__(self, page):
-        self.page = page
-        self._sel = None          # 选区快照
-        self._blk = None          # 段落快照
-        self._scope = ""          # 最近一次取文实际用的范围
-
-    # ---------- 取文 ----------
-    def widget(self):
-        # TA-22：预览态必须返回当前可见控件，否则 visible_surfaces() 把
-        # 整个文本面判为不可见，命令面板 / 浮条 / AI 菜单会一起消失。
-        return self.page.body.ai_widget()
-
-    def text(self):
-        self._scope = "document"
-        return self.page.editor.toPlainText()
-
-    def selection(self):
-        if self.page._is_preview():
-            # 渲染文档回不到源码位置：预览态一律「无选中 → 整篇」（TA-21）。
-            self._scope = "document"
-            self._sel = None
-            return ""
-        cur = self.page.editor.textCursor()
-        if not cur.hasSelection():
-            self._sel = None
-            return ""
-        self._scope = "selection"
-        self._sel = QTextCursor(cur)      # 快照：点浮条按钮时焦点会动
-        return cur.selectedText()
-
-    def block(self):
-        if self.page._is_preview():
-            self._scope = "document"
-            self._blk = None
-            return ""
-        cur = self.page.editor.textCursor()
-        self._scope = "paragraph"
-        self._blk = QTextCursor(cur)
-        self._blk.select(QTextCursor.BlockUnderCursor)
-        return cur.block().text()
-
-    # ---------- 语义 ----------
-    def constraints(self):
-        """笔记正文是 Markdown，输出必须仍是 Markdown。
-
-        不声明这一条，模型会把「- 三项待办」润成一段散文——贴回编辑器就毁版了。
-        """
-        return {
-            "format": "Markdown（标题层级、列表、代码块按原文保留）",
-            "must_keep": ["原文的 Markdown 结构",
-                          "图片引用（形如 ![说明](media/xxx.png)）"],
-            "must_avoid": ["「以下是…」这类前后缀", "正文之外的说明"],
-        }
-
-    def revision(self):
-        return f"{self.page._cur_id}:{self.page._rev}"
-
-    # ---------- 回写 ----------
-    def apply(self, text, mode):
-        ed = self.page.editor
-        if not self.page._cur_id:
-            return False
-
-        if mode == MODE_REPLACE:
-            # 按本次实际取文范围决定替换哪儿：整篇、选区、还是一段。
-            # 只看 mode 不够——`polish` 在没选中时降级成段落，若这里当成
-            # 整篇替换，用户会看着光标所在的一句把整篇笔记换掉。
-            if self._scope == "selection" and self._sel is not None:
-                QTextCursor(self._sel).insertText(text)
-            elif self._scope == "paragraph" and self._blk is not None:
-                QTextCursor(self._blk).insertText(text)
-            else:
-                # 不用 setPlainText：它会清空撤销栈，让「采纳整篇重写」无法撤回，
-                # 还会把光标弹回文档开头（TA-12 / TA-19）。
-                cur = QTextCursor(ed.document())
-                cur.select(QTextCursor.Document)
-                cur.insertText(text)
-        elif mode == MODE_INSERT:
-            insert_block_text(ed, text)
-        elif mode == MODE_APPEND:
-            # 用光标追加，不用 setPlainText：后者会把光标重置到文档开头、
-            # 清空撤销栈——就地建议按 Tab 采纳后用户会突然「跳回开头」，
-            # 而且这一次采纳无法撤销（TA-15）。
-            body = ed.toPlainText()
-            sep = "" if not body or body.endswith("\n") else "\n\n"
-            cur = QTextCursor(ed.document())
-            cur.movePosition(QTextCursor.End)
-            cur.insertText(sep + text.strip() + "\n")
-            ed.setTextCursor(cur)
-        else:
-            return False
-
-        self._sel = None
-        self._blk = None
-        self.page._touch()
-        self.page._flush()
-        return True
 
 
 def _list_item(title, sub, nid, tip=""):

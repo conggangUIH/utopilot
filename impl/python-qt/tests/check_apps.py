@@ -2227,14 +2227,23 @@ def _ghost_case():
 
 def test_ghost_declaration_and_filter():
     """TA-15：由应用声明，且「声明 ∩ 真有提示词 ∩ 可写」才给入口。"""
-    from app.apps.memo.page import MemoBodySurface
-    from app.apps.notes.page import NotesBodySurface
+    from app.apps.memo.page import MemoPage
+    from app.apps.notes.page import NotesPage
     from app.core.text_ai import validate_surface
+    from app.ui.md_editor import MarkdownAI
 
-    assert NotesBodySurface.ghost_action == "continue"
-    assert MemoBodySurface.ghost_action == ""
+    # v3.66：声明不再是类属性，而是应用交给控件的一份 MarkdownAI 元数据
+    np = NotesPage(make_ctx("notes"))
+    mp = MemoPage(make_ctx("memo"))
+    try:
+        assert np._surface.ghost_action == "continue"
+        assert mp._surface.ghost_action == ""
+    finally:
+        np.hide()
+        mp.hide()
     src = (ROOT / "app/apps/_template/page.py").read_text("utf-8")
-    assert not re.search(r"^\s+ghost_action\s*=", src, re.M), "脚手架模板不该默认开启就地建议"
+    assert not re.search(r"ghost_action\s*=", src), "脚手架模板不该默认开启就地建议"
+    assert MarkdownAI().ghost_action == "", "控件默认也不开启就地建议"
 
     ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_ghost_a.json")
     ok = _FakeSurface(text="正文")
@@ -2399,27 +2408,17 @@ def test_ghost_stale_guard():
 
 def test_ghost_append_keeps_cursor_and_undo():
     """采纳后光标留在末尾、写入可撤销（不能跳回开头且不可撤销）。"""
-    from app.apps.notes.page import NotesBodySurface
     from app.core.text_ai import MODE_APPEND
-    from app.ui.widgets import MediaTextEdit
+    from app.ui.md_editor import MarkdownPreviewEditor
 
-    class _P:
-        def __init__(self):
-            self.editor = MediaTextEdit()
-            self.editor.setPlainText("原文一段")
-            self._cur_id = "n1"
-            self._rev = 0
-
-        def _touch(self):
-            self._rev += 1
-
-        def _flush(self):
-            pass
-
-    p = _P()
-    surface = NotesBodySurface(p)
+    # v3.66：surface 由控件内建；没有条目标识时 apply() 应拒绝写回
+    w = MarkdownPreviewEditor()
+    w.set_text("原文一段")
+    assert w.surface().apply("不该写回", MODE_APPEND) is False
+    w.set_document_key("n1")
+    surface = w.surface()
     assert surface.apply("续写的一句", MODE_APPEND) is True
-    ed = p.editor
+    ed = w.editor
     assert ed.toPlainText().startswith("原文一段")
     assert "续写的一句" in ed.toPlainText()
     assert ed.textCursor().position() == len(ed.toPlainText()), "采纳后光标跳走了"
@@ -3166,6 +3165,12 @@ def main():
 
     print("[25] 仓库结构（IM-1 / v3.65）")
     check("只有一套实现且活跃文档无残留引用", test_repo_single_implementation)
+
+    print("[26] 控件内建 AI 文本面（APP-R16 / TA-23 / v3.66）")
+    check("控件自注册 surface / 两应用元数据不串", test_md_ai_self_registers)
+    check("预览态点自带的 ✨ AI 能拿到动作菜单", test_md_ai_button_opens_menu)
+    check("三种采纳回写刷新预览 / 发信号落盘", test_md_ai_apply_modes)
+    check("revision 防误写 / 应用侧无 surface 残留", test_md_ai_revision_and_clean_pages)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
@@ -4152,6 +4157,174 @@ def test_repo_single_implementation():
         bad = [line for line in out.stdout.splitlines()
                if "electron" in line.lower() or line.startswith("archive/")]
         assert not bad, f"版本库里仍有归档实现：{bad[:3]}"
+
+
+# --------------------------------------- [26] v3.66 控件内建 AI 文本面
+def test_md_ai_self_registers():
+    """APP-R16：文本面由控件声明并自注册，应用只给五项元数据。"""
+    from app.apps.memo.page import MemoPage
+    from app.apps.notes.page import NotesPage
+    from app.ui.md_editor import MarkdownSurface
+
+    cases = (
+        (NotesPage, "notes", "notes.body", "笔记正文", "continue"),
+        (MemoPage, "memo", "memo.body", "备忘正文", ""),
+    )
+    for cls, app_id, sid, label, ghost in cases:
+        ctx = make_ctx(app_id)
+        page = cls(ctx)
+        try:
+            s = page._surface
+            assert isinstance(s, MarkdownSurface), "应用还在自己写 surface"
+            assert ctx.text_ai.get(sid) is s, "控件没有自注册到宿主注册表"
+            assert s.app_id == app_id and s.surface_id == sid and s.label == label
+            assert s.ghost_action == ghost, "就地建议声明串到别的应用了"
+            assert page.body.surface() is s, "page._surface 应是控件 surface 的别名"
+            assert page.body.ai_button().text() == "✨ AI"
+            assert not hasattr(page, "ai_btn"), "应用不该再自造 AI 按钮"
+            assert page.body.ai_button().toolTip() == "对选中的文字或整篇做 AI 加工"
+            assert s.widget() is page.body.ai_widget()
+            assert "Markdown" in s.constraints().get("format", "")
+        finally:
+            page.hide()
+
+    # 备忘录动作清单仍是它自己的（TA-13），模板会按 __APP_ID__ 自注册
+    mctx = make_ctx("memo")
+    mp = MemoPage(mctx)
+    try:
+        ids = [a.id for a in mp._surface.actions]
+        assert "extract" in ids and "format" in ids, ids
+    finally:
+        mp.hide()
+    src = (ROOT / "app/apps/_template/page.py").read_text("utf-8")
+    assert 'surface_id="__APP_ID__.body"' in src and "ctx=self.ctx" in src, \
+        "脚手架模板没把上下文交给控件"
+
+
+def test_md_ai_button_opens_menu():
+    """TA-22 / TA-23：预览态点控件自带的 ✨，菜单按当前可见控件生成。
+
+    用一份不会真正弹出模态窗口的假菜单，既验证接线又不在离屏自检里卡住。
+    """
+    from app.apps.notes.page import NotesPage
+
+    class _Menu:
+        def __init__(self, widget, parent):
+            self.widget, self.parent = widget, parent
+            self.opened = False
+            self.deleted = False
+
+        def actions(self):
+            return ["format"]
+
+        def exec_(self, pos):
+            self.opened = True
+            self.pos = pos
+
+        def deleteLater(self):
+            self.deleted = True
+
+    ctx = make_ctx("notes")
+    calls = []
+    ctx.text_menu = lambda widget, parent=None: (calls.append(_Menu(widget, parent))
+                                                 or calls[-1])
+    page = NotesPage(ctx)
+    page.show()
+    app.processEvents()
+    try:
+        note = page.repo.create(title="菜单自检", body="# 标题\n\n正文一段")
+        page.refresh(select=note["id"])
+        app.processEvents()
+        assert page.body.is_preview()
+        page.body.ai_button().click()
+        assert len(calls) == 1, "点 ✨ 没有向宿主要菜单"
+        m = calls[0]
+        assert m.widget is page.preview, "预览态必须交可见控件（TA-22）"
+        assert m.parent is page.body
+        assert m.opened and m.deleted, "菜单要弹出并回收"
+    finally:
+        page.hide()
+
+
+def test_md_ai_apply_modes():
+    """TA-23：三种回写都刷新预览、不切态、可撤销，并只发信号交页面落盘。"""
+    from app.apps.notes.page import NotesPage
+    from app.core.text_ai import MODE_APPEND, MODE_INSERT, MODE_REPLACE
+
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.show()
+    app.processEvents()
+    applied = []
+    page.body.aiApplied.connect(lambda: applied.append(True))
+    try:
+        note = page.repo.create(title="回写自检", body="原文一段")
+        page.refresh(select=note["id"])
+        app.processEvents()
+        s = page._surface
+        assert page.body.is_preview()
+
+        s.text()                       # 本次取文范围 = 整篇
+        assert s.apply("整篇替换", MODE_REPLACE) is True
+        assert page.body.text() == "整篇替换"
+        assert page.preview.markdown() == "整篇替换", "预览要立刻跟着刷新"
+        assert page.body.is_preview(), "采纳不该把用户踢进编辑态"
+        assert applied, "aiApplied 必须发出，页面才立即落盘"
+        assert page.editor.document().isUndoAvailable(), "整篇替换要能撤销"
+
+        s.text()
+        assert s.apply("插入的一段", MODE_INSERT) is True
+        assert "插入的一段" in page.body.text()
+
+        s.text()
+        before = page.body.text()
+        assert s.apply("续写的一句", MODE_APPEND) is True
+        assert page.body.text().startswith(before)
+        assert "续写的一句" in page.body.text()
+        assert page.body.is_preview()
+
+        # 采纳即落盘：aiApplied → 页面 _flush()，repo 里就是新正文
+        assert page.repo.get(note["id"])["body"] == page.body.text()
+        assert s.apply("不该写回", MODE_REPLACE) is True   # 仍在编辑同一条
+    finally:
+        page.hide()
+
+
+def test_md_ai_revision_and_clean_pages():
+    """TA-11 / TA-23：版本号收进控件后，旧结果卡仍会被拒绝；应用侧无残留。"""
+    from app.apps.notes.page import NotesPage
+
+    ctx = make_ctx("notes")
+    page = NotesPage(ctx)
+    page.show()
+    app.processEvents()
+    ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v366_revision.json")
+    try:
+        note = page.repo.create(title="防误写", body="原文一段")
+        page.refresh(select=note["id"])
+        app.processEvents()
+        s = page._surface
+        plan = ta.plan(s, "format")
+        assert plan.stamp == s.revision(), "计划要记下控件维护的版本号"
+
+        other = page.repo.create(title="另一条", body="别的正文")
+        page.refresh(select=other["id"])
+        app.processEvents()
+        assert s.revision() != plan.stamp, "换条目必须让版本号变化"
+        res = ta.adopt(plan, "排版结果")
+        assert res["ok"] is False, "旧结果卡不该写回新条目"
+        assert page.body.text() == "别的正文", "正文被旧结果覆盖了"
+    finally:
+        page.hide()
+
+    for app_id in ("notes", "memo", "_template"):
+        src = (ROOT / f"app/apps/{app_id}/page.py").read_text("utf-8")
+        assert not re.search(r"class\s+\w*BodySurface", src), \
+            f"{app_id} 仍在自己定义 TextSurface 子类"
+        assert "_show_ai_menu" not in src and "text_ai.attach" not in src, \
+            f"{app_id} 仍在做控件该做的 AI 接线"
+        assert "MarkdownAI(" in src and "set_document_key" in src, \
+            f"{app_id} 没有把元数据与条目标识交给控件"
 
 
 if __name__ == "__main__":

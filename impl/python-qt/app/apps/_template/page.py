@@ -3,23 +3,22 @@
 改这三处就能变成自己的应用：
 1. `_load` / `_save` —— 存储结构（当前是 [{id,title,body,created_at,updated_at}]）
 2. `_render` —— 列表项显示什么
-3. `AppBodySurface` —— 文本面声明。AI 动作由宿主按这份声明渲染到浮条与菜单上，
-   **不需要写任何 `ai.run`**（§19 TA-2）。
+3. `MarkdownAI(...)` —— 给正文控件的五项元数据（surface_id / label /
+   constraints / actions / ghost_action）。AI 文本面由控件内建并自注册，
+   **不需要写 `TextSurface` 子类，也不需要 `ai.run`**（APP-R16 / TA-23）。
 
 宿主能力只经 `self.ctx` 获取：`ctx.ai` / `ctx.doc()` / `ctx.toast()` / `ctx.open_page()`。
 """
-from PyQt5.QtCore import QPoint, Qt, QTimer
-from PyQt5.QtGui import QTextCursor
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidgetItem,
     QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ...core.storage import new_id, now_ms
-from ...core.text_ai import MODE_APPEND, MODE_INSERT, MODE_REPLACE, TextSurface
-from ...core.uikit import ListDetailPage, insert_block_text
+from ...core.uikit import ListDetailPage
 from ...ui.dialogs import ConfirmDialog
-from ...ui.md_editor import MarkdownPreviewEditor
+from ...ui.md_editor import MarkdownAI, MarkdownPreviewEditor
 from ...ui.widgets import ElideLabel, EmptyState, TwoLineDelegate
 
 
@@ -37,10 +36,8 @@ class AppPage(ListDetailPage):
         self._rows = []
         self._mode_applied = False          # 构造期按设置定一次态（NS-15 / APP-R15）
         self._build_ui()
-        # 文本面注册（§19 TA-2）：声明「哪个控件是正文」，AI 就接上了
-        self._rev = 0
-        self._surface = AppBodySurface(self)
-        self.ctx.text_ai.attach(self._surface)
+        # 文本面由正文控件内建并自注册（APP-R16 / TA-23）：这里只留别名。
+        self._surface = self.body.surface()
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(800)
@@ -87,10 +84,6 @@ class AppPage(ListDetailPage):
         self.title_edit.setPlaceholderText("未命名")
         self.title_edit.textEdited.connect(self._touch)
         head.addWidget(self.title_edit, 1)
-        self.ai_btn = QPushButton("✨ AI", pane, objectName="GhostMini")
-        self.ai_btn.setToolTip("对选中的文字或整篇做 AI 加工")
-        self.ai_btn.clicked.connect(self._show_ai_menu)
-        head.addWidget(self.ai_btn)
         btn_set = QPushButton("⚙", pane, objectName="GhostMini")
         btn_set.setToolTip("应用设置与提示词")
         btn_set.clicked.connect(self.open_settings)
@@ -100,12 +93,21 @@ class AppPage(ListDetailPage):
         head.addWidget(btn_del)
         v.addLayout(head)
 
-        # 正文区用平台共享控件（APP-R15）：默认预览，点「编辑」才进编辑态。
-        self.body = MarkdownPreviewEditor(pane, default_preview=True)
+        # 正文区用平台共享控件（APP-R15 / APP-R16）：默认预览，控件自带 AI 文本面。
+        self.body = MarkdownPreviewEditor(
+            pane, default_preview=True, ctx=self.ctx,
+            ai=MarkdownAI(
+                surface_id="__APP_ID__.body",
+                label="正文",
+                constraints={"format": "Markdown"},
+            ),
+        )
         self.body.modeChanged.connect(self._on_mode_changed)
+        self.body.aiApplied.connect(self._flush)
+        head.insertWidget(1, self.body.ai_button())
         self.body.editor.setPlaceholderText("支持 Markdown")
         self.body.editor.textChanged.connect(self._touch)
-        # 别名：保存 / TextSurface 仍按老名字取正文，换成平台控件不必全页改写
+        # 别名：保存仍按老名字取正文，换成平台控件不必全页改写
         self.editor = self.body.editor
         self.preview = self.body.preview
         self.body_stack = self.body.stack
@@ -167,7 +169,7 @@ class AppPage(ListDetailPage):
         self._save_timer.stop()
         self._dirty = False
         self._cur_id = item["id"] if item else ""
-        self._rev += 1
+        self.body.set_document_key(self._cur_id)   # revision 的条目部分（TA-11 / TA-23）
         if item is None:
             self.stack.setCurrentIndex(0)
         else:
@@ -181,7 +183,7 @@ class AppPage(ListDetailPage):
         if self._loading or not self._cur_id:
             return
         self._dirty = True
-        self._rev += 1                     # 内容版本，采纳前用来拦「正文已变」
+        # 内容版本号由正文控件维护（APP-R16 / TA-23）
         self._save_timer.start()
 
     def _flush(self):
@@ -232,18 +234,6 @@ class AppPage(ListDetailPage):
     def _set_mode(self, preview):
         self.body.set_mode(bool(preview))
 
-    # ---------- AI（§19） ----------
-    def _show_ai_menu(self):
-        """动作清单由宿主按 `AppBodySurface` 的声明生成，本页不维护按钮表。"""
-        menu = self.ctx.text_menu_for(self.body.ai_widget(), self)
-        if menu is None:
-            self.ctx.toast("文字助手不可用", "warn")
-            return
-        if not menu.actions():
-            return
-        menu.exec_(self.ai_btn.mapToGlobal(QPoint(0, self.ai_btn.height() + 4)))
-        menu.deleteLater()          # 每次点击都新建菜单，用完就回收
-
     def open_settings(self):
         """交给宿主在「应用」页内嵌呈现（PRD AL-2），应用不自己造窗口。"""
         self.ctx.open_app_settings(0)
@@ -262,100 +252,3 @@ class AppPage(ListDetailPage):
         self.list.viewport().update()
 
 
-class AppBodySurface(TextSurface):
-    """正文的文本面（§19 TA-1）。
-
-    换成自己的应用时，这个类通常只需要改 `app_id` / `surface_id` / `label`
-    与 `constraints()`——取文与回写的模式不用动。
-    """
-
-    app_id = "__APP_ID__"
-    surface_id = "__APP_ID__.body"
-    label = "正文"
-    # 默认不声明 `ghost_action`（TA-15）：这个模板只有「摘要」，且编辑器不是
-    # `MediaTextEdit`（没有 set_ghost）。新应用若要就地建议，换成 MediaTextEdit
-    # 并补一条 `continue` 动作提示词，再写 `ghost_action = "continue"`。
-
-    def __init__(self, page):
-        self.page = page
-        self._sel = None
-        self._blk = None
-        self._scope = ""
-
-    def widget(self):
-        # TA-22：预览态必须返回当前可见控件，否则 visible_surfaces() 把
-        # 整个文本面判为不可见，命令面板 / 浮条 / AI 菜单会一起消失。
-        return self.page.body.ai_widget()
-
-    def text(self):
-        self._scope = "document"
-        return self.page.editor.toPlainText()
-
-    def selection(self):
-        if self.page._is_preview():
-            # 渲染文档回不到源码位置：预览态一律「无选中 → 整篇」（TA-21）。
-            self._scope = "document"
-            self._sel = None
-            return ""
-        cur = self.page.editor.textCursor()
-        if not cur.hasSelection():
-            self._sel = None
-            return ""
-        self._scope = "selection"
-        self._sel = QTextCursor(cur)
-        return cur.selectedText()
-
-    def block(self):
-        if self.page._is_preview():
-            self._scope = "document"
-            self._blk = None
-            return ""
-        cur = self.page.editor.textCursor()
-        self._scope = "paragraph"
-        self._blk = QTextCursor(cur)
-        self._blk.select(QTextCursor.BlockUnderCursor)
-        return cur.block().text()
-
-    def constraints(self):
-        """这个应用对输出的额外要求；没有就返回 {}。"""
-        return {"format": "Markdown"}
-
-    def revision(self):
-        return f"{self.page._cur_id}:{self.page._rev}"
-
-    def apply(self, text, mode):
-        ed = self.page.editor
-        if not self.page._cur_id:
-            return False
-        # 三种模式都要处理：动作声明决定用哪种（摘要=插入、续写=追加、排版=替换），
-        # 只实现替换的话，模板自带的「摘要」点下去会写不回来。
-        if mode == MODE_REPLACE:
-            if self._scope == "selection" and self._sel is not None:
-                QTextCursor(self._sel).insertText(text)
-            elif self._scope == "paragraph" and self._blk is not None:
-                QTextCursor(self._blk).insertText(text)
-            else:
-                # 不用 setPlainText：它会清空撤销栈，让「采纳整篇重写」无法撤回，
-                # 还会把光标弹回文档开头（TA-12 / TA-19）。
-                cur = QTextCursor(ed.document())
-                cur.select(QTextCursor.Document)
-                cur.insertText(text)
-        elif mode == MODE_INSERT:
-            insert_block_text(ed, text)
-        elif mode == MODE_APPEND:
-            # 用光标追加，不用 setPlainText：后者会把光标重置到文档开头、
-            # 清空撤销栈——就地建议按 Tab 采纳后用户会突然「跳回开头」，
-            # 而且这一次采纳无法撤销（TA-15）。
-            body = ed.toPlainText()
-            sep = "" if not body or body.endswith("\n") else "\n\n"
-            cur = QTextCursor(ed.document())
-            cur.movePosition(QTextCursor.End)
-            cur.insertText(sep + text.strip() + "\n")
-            ed.setTextCursor(cur)
-        else:
-            return False
-        self._sel = None
-        self._blk = None
-        self.page._touch()
-        self.page._flush()
-        return True
