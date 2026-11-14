@@ -3580,7 +3580,7 @@ def test_installer_script_contract():
     """PK-4 / PK-5 / PK-6：安装包的关键承诺都写在 iss 里，改坏了要能被发现。"""
     iss = (_pkg_dir() / "uTopilot.iss").read_text(encoding="utf-8")
     assert "PrivilegesRequired=lowest" in iss, "按用户安装、不弹 UAC（PK-4）"
-    assert "{localappdata}\Programs" in iss, "默认装到用户目录（PK-4）"
+    assert r"{localappdata}\Programs" in iss, "默认装到用户目录（PK-4）"
     assert "SetupIconFile=" in iss and "UninstallDisplayIcon=" in iss, "安装向导与卸载项都要有图标（PK-2）"
     assert "CloseApplications=yes" in iss, "运行中安装要提示关闭，不能静默失败（PK-6）"
     # 卸载保留数据：必须只在用户明确选择后才 DelTree 数据目录（PK-5）
