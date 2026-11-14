@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
-桌面 AI 助手，唯一在维护的实现（Electron 版已归档到 `archive/electron/`）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.64，唯一需求源）。
+桌面 AI 助手，仓库内唯一实现（PRD §2.1 IM-1；v3.65 起不再保留第二套实现或归档目录）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.65，唯一需求源）。
 
 ## 五个无边框窗口
 

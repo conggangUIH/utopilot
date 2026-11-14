@@ -2,7 +2,7 @@
 
 uTopilot 采用「**一份需求、单一实现**」的组织方式。产品需求与契约集中在 `docs/`、`shared/`，具体实现位于 `impl/`。
 
-> 架构决策（2026-10-28）：放弃 Electron 版，只保留并持续演进 Python + PyQt5 实现。原 Electron 代码归档至 `archive/electron/`，仅作参考，不再修改。
+> 架构决策（2026-10-28）：放弃早期 Web 技术栈实现，只保留并持续演进 Python + PyQt5。**v3.65 起仓库内不再保留第二套实现或归档目录**（PRD §2.1 IM-1）；`docs/SDD-uTopilot.md` 仅作初版设计意图追溯，不作为实现依据。
 
 ## 目录分层
 
@@ -17,10 +17,8 @@ uTopilot/
 │  └─ INTERACTION.md        #   交互细则（已并入 PRD）
 ├─ design/                  # 【共享】设计资产（Logo、原型）
 ├─ shared/                  # 【共享】契约数据（Provider / 模板 / 主题 token）
-├─ impl/
-│  └─ python-qt/            # 唯一实现（Python 3.10+ / PyQt5）
-└─ archive/
-   └─ electron/             # 已归档实现（只读参考）
+└─ impl/
+   └─ python-qt/            # 唯一实现（Python 3.10+ / PyQt5）
 ```
 
 ## 运行时分层（v3.28 组件化）

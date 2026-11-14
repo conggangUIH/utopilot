@@ -1,7 +1,7 @@
 # uTopilot 软件设计文档（SDD）
 
 > ⚠️ **本文档已归档**：产品需求以 [`PRD-uTopilot.md`](PRD-uTopilot.md) v3.0 为准。
-> 保留本文用于追溯初版设计意图（Electron 时代）。文中 Electron 技术选型、四模板、原生边框窗口等描述均已失效。
+> 保留本文用于追溯初版设计意图（Electron 时代）。文中 Electron 技术选型、四模板、原生边框窗口等描述均已失效；**v3.65 起 Electron 源码与归档目录已从仓库移除，本文件仅作历史材料，不作为实现依据**（PRD §2.1 IM-1）。
 >
 > 版本：v1.0 ｜ 日期：2026-10-27 ｜ 阶段：P1（第一期）
 > uTopilot —— 桌面 AI 智能助手。Logo 主视觉为字母 **U**，寓意 *Your Ultimate Copilot*。

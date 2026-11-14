@@ -3164,6 +3164,9 @@ def main():
     check("预览态文字面仍可见可用", test_md_editor_surface_in_preview)
     check("设置可回到编辑优先 / 新建例外", test_md_editor_settings_and_new)
 
+    print("[25] 仓库结构（IM-1 / v3.65）")
+    check("只有一套实现且活跃文档无残留引用", test_repo_single_implementation)
+
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
     for _, name, err in failed:
@@ -4105,6 +4108,50 @@ def test_md_editor_settings_and_new():
         assert mp.body.is_preview() is True, "备忘录默认值与笔记各自独立"
     finally:
         mp.hide()
+
+
+def test_repo_single_implementation():
+    """IM-1 / v3.65：仓库只留一套实现；活跃文档不得再指向已删除的实现。
+
+    为什么钉住文档而不是只删目录：删掉 `archive/` 之后，指向它的 README 链接
+    不会报错，只会变成 404；「改契约请同步 templates.js」这类约束更阴——文件
+    都不存在了，指令还留在文档里，每个改契约的人都会白做一遍。PRD 头部变更
+    说明与 `docs/SDD-uTopilot.md` 是历史追溯材料，不在这条约束内。
+    """
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[3]
+    assert not (repo / "archive").exists(), "归档目录应已删除（IM-1）"
+
+    active = [
+        "README.md", "docs/README.md", "docs/ARCHITECTURE.md",
+        "docs/INTERACTION.md", "docs/SHARED-CONTRACT.md",
+        "docs/APP-PLATFORM.md", "docs/AI-TEXT-ASSISTANT.md",
+        "docs/prompt-optimization.md", "impl/README.md",
+        "impl/python-qt/README.md", "shared/README.md",
+        "shared/prompt-templates.json", ".gitignore",
+    ]
+    for rel in active:
+        text = (repo / rel).read_text("utf-8")
+        assert "electron" not in text.lower(), f"{rel} 仍残留第二套实现的名字"
+        assert "archive/electron" not in text, f"{rel} 仍指向已删除的归档目录"
+        assert "impl/electron" not in text, f"{rel} 仍指向已删除的实现目录"
+        # `templates.json` / `prompt-templates.json` 是合法文件名且含 `templates.js`
+        # 前缀，用负向先行断言只抓真正指向 templates.js 的失效引用。
+        assert not re.search(r"templates\.js(?!on)", text), \
+            f"{rel} 仍要求同步不存在的运行时副本"
+        assert "多套实现" not in text and "两个实现" not in text, \
+            f"{rel} 仍按双实现组织"
+
+    sdd = (repo / "docs/SDD-uTopilot.md").read_text("utf-8")
+    assert "不作为实现依据" in sdd, "历史设计文档要明确标注已失效"
+
+    out = subprocess.run(["git", "-C", str(repo), "ls-files"],
+                         capture_output=True, text=True)
+    if out.returncode == 0:
+        bad = [line for line in out.stdout.splitlines()
+               if "electron" in line.lower() or line.startswith("archive/")]
+        assert not bad, f"版本库里仍有归档实现：{bad[:3]}"
 
 
 if __name__ == "__main__":

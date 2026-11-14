@@ -1,9 +1,10 @@
 # uTopilot 产品需求文档（PRD）
 
-> 版本：v3.64 ｜ 日期：2026-11-13 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
+> 版本：v3.65 ｜ 日期：2026-11-14 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
 > 产品名：**uTopilot**（工程名 / 数据目录名沿用 `uih.topilot`，不随产品名变更）
-> 目标实现：**Python + PyQt5**（Electron 版已归档至 `archive/electron/`，不再演进）
+> 目标实现：**Python + PyQt5**（仓库内唯一实现，见 §2.1 IM-1）
 >
+> v3.65 变更：**仓库里还留着整套 Electron 实现，但它已不可能再被维护，反而在持续制造死链和过时约束**——2026-10-28 决定放弃 Electron 时用的是「归档冻结」而不是删除，于是 `archive/electron/` 连同 `node_modules/`（工作区里数千个文件，多数未被 git 跟踪）一直占着仓库；更麻烦的是文档层仍按「一套规格、多套实现」组织：根 README、`docs/README.md`、`impl/README.md` 都有一行指向 `archive/electron/README.md`，`docs/ARCHITECTURE.md` 的目录树还画着 `electron/`，`docs/INTERACTION.md` 把同一行为写成「Electron 版 / Python 版」两套差异，`docs/SHARED-CONTRACT.md` 与 `shared/README.md` 甚至要求改契约时同步 `src/main/templates.js`——这份文件早已不存在，等于给每个改契约的人留了一条永远做不到的指令。用户明确表示不再需要保留 Electron 实现，本期新增 **IM-1 实现唯一性**：① **删除 `archive/` 整棵目录**（先删 git 跟踪的 55 个文件，再清掉被 ignore 的 `node_modules/` / `dist/`），工作区与版本库都不再含第二套实现；② **文档全部收敛为单一实现**——去掉实现版本矩阵里的 Electron 行、目录树里的 `archive/`、双实现差异表与 `templates.js` 同步要求，`shared/` 从「跨版本共享」改为「契约参考 + 唯一运行时副本」；③ **历史文档不删**——`docs/SDD-uTopilot.md` 是「初版设计意图」的追溯材料，保留但明确标注 Electron 技术选型已失效、不作为实现依据；④ **`.gitignore` 去掉 Electron 专属忽略项**，只留通用 `**/node_modules/`；⑤ **自检加一条残留断言**，防止以后某份文档又把 `archive/electron` 写回来变成死链。本期只做仓库清理、不改变任何产品行为。同步 §2.1 / §2.3 / 新增 §16.11 与四处 README；自检 117→118。
 > v3.64 变更：**应用的正文默认该是「读」的样子，不是「写」的样子**——NS-3 从第一版就支持「编辑 / 预览」双态，但三个应用（笔记 / 备忘录 / 脚手架模板）构造时一律 `btn_edit.setChecked(True)`，笔记虽留了 `default_preview` 设置项却默认 `False`。结果打开笔记看到的是满屏 `#`、`**`、`| 表格 |` 的源码，光标一进去就能改，复习时误碰键盘就落盘。本期新增 **APP-R15 / NS-15 / MM-12 / TA-22**：⓪ 把「预览 + 编辑 + 模式按钮」抽成宿主层共享控件 `app/ui/md_editor.py::MarkdownPreviewEditor`（默认预览、带图标的模式按钮、双击进编辑、空态提示、主题联动、图片基准），笔记 / 备忘录 / 脚手架模板统一接入，不再各写一份 `QStackedWidget` + `QButtonGroup`；① 三应用正文**出厂默认 Markdown 渲染显示（只读）**，点工具栏「编辑」或双击预览正文才进编辑模式；新建 / 快速新增是例外（空正文直接给光标）；② `default_preview` 出厂值反转为 `true` 并补到备忘录与模板，用户仍可在应用设置里关掉回到编辑优先，**不迁移已保存的用户值**；③ 反转默认态会捅出一个架构窟窿：`AssistHost.visible_surfaces()` 用 `surface.widget().isVisible()` 判定，而 `QStackedWidget` 非当前页不可见，预览态下 `TextSurface.widget()` 若仍返回隐藏的 editor，命令面板 / 浮条 / AI 动作会**整体消失**。故规定预览态 `widget()` 返回当前可见控件、`selection()` / `block()` 返回空（按 TA-21「无选中即整篇」走整篇动作），`text()` 始终读 editor 这一唯一真源，采纳写回后由防抖落盘刷新预览；就地建议因要求 `set_ghost` 自动跳过；④ `MarkdownView` 只加双击信号、不劫持单击，保留选中复制 / 点开图片 / 外链。
 > v3.63 变更：**源码 `run.bat` 启动时任务栏身份只声明、没登记，图标会退成空白**——v3.38 起 `main.py` 用 `SetCurrentProcessExplicitAppUserModelID(UIH.uTopilot)` 把进程挂到自己的 AppID，v3.60 又查明「光声明不注册，Windows 找不到该 AppID 的显示名与图标」并让安装包在 `HKCU\Software\Classes\AppUserModelId\UIH.uTopilot` 写 `DisplayName` / `IconUri`；但那条注册只在 **iss 安装时**发生，`run.bat` / `pythonw.exe main.py` 从来不跑安装包，开发机上这个键是空的：任务栏按钮要么退回 Python 图标、要么是一块空白，很容易被误判成「qrc 又没编进去」（其实是另一条链路）。本期新增 **W5-R9 源码启动自注册**：仅非冻结进程、仅 HKCU、仅当该 AppID 未登记（或登记的是开发版 ico / 已失效路径）时，幂等写入 `DisplayName=uTopilot` 与 `IconUri=<仓库>/app/assets/uTopilot.ico`；指向有效 exe 的正式安装版**不接管**，免得开发机把已装版本的图标路径改坏。顺手补上 `SetCurrentProcessExplicitAppUserModelID` 的 `argtypes` 与 HRESULT 检查——原来传参靠 ctypes 隐式转换、调用失败也报成功，图标不对时无从查起。注册表只写 HKCU、不需 UAC、可手工删除；「任务栏右键 → 属性」里的宿主名仍是 `pythonw.exe`，这一条只有打包成 exe 才能改，写进 README 免得再被当成 bug。
 > v3.62 变更：**让常驻的悬浮球可以关掉，但关掉之后必须还能找回来**——W4-R2 从第一版就写「常驻置顶」，启动时无条件 `ball.show()`，用户截屏、共享屏幕、录屏时那颗球一直在画面里，挡住内容也没有任何开关；但只加一枚「隐藏」按钮会造出更糟的故障：悬浮球自己就是四个入口之一，隐藏它等于把「取消隐藏」这个入口也一起删了，用户只能去手工改 `settings.json`。所以本期把显隐做成**持久状态 + 球之外的恢复路径**，而不是一次性动作：① **`settings.showBall`（bool，默认 `true`）是唯一状态真源**——启动时按它 `setVisible()`，每次切换即落盘、重启保持；隐藏用 `hide()` 不销毁不重建，`ballPos` 原样留着，重新显示时再按 W4-R6 校验一次位置是否仍在屏幕可用区（显示器拔掉 / 分辨率改了之后，不做这一步的表现是「点了显示却什么都没出现」）；② **恢复入口至少两条、且都不在球上**——托盘右键菜单新增「显示 / 隐藏悬浮球」，设置页「通用」加「显示悬浮球」勾选框；球右键菜单里也有隐藏项，但它隐藏后不可达，**不许被当作恢复路径**；托盘不可用的极端环境下主窗口仍按启动流程显示、`Alt+Shift+U` 仍在，与 W5-R6「窗口消失且无法找回」是同一条底线；③ **趁这次把两份菜单收成一份构造**——v3.37 APP-R8 只统一了「应用」子菜单，其余条目托盘与球各写一遍，而显隐项的文案要随状态变，两处各写一遍必然出现「球已经没了、托盘还写着隐藏」；现整体由 `Controller.quick_menu()` 生成，`set_ball_visible()` 立刻 `refresh_tray_menu()`，菜单点击经 `QTimer.singleShot(0)` 延后一拍执行（在球自己的右键菜单里当场 `hide()` 会把正在弹出的菜单一起带走）；显隐切换会频繁重建托盘菜单，顺带把菜单所有权收住（无 parent 的 `QMenu` 被 Python wrapper 回收时会连 C++ 对象一起删、托盘却还指着它：改挂长生命周期 `QWidget` + 旧菜单 `deleteLater()`）；④ **隐藏要有确定性反馈**——主窗可见时 toast、托盘可见时气泡，都写明「可在托盘菜单或设置页重新显示」，设置页勾选框自带同一句说明，不做「隐藏后自动再显示」这类替代用户决定的行为。新增 W4-R11 / W4-R12 / W5-R8，升级 APP-R8，同步 §3.2 导航图 / §3.6 / §3.7 / §4.1 入口矩阵 / §2.4 / §12 / §16.1 验收与三处 README；自检 106→111。
@@ -166,7 +167,7 @@ Windows 桌面端 AI 助手。核心价值是**最低摩擦地获得严谨答案
 
 ### 2.1 实现选型（已决策）
 
-- **唯一实现：Python 3.10+ / PyQt5**。Electron 版冻结归档，不做任何修改。
+- **唯一实现：Python 3.10+ / PyQt5**（IM-1，v3.65）。仓库内不得存在第二套实现或其归档目录；`docs/`、`shared/`、`impl/` 与四处 README 一律按单一实现描述，不得出现指向已删除实现的路径，也不得再写「双实现差异」表或要求同步不存在的运行时副本。历史设计文档 `docs/SDD-uTopilot.md` 只作初版意图追溯，其中的 Electron 技术选型已失效、不作为实现依据。
 - 理由：单进程内存占用低、Windows 原生托盘/热键/异形窗口能力直接可用、打包体积小、依赖链短。
 
 ### 2.2 线程模型
@@ -199,7 +200,7 @@ impl/python-qt/
 │  ├─ version_info.txt          # exe 版本资源（FileVersion 等由 config.VERSION 渲染，不手写）
 │  └─ uTopilot.iss              # Inno Setup 安装包脚本（按用户安装、快捷方式、卸载保留数据）
 ├─ tests/
-│  └─ check_apps.py             # 离屏自检（57 项）：契约 / 持久化 / 导航 / 提示词 / 设置 / 图标 / 文字完整性 / AI 文字助手 / 命令面板
+│  └─ check_apps.py             # 全量离屏自检：契约 / 持久化 / 导航 / 提示词 / 设置 / 图标 / 文字完整性 / AI 文字助手 / 命令面板 / Markdown 预览编辑 / 仓库结构
 ├─ app/
 │  ├─ __init__.py
 │  ├─ config.py                 # 常量、路径、默认值、超时与重试参数、错误行为对照表
@@ -1585,6 +1586,12 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 - [ ] 下拉框展开、勾选一个复选框、给数值框点上下箭头：箭头与对勾都正常显示（QSS 图标来自 `:/assets/qss/*.png`）
 - [ ] 任务栏按钮右键 → 属性，显示名是 `uTopilot`（`AppUserModelID` 已注册）；从开始菜单快捷方式启动时与直接双击 exe **归到同一个按钮**（PK-9）
 - [ ] 未装过安装包的开发机上，从源码 `run.bat` 启动：任务栏按钮同样是 Logo；注册表 AppID 键由运行期补齐；装过安装包后再从源码启动，该键仍指向 exe 不变（W5-R9）
+
+### 16.11 仓库结构（IM-1 / v3.65）
+
+- [ ] 仓库根目录不存在 `archive/`；`git ls-files` 里没有任何 Electron 源码、`package.json` 或 `node_modules` 路径
+- [ ] 全部**活跃**文档（根 README / `docs/README.md` / `docs/ARCHITECTURE.md` / `docs/INTERACTION.md` / `docs/SHARED-CONTRACT.md` / `impl/` / `shared/` / `.gitignore`）不再出现指向已删除实现的路径，也不再有「实现版本矩阵」「双实现差异」「同步 templates.js」这类过时约束；自检有一条残留断言钉住（不会随下次写文档悄悄回归）。PRD 头部的历史变更说明与 `docs/SDD-uTopilot.md` 是追溯材料，不受此条约束
+- [ ] `docs/SDD-uTopilot.md` 保留但明确标注为历史追溯材料、Electron 技术选型已失效，不作为实现依据
 
 ---
 

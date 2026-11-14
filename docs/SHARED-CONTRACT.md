@@ -21,15 +21,15 @@
 - 字段：`id, name, icon, system_prompt, user_template, output_schema_hint, isBuiltin`。
 - 变量占位：`{{input}}` 用户输入；`{{context}}` 划词上下文（可选，模板含此占位时由 llm 层替换）。
 - 内置模板见 `shared/prompt-templates.json`，`isBuiltin=true` 的不可删除。当前 7 个：通用问答（tpl_general）、医学影像（tpl_medical）、人工智能（tpl_ai）、计算机科学（tpl_cs）、软件工程师（tpl_swe）、软件架构师（tpl_arch）、DSA 血管造影（tpl_dsa）。
-- 全局 `answer_contract`（回答结构规范 + 诚实原则）**不在模板内存储**，而是在请求时由两版 llm 层（`build_messages` / `buildMessages`）追加到 system 提示词末尾，使所有模板（含用户旧模板）即时受益。
-  - 维护位置：共享契约 `shared/prompt-templates.json` 顶层 `answer_contract`；运行时副本 `impl/python-qt/app/templates.py::ANSWER_CONTRACT`、`impl/electron/src/main/templates.js::answerContract`，三者必须保持一致。
+- 全局 `answer_contract`（回答结构规范 + 诚实原则）**不在模板内存储**，而是在请求时由唯一实现的 llm 层（`build_messages`）追加到 system 提示词末尾，使所有模板（含用户旧模板）即时受益。
+  - 维护位置：共享契约 `shared/prompt-templates.json` 顶层 `answer_contract`；唯一运行时副本 `impl/python-qt/app/templates.py::ANSWER_CONTRACT`，两处必须保持一致（IM-1）。
 
 ## 3. 结构化答案
 
 - 输出规范统一附加系统提示（`answer_contract`）：结论先行、分点展开、表格/代码块结构化、关键术语加粗、风险单列“⚠️ 注意”、长度克制，并以「科学、严谨、尊重事实」为底线（区分事实/共识/推断、不编造数据/引用/版本/API、专业领域标注边界）。
 - 渲染约定：
   - Markdown 表格 → 表格；```json 代码块 → 键值卡片。
-  - 以 `⚠️` / `注意` / `**注意**` 开头的段落 → 橙色 callout 警告块（两版均支持）。
+  - 以 `⚠️` / `注意` / `**注意**` 开头的段落 → 橙色 callout 警告块。
   - 标题加主题色下划线，强化分节层次。
 
 ## 4. 主题
@@ -60,8 +60,7 @@
   - `llm_models.json` 已探测模型（`is_default` 标记默认）
   - `settings.json` 设置（`theme/autoStart/hotkeys`）
 - API Key 加密：机器绑定密钥加密后落盘，前缀 `enc::`；读取时解密，兼容旧明文。
-  - Electron：AES-256-GCM（Node `crypto`，密钥由主机名等派生）
-  - Python-Qt：Fernet（`cryptography`，密钥由主机名等派生）
+  - 唯一实现为 Python-Qt：Fernet（`cryptography`，密钥由主机名等派生）。
 
 ## 7. 交互约定
 
@@ -78,5 +77,5 @@
 | 2026-10-28 | 2.0.1 | 新增内置模板：软件工程师（tpl_swe）、软件架构师（tpl_arch） |
 | 2026-10-28 | 2.0.2 | 全局 answer_contract 的「诚实原则」升级为「科学、严谨、尊重事实」（区分事实/共识/推断、不编造数据/引用/版本/API、专业领域标注边界）；两新工程模板补充领域级严谨约束 |
 | 2026-10-28 | 2.0.3 | 新增内置模板：DSA 血管造影（tpl_dsa），结构化血管段/病灶评估 + 量化口径标注 + 未提供即标注“未提供” |
-| 2026-10-28 | 2.0.4 | 新增 `docs/INTERACTION.md` 交互规范；两版对齐：主窗口内置问答、停止生成与部分落盘、全局搜索、收藏夹过滤、一次性模型探测、主题全窗口同步、内置模板启动自动补齐 |
+| 2026-10-28 | 2.0.4 | 新增 `docs/INTERACTION.md` 交互规范；行为基线：主窗口内置问答、停止生成与部分落盘、全局搜索、收藏夹过滤、一次性模型探测、主题全窗口同步、内置模板启动自动补齐 |
 | 2026-10-28 | 2.1.0 | 新增密钥来源契约：`UTOPILOT_API_KEY` 环境变量优先、不落盘、空值引导；仓库禁止携带真实 Key（占位符 `<YOUR_API_KEY>`） |

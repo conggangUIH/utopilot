@@ -81,7 +81,7 @@ uTopilot 的 system 提示词由三层拼成（`llm.build_messages`，顺序不�
 | 文件 | 动作 |
 |---|---|
 | `impl/python-qt/app/templates.py` | 逐模板重写 system_prompt（⑤段式），output_schema_hint 同步微调 |
-| `shared/prompt-templates.json` | 同步更新（跨版本契约文件，`_meta.updated` 改日期） |
+| `shared/prompt-templates.json` | 同步更新（共享契约参考，`_meta.updated` 改日期） |
 | `docs/PRD-uTopilot.md` | v3.27：新增 W1-T6 五段式规范 + 验收项 |
 | 自检脚本 | 内置模板长度上限、五段式要素、templates.py 与 shared JSON 一致性、build_messages 组装正确 |
 

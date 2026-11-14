@@ -1,6 +1,6 @@
 # ============================================================
 # uTopilot · .gitignore
-# 活跃实现：impl/python-qt (Python + PyQt5) · 归档：archive/electron
+# 唯一实现：impl/python-qt (Python + PyQt5) · 见 PRD §2.1 IM-1
 # ============================================================
 
 # ---- WorkBuddy 工作区内部数据 ----
@@ -27,15 +27,8 @@ htmlcov/
 # pip
 pip-log.txt
 
-# ---- Node / Electron（含归档目录） ----
+# ---- Node 依赖（通用；仓库内无 Node 实现） ----
 **/node_modules/
-impl/electron/node_modules/
-impl/electron/dist/
-impl/electron/release/
-archive/electron/node_modules/
-archive/electron/dist/
-archive/electron/release/
-*.blockmap
 
 # ---- 密钥与本地配置（不入库） ----
 .env
