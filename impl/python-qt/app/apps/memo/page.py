@@ -292,8 +292,7 @@ class MemoPage(ListDetailPage):
             "补充说明、链接、子任务……支持 Markdown；截图可直接粘贴，图片文件可拖进来")
         # 别名：保存 / 导出 / 复制仍按老名字取正文（APP-R15）
         self.editor = self.body.editor
-        self.preview = self.body.preview
-        self.body_stack = self.body.stack
+        self.preview = self.body.preview   # v3.69：真渲染（对照视图）
         v.addWidget(self.body, 1)
 
         self.stack.addWidget(empty)
@@ -522,7 +521,7 @@ class MemoPage(ListDetailPage):
         # 只能像 MM-9 那样让这条豁免；否则搜着「报告」新增「待机模式」，条目落盘了却
         # 一行都不出现，用户只会以为没加上、再敲一遍（重复条目的来源）。
         self.refresh(select=memo["id"], keep=memo["id"])
-        self._set_mode(False)
+        # v3.69：排版视图本身可写（APP-R22），新建不再强行切视图
         self.editor.setFocus()
         self.ctx.toast(f"已添加备忘录 · 已切到「{moved}」" if moved else "已添加备忘录", "ok")
 

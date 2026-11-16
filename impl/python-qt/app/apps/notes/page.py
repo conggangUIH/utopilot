@@ -191,8 +191,7 @@ class NotesPage(ListDetailPage):
         # 别名：保存 / 导出 / 复制仍按老名字取正文，
         # 换成平台控件不该逼着整页改写（APP-R15）。
         self.editor = self.body.editor
-        self.preview = self.body.preview
-        self.body_stack = self.body.stack
+        self.preview = self.body.preview   # v3.69：真渲染（对照视图）
         v.addWidget(self.body, 1)
 
         self.stack.addWidget(empty)
@@ -434,7 +433,7 @@ class NotesPage(ListDetailPage):
         # 同 MM-9：搜索词归宿主、切页保留关键词，页面无权清空，只能让新建的这条
         # 豁免，否则搜索态下新建笔记会「消失」——列表里看不到，用户只能再建一条。
         self.refresh(select=note["id"], keep=note["id"])
-        self._set_mode(False)
+        # v3.69：排版视图本身可写（APP-R22），新建不再强行切视图，保持用户当前习惯
         self.title_edit.setFocus()
         self.title_edit.selectAll()
         self.ctx.toast("已新建笔记", "ok")

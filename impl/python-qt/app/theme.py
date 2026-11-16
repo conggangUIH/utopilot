@@ -515,12 +515,12 @@ QLineEdit#HomeInput:focus { border: 1px solid $primary; background: $inputbg; }
 #AppTitle:focus { border-bottom: 1px solid $primary; }
 #AppMeta { color: $sub; font-size: 12px; }
 #AppCount { color: $sub; font-size: 11.5px; }
-QPlainTextEdit#MdEditor {
+QPlainTextEdit#MdEditor, QTextEdit#MdEditor {
     background: $card; border: 1px solid $border; border-radius: 10px;
     padding: 10px 12px; color: $text;
     font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px;
 }
-QPlainTextEdit#MdEditor:focus { border: 1px solid $primary; }
+QPlainTextEdit#MdEditor:focus, QTextEdit#MdEditor:focus { border: 1px solid $primary; }
 /* ---------- AI 文字助手浮层（PRD §19 / TA-6） ----------
    浮条与结果卡都是主窗的子控件，共用一套选择器。不写无选择器的内联样式：
    那会下传整棵子树，浮出来的菜单会被画成纯黑（TH-25）。 */

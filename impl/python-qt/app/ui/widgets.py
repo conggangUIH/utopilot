@@ -6,7 +6,7 @@ from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPainter, QPalette, QPen
 from PyQt5.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QPlainTextEdit, QPushButton, QProgressBar, QScrollArea, QSizePolicy, QStyle,
-    QStyleOptionComboBox, QStylePainter, QStyledItemDelegate, QTextBrowser,
+    QStyleOptionComboBox, QStylePainter, QStyledItemDelegate, QTextBrowser, QTextEdit,
     QVBoxLayout, QWidget,
 )
 
@@ -1734,16 +1734,21 @@ class SearchField(QFrame):
             self.hint.setText(text)
 
 
-class MediaTextEdit(QPlainTextEdit):
+class MediaTextEdit(QTextEdit):
     """Markdown 编辑器：粘贴截图 / 拖入图片文件时收进 media/ 并插入引用（RD-12）。
 
-    `QPlainTextEdit` 默认只认文本——从截图工具复制的图片粘进来是**静默无反应**，
+    底子是 `QTextEdit` 而不是 `QPlainTextEdit`（v3.69 / APP-R22）：只有它能给
+    不同块设不同字号 —— 排版视图靠这一点把 `# 标题` 真正放大。文档里仍只放纯
+    Markdown，`setAcceptRichText(False)` 保证粘贴只取文本、样式绝不进正文。
+
+    `QTextEdit` 默认只认文本——从截图工具复制的图片粘进来是**静默无反应**，
     用户会以为剪贴板空了，于是把截图存成文件再手敲路径（多半还敲错）。
     这里接管「剪贴板图片」「图片文件拖放」两条路径，右键还能主动选文件。
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setAcceptRichText(False)   # 粘贴只取纯文本（APP-R22）
         self._image_sink = None
         self._ghost = ""
         self._ghost_hint = ""

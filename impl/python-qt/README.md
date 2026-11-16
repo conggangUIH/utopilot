@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，仓库内唯一实现（PRD §2.1 IM-1；v3.65 起不再保留第二套实现或归档目录）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.68，唯一需求源）。 本轮 Markdown 通用编辑器的规格与集成清单见 [`docs/SDD-MARKDOWN-EDITOR.md`](../../docs/SDD-MARKDOWN-EDITOR.md)。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.69，唯一需求源）。 本轮 Markdown 通用编辑器的规格与集成清单见 [`docs/SDD-MARKDOWN-EDITOR.md`](../../docs/SDD-MARKDOWN-EDITOR.md)。
 
 ## 五个无边框窗口
 
@@ -134,7 +134,7 @@ python -m venv .venv
 两个应用共用同一套 AI 能力：笔记「润色 / 摘要 / 续写」，备忘录「提取待办 / 整理归类」；
 结果以流式面板呈现，**点按钮才回写正文**，不会自动覆盖。无模型 / 无密钥时面板直接给出「去配置模型」。
 
-### Markdown 通用编辑控件（v3.64 / APP-R15；v3.66 内建 AI 文本面 / APP-R16；v3.67 同屏实时预览 + 一行接入 / APP-R17、R18）
+### Markdown 通用编辑控件（v3.64 / APP-R15；v3.66 内建 AI 文本面 / APP-R16；v3.67 一行接入 / APP-R17；v3.69 排版即编辑 / APP-R22）
 
 `app/ui/md_editor.py::MarkdownPreviewEditor` 是三个组件应用（笔记 / 备忘录 / 脚手架模板）共用的正文控件：
 **出厂默认预览**（`core/uikit.MarkdownView` 渲染后的 Markdown，只读），点工具条里带图标的「编辑」按钮
@@ -165,6 +165,12 @@ python -m venv .venv
 由控件内建并自行挂载，应用不摆任何按钮。首屏经 `AppContext.text_actions_for()` 列出动作，
 点击时取一张新菜单并 `emit` 它的 `triggered` 复用 `AssistHost` 执行链；`ctx` 缺失或该应用
 没有 AI 能力时 ✨ 会禁用并说明原因，不会点了没反应。脚手架生成的新应用一出生就带这套能力。
+
+**v3.69 起主视图是「排版即编辑」**（APP-R22）：打开条目直接是按 Markdown 语义排好版的正文，
+`# 标题` 立即变大、`**粗体**` 真加粗、代码块深底浅字，标记淡化但仍在文本里 —— 直接在里面写，
+落盘永远是标准 Markdown。工具条三视图：**排版**（默认，可写）/ **对照**（源码 + 真渲染，
+看图片表格 Mermaid）/ **源码**（纯文本精确改格式）。编辑器底座换成 `QTextEdit`
+（`app/ui/md_style.py::MarkdownHighlighter` 只加格式不动文本，格式不进撤销栈）。
 
 **v3.68 起 AI 结果直接写回**（APP-R21 / TA-27）：可写回动作（排版 / 润色 / 重写 / 摘要 / 续写 / 翻译）
 在结果卡流式收完后**自动覆盖正文**，不用再点「替换」；不满意就 `Ctrl+Z` 一次撤回，或点工具条「还原」

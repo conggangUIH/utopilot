@@ -35,13 +35,13 @@ DEFAULTS = [
         "label": "打开时预览",
         "type": "bool",
         "default": True,
-        "hint": "默认显示渲染后的 Markdown（只读），点「编辑」才进编辑模式；关掉后回到打开即编辑",
+        "hint": "打开条目时进入排版视图（格式随 Markdown 语义生效，可直接写）；关掉后打开即源码视图",
     },
     {
         "key": "live_preview",
         "label": "编辑时同屏预览",
         "type": "bool",
         "default": True,
-        "hint": "编辑 Markdown 时旁边同步显示渲染结果；关掉后编辑区只剩源码（也可用工具条的「源码」切换）",
+        "hint": "提供「对照」视图：左边源码、右边真渲染（看图片 / 表格 / Mermaid 实际效果）；关掉后工具条不显示「对照」",
     },
 ]

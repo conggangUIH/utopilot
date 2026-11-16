@@ -31,12 +31,13 @@ from PyQt5.QtCore import QPoint, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextCursor
 from PyQt5.QtWidgets import (
     QAction, QActionGroup, QApplication, QHBoxLayout, QLabel, QPushButton,
-    QSplitter, QStackedWidget, QToolBar, QVBoxLayout, QWidget,
+    QSplitter, QToolBar, QVBoxLayout, QWidget,
 )
 
 from .. import theme
 from ..core.text_ai import MODE_APPEND, MODE_INSERT, MODE_REPLACE, TextSurface
 from ..core.uikit import MarkdownView, insert_block_text
+from .md_style import MarkdownHighlighter
 from .widgets import MediaTextEdit
 
 
@@ -132,8 +133,8 @@ class MarkdownSurface(TextSurface):
         self._scope = ""
 
     def widget(self):
-        # TA-22 / TA-24：始终返回当前可见控件。预览态是只读视图，编辑态是
-        # splitter 里可见的源码编辑器；hidden 的 editor 会让 AI 入口整体消失。
+        # TA-22 / TA-24：始终返回当前可见控件。v3.69 起三视图共用一份编辑器
+        # （排版视图本身就可写），所以恒为 editor；hidden 控件会让 AI 入口整体消失。
         return self.box.ai_widget()
 
     def text(self):
@@ -141,10 +142,7 @@ class MarkdownSurface(TextSurface):
         return self.box.text()
 
     def selection(self):
-        if self.box.is_preview():
-            self._scope = "document"
-            self._sel = None
-            return ""
+        # v3.69：排版视图也是编辑器，选区照取（TA-5：有选中只取选中）
         cur = self.box.editor.textCursor()
         if not cur.hasSelection():
             self._sel = None
@@ -154,10 +152,6 @@ class MarkdownSurface(TextSurface):
         return cur.selectedText()
 
     def block(self):
-        if self.box.is_preview():
-            self._scope = "document"
-            self._blk = None
-            return ""
         cur = self.box.editor.textCursor()
         self._scope = "paragraph"
         self._blk = QTextCursor(cur)
@@ -188,7 +182,11 @@ class MarkdownSurface(TextSurface):
 
 
 class MarkdownPreviewEditor(QWidget):
-    """平台级 Markdown 通用编辑控件（预览 / 同屏 / 源码三视图 + 内建 AI 与工具带）。
+    """平台级 Markdown 通用编辑控件（排版编辑 / 对照 / 源码三视图 + 内建 AI 与工具带）。
+
+    v3.69（APP-R22）把「只读预览」翻成「排版即编辑」：主视图就是按 Markdown
+    语义排好版的正文，直接在里面写；`# 标题` 立刻变大、`**粗**` 立刻变粗，
+    `#` `**` 这些标记淡化但仍在文本里 —— 落盘永远是标准 Markdown。
 
     对外接口：`text()` / `set_text()` / `set_document_key()` / `set_base()` /
     `set_image_sink()` / `bind()` / `is_preview()` / `set_mode()` / `set_view()` /
@@ -221,7 +219,7 @@ class MarkdownPreviewEditor(QWidget):
         self._live = True
         self._snapshot = ""
         self._base = base
-        self._view = self.VIEW_PREVIEW if default_preview else self.VIEW_SPLIT
+        self._view = self.VIEW_PREVIEW if default_preview else self.VIEW_SOURCE
         self._ai_dynamic = []
         self._variables = dict(self._ai_cfg.variables or {})
         self._ai_ready = bool(
@@ -251,60 +249,55 @@ class MarkdownPreviewEditor(QWidget):
         self._live_timer.setInterval(self.LIVE_DELAY)
         self._live_timer.timeout.connect(self._render_live)
 
-        self.set_mode(bool(default_preview), notify=False)
         self._sync_view(emit=False)
+        self._apply_live_visibility(render=False)
+        self._sync_button()
         self._sync_edit_actions()
 
     # ---------------- 视图 ----------------
     def _build_views(self, root, base, empty_hint):
-        self.stack = QStackedWidget(self)
-        root.addWidget(self.stack, 1)
+        """排版编辑视图是主视图（APP-R22），对照视图只多开一块真渲染。
 
-        # 预览页：一行空态提示 + 始终可见的 MarkdownView
-        self.preview_page = QWidget(self.stack)
-        pv = QVBoxLayout(self.preview_page)
-        pv.setContentsMargins(0, 0, 0, 0)
-        pv.setSpacing(6)
-        self.empty_row = QWidget(self.preview_page)
+        v3.67 的「只读预览页 / 编辑页」在这里合并：三视图共用同一份编辑器，
+        `对照` 只是把真渲染（图片 / 表格 / Mermaid）并排打开。
+        """
+        self.body_host = QWidget(self)
+        hv = QVBoxLayout(self.body_host)
+        hv.setContentsMargins(0, 0, 0, 0)
+        hv.setSpacing(6)
+
+        self.empty_row = QWidget(self.body_host)
         eh = QHBoxLayout(self.empty_row)
         eh.setContentsMargins(0, 0, 0, 0)
         eh.setSpacing(8)
         eh.addStretch(1)
         self.empty_label = QLabel(empty_hint, self.empty_row, objectName="AppMeta")
         eh.addWidget(self.empty_label)
-        self.empty_edit_btn = QPushButton("开始编辑", self.empty_row, objectName="GhostMini")
-        self.empty_edit_btn.clicked.connect(lambda: self.set_view(self.VIEW_SPLIT))
+        self.empty_edit_btn = QPushButton("开始写", self.empty_row, objectName="GhostMini")
+        self.empty_edit_btn.clicked.connect(lambda: self.editor.setFocus())
         eh.addWidget(self.empty_edit_btn)
         eh.addStretch(1)
-        pv.addWidget(self.empty_row)
-        self.preview = MarkdownView(self.preview_page, base=base,
-                                    object_name="MdPreview")
-        pv.addWidget(self.preview, 1)
-        self.stack.addWidget(self.preview_page)
+        hv.addWidget(self.empty_row)
 
-        # 编辑页：源码 + 同屏只读渲染（APP-R18）。同屏关掉时 live 隐藏，
-        # 编辑区自然变成全幅 Markdown 源文件视图（APP-R20）。
-        self.edit_page = QWidget(self.stack)
-        ev = QVBoxLayout(self.edit_page)
-        ev.setContentsMargins(0, 0, 0, 0)
-        ev.setSpacing(0)
-        self.splitter = QSplitter(Qt.Horizontal, self.edit_page)
+        self.splitter = QSplitter(Qt.Horizontal, self.body_host)
         self.splitter.setObjectName("MdSplitter")
         self.splitter.setChildrenCollapsible(False)
         self.editor = MediaTextEdit(self.splitter)
         self.editor.setObjectName("MdEditor")
+        self.editor.setPlaceholderText("直接写 Markdown，格式会自动生效")
+        # 排版高亮：只给字符套格式，文本一个字都不动（APP-R22）
+        self.highlighter = MarkdownHighlighter(self.editor.document())
         self.live = MarkdownView(self.splitter, base=base, object_name="MdLive")
+        self.preview = self.live       # 兼容别名：真渲染视图（v3.69 起只在「对照」可见）
         self.splitter.addWidget(self.editor)
         self.splitter.addWidget(self.live)
         self.splitter.setSizes([1, 1])
-        ev.addWidget(self.splitter, 1)
-        self.stack.addWidget(self.edit_page)
+        hv.addWidget(self.splitter, 1)
+        root.addWidget(self.body_host, 1)
 
         self.editor.textChanged.connect(self.textChanged.emit)
         self.editor.textChanged.connect(self._on_editor_changed)
         self.editor.textChanged.connect(self._bump_revision)
-        self.preview.edit_requested.connect(
-            lambda: self.set_view(self.VIEW_SPLIT))
         self.live.edit_requested.connect(lambda: self.editor.setFocus())
 
     # ---------------- 工具带 ----------------
@@ -313,7 +306,9 @@ class MarkdownPreviewEditor(QWidget):
         # 视图切换改由工具条里的三枚互斥按钮承担，影子按钮不进布局但信号照旧。
         self.mode_btn = QPushButton(self, objectName="GhostMini")
         self.mode_btn.setIconSize(QSize(16, 16))
-        self.mode_btn.clicked.connect(lambda: self.set_mode(not self.is_preview()))
+        # 影子按钮只在「排版 / 源码」之间切：对照视图是可选形态，不靠它进
+        self.mode_btn.clicked.connect(lambda: self.set_view(
+            self.VIEW_SOURCE if self.is_preview() else self.VIEW_PREVIEW))
         self.mode_btn.hide()
         self.live_btn = QPushButton("同屏", self, objectName="GhostMini")
         self.live_btn.setCheckable(True)
@@ -354,9 +349,9 @@ class MarkdownPreviewEditor(QWidget):
         self.view_group.setExclusive(True)
         self._view_actions = {}
         for key, label, tip in (
-            (self.VIEW_PREVIEW, "预览", "全幅只读渲染，进入编辑请点「同屏」或「源码」"),
-            (self.VIEW_SPLIT, "同屏", "Markdown 源码 + 实时渲染，边写边看排版"),
-            (self.VIEW_SOURCE, "源码", "全幅 Markdown 源文件，可查看与编辑原始文本"),
+            (self.VIEW_PREVIEW, "排版", "可直接编辑的排版视图：格式随 Markdown 语义即时生效"),
+            (self.VIEW_SPLIT, "对照", "左边源码、右边真渲染：看图片 / 表格 / Mermaid 的实际效果"),
+            (self.VIEW_SOURCE, "源码", "纯 Markdown 源文件：标记不再淡化，适合精确改格式"),
         ):
             act = QAction(label, self.edit_bar)
             act.setCheckable(True)
@@ -440,11 +435,15 @@ class MarkdownPreviewEditor(QWidget):
         return self._surface
 
     def ai_widget(self):
-        """给 `TextSurface` / 动作菜单用的「当前正文控件」（TA-22 / TA-24）。"""
-        return self.preview if self.is_preview() else self.editor
+        """给 `TextSurface` / 动作菜单用的「当前正文控件」（TA-22 / TA-24）。
+
+        v3.69 起三视图共用一份编辑器：排版视图本身就可写，所以恒指向 editor。
+        """
+        return self.editor
 
     def is_preview(self):
-        return self.stack.currentWidget() is self.preview_page
+        """当前是不是「排版视图」（v3.69：可编辑，不再是只读渲染）。"""
+        return self._view == self.VIEW_PREVIEW
 
     def view(self):
         return self._view
@@ -464,9 +463,7 @@ class MarkdownPreviewEditor(QWidget):
         self.editor.blockSignals(False)
         self._rev += 1
         self._live_timer.stop()
-        if self.is_preview():
-            self.preview.set_markdown(md)
-        if self._live:
+        if self._view == self.VIEW_SPLIT:
             self.live.set_markdown(md)
         self._sync_empty(md)
         self._sync_edit_actions()
@@ -480,7 +477,6 @@ class MarkdownPreviewEditor(QWidget):
 
     def set_base(self, path):
         self._base = path
-        self.preview.set_markdown(self.preview.markdown(), base=path)
         self.live.set_markdown(self.live.markdown(), base=path)
 
     def set_image_sink(self, fn):
@@ -504,52 +500,51 @@ class MarkdownPreviewEditor(QWidget):
 
     # ---------------- 视图切换 ----------------
     def set_mode(self, preview, notify=True):
-        preview = bool(preview)
-        if preview:
-            self._live_timer.stop()
-            md = self.editor.toPlainText()
-            self.preview.set_markdown(md)
-            self._sync_empty(md)
-            self.stack.setCurrentWidget(self.preview_page)
-        else:
-            self.stack.setCurrentWidget(self.edit_page)
-            self._apply_live_visibility(render=False)
-            self.editor.setFocus()
-        self._sync_button()
-        self._sync_edit_actions()
-        self._sync_view()
-        if not preview:
-            self.refresh_ai_actions()     # 进编辑态时按当前应用动作摆好 AI 工具栏
-        if notify:
-            self.modeChanged.emit(preview)
+        """兼容入口（NS-15 / APP-R15）：True = 排版视图，False = 源码视图。"""
+        self.set_view(self.VIEW_PREVIEW if preview else
+                      (self.VIEW_SPLIT if self._live else self.VIEW_SOURCE),
+                      notify=notify)
 
     def set_live_preview(self, on):
+        """「对照」视图是否可用（APP-R18 的 v3.69 语义）。
+
+        关掉后工具条不显示「对照」；正在对照视图时退回排版视图。
+        这不是「要不要渲染」的开关 —— 排版视图的高亮与它无关。
+        """
         on = bool(on)
         self._live = on
         self.live_btn.blockSignals(True)
         self.live_btn.setChecked(on)
         self.live_btn.blockSignals(False)
+        act = getattr(self, "_view_actions", {}).get(self.VIEW_SPLIT)
+        if act is not None:
+            act.setVisible(on)
+        if not on and self._view == self.VIEW_SPLIT:
+            self.set_view(self.VIEW_PREVIEW)
+            return
         self._apply_live_visibility()
-        self._sync_view()
+        self._sync_view(emit=False)
 
     def live_preview(self):
         return self._live
 
-    def set_view(self, view):
-        """三视图：预览 / 同屏 / 源码（APP-R18 / APP-R20）。"""
-        if view == self.VIEW_PREVIEW:
-            self.set_mode(True)
-        elif view == self.VIEW_SPLIT:
-            self._live = True
-            self.set_live_preview(True)
-            self.set_mode(False)
-        elif view == self.VIEW_SOURCE:
-            self._live = False
-            self.set_live_preview(False)
-            self.set_mode(False)
-        else:
+    def set_view(self, view, notify=True):
+        """三视图（APP-R22）：排版（可直接写）/ 对照（源码 + 真渲染）/ 源码。"""
+        if view not in (self.VIEW_PREVIEW, self.VIEW_SPLIT, self.VIEW_SOURCE):
             return
-        self._sync_view()
+        if view == self.VIEW_SPLIT and not self._live:
+            view = self.VIEW_SOURCE          # 应用关掉「对照」后不许进
+        changed = view != self._view
+        self._view = view
+        self.highlighter.set_styled(view != self.VIEW_SOURCE)
+        self._apply_live_visibility()
+        self._sync_view(emit=False)
+        self._sync_edit_actions()
+        self._sync_button()
+        self.refresh_ai_actions()
+        if changed and notify:
+            self.viewChanged.emit(view)
+            self.modeChanged.emit(view == self.VIEW_PREVIEW)
 
     def set_ai_bar_visible(self, on):
         self.ai_bar.setVisible(bool(on) and self._ai_ready)
@@ -558,8 +553,8 @@ class MarkdownPreviewEditor(QWidget):
         return self.ai_bar.isVisible()
 
     def apply_theme(self):
-        self.preview.apply_theme()
         self.live.apply_theme()
+        self.highlighter.retheme()      # 排版视图（含淡化的标记）跟着换色
         self._sync_button()
 
     # ---------------- AI ----------------
@@ -676,8 +671,8 @@ class MarkdownPreviewEditor(QWidget):
 
         surface._sel = None
         surface._blk = None
-        # 采纳是「用户点了确认」，两处渲染都要立刻跟上，不等击键防抖（TA-24）
-        if not self.is_preview() and self._live:
+        # 采纳是「用户点了确认」，对照视图要立刻跟上，不等击键防抖（TA-24）
+        if self._view == self.VIEW_SPLIT:
             self._live_timer.stop()
             self._render_live()
         self.aiApplied.emit()
@@ -685,9 +680,11 @@ class MarkdownPreviewEditor(QWidget):
 
     # ---------------- 编辑工具 / 回退 ----------------
     def _format(self, kind):
-        """用 QTextCursor 改源码：一次成形、一次可撤销、不清空文档（TA-12）。"""
-        if self.is_preview():
-            self.set_view(self.VIEW_SPLIT if self._live else self.VIEW_SOURCE)
+        """用 QTextCursor 改源码：一次成形、一次可撤销、不清空文档（TA-12）。
+
+        v3.69：排版视图本身可写，插进去的 `**` / `## ` 由高亮器立刻变成格式，
+        不再需要「先切到编辑态」。`toPlainText()` 仍是用户自己的 Markdown。
+        """
         ed = self.editor
         cur = ed.textCursor()
         cur.beginEditBlock()
@@ -735,13 +732,12 @@ class MarkdownPreviewEditor(QWidget):
         self.editor.setFocus()
 
     def _sync_edit_actions(self):
-        """只读预览态禁用「改写类」工具，AI 与视图按钮始终可用（TA-22）。"""
-        editing = not self.is_preview()
+        """三视图都可写：格式工具恒可用，撤销 / 重做看文档状态（APP-R22）。"""
         for act in self._format_actions.values():
-            act.setEnabled(editing)
-        self.undo_act.setEnabled(editing and self.editor.document().isUndoAvailable())
-        self.redo_act.setEnabled(editing and self.editor.document().isRedoAvailable())
-        self.revert_act.setEnabled(editing)
+            act.setEnabled(True)
+        self.undo_act.setEnabled(self.editor.document().isUndoAvailable())
+        self.redo_act.setEnabled(self.editor.document().isRedoAvailable())
+        self.revert_act.setEnabled(True)
 
     # ---------------- 内部 ----------------
     def _bump_revision(self):
@@ -749,21 +745,20 @@ class MarkdownPreviewEditor(QWidget):
 
     def _on_editor_changed(self):
         md = self.editor.toPlainText()
-        if self.is_preview():
-            self.preview.set_markdown(md)
-        elif self._live:
+        if self._view == self.VIEW_SPLIT:
             # 首击立即给一次反馈，连续击键由 timer 收尾（每 300ms 最多一次重渲染）
             if not self._live_timer.isActive():
                 self._render_live()
             self._live_timer.start()
+        # 排版视图不需要重渲染：QSyntaxHighlighter 随文档改动自己重画（APP-R22）
         self._sync_empty(md)
 
     def _render_live(self):
-        if self._live and not self.is_preview():
+        if self._view == self.VIEW_SPLIT:
             self.live.set_markdown(self.editor.toPlainText())
 
     def _apply_live_visibility(self, render=True):
-        show = bool(self._live and not self.is_preview())
+        show = self._view == self.VIEW_SPLIT
         self.live.setVisible(show)
         if show and render:
             self._live_timer.stop()
@@ -780,22 +775,20 @@ class MarkdownPreviewEditor(QWidget):
         self.empty_row.setVisible(not bool((md or "").strip()))
 
     def _sync_view(self, emit=True):
-        view = (self.VIEW_PREVIEW if self.is_preview()
-                else (self.VIEW_SPLIT if self._live else self.VIEW_SOURCE))
-        changed = view != self._view
-        self._view = view
         for key, act in self._view_actions.items():
             act.blockSignals(True)
-            act.setChecked(key == view)
+            act.setChecked(key == self._view)
             act.blockSignals(False)
-        if changed and emit:
-            self.viewChanged.emit(view)
+        if emit:
+            self.viewChanged.emit(self._view)
 
     def _sync_button(self):
+        # 影子按钮（应用别名 / 旧自检用）：排版视图点它去源码，反之回排版
         p = self.is_preview()
-        self.mode_btn.setText("编辑" if p else "预览")
+        self.mode_btn.setText("源码" if p else "排版")
         self.mode_btn.setToolTip(
-            "编辑 Markdown 源码（也可双击预览正文）" if p else "返回 Markdown 渲染预览")
+            "查看 Markdown 源文件（排版视图里也能直接写）" if p
+            else "回到排版视图，格式随 Markdown 语义即时生效")
         color = theme.tokens().get("text", "#222222")
         self.mode_btn.setIcon(_mode_icon("edit" if p else "view", color))
 

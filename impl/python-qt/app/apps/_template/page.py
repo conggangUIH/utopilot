@@ -113,8 +113,7 @@ class AppPage(ListDetailPage):
         self.body.editor.setPlaceholderText("支持 Markdown")
         # 别名：保存仍按老名字取正文，换成平台控件不必全页改写
         self.editor = self.body.editor
-        self.preview = self.body.preview
-        self.body_stack = self.body.stack
+        self.preview = self.body.preview   # v3.69：真渲染（对照视图）
         v.addWidget(self.body, 1)
 
         self.stack.addWidget(pane)

@@ -3194,6 +3194,10 @@ def main():
     check("打字与停止都不覆盖 / 卡片留原地", test_md_auto_apply_guards_stale_abort)
     check("报告类与旧 surface 不自动写回", test_md_auto_apply_off_for_report_and_legacy)
 
+    print("[29] 排版即编辑（APP-R22 / TA-28 / v3.69）")
+    check("格式自动匹配 / 文本真源逐字不变", test_md_styled_editing)
+    check("格式不进撤销栈 / 工具带直接生效", test_md_styled_editing_keeps_contracts)
+
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
     for _, name, err in failed:
@@ -4027,15 +4031,17 @@ def _md_pages():
 
 
 def test_md_editor_default_preview():
-    """APP-R15 / NS-15 / MM-12：三应用共用平台控件，出厂默认只读渲染。"""
+    """APP-R15 / NS-15 / MM-12 / APP-R22：三应用共用平台控件，出厂默认排版视图。"""
     from app.ui.md_editor import MarkdownPreviewEditor
     pages = _md_pages()
     try:
         for p in pages:
             assert isinstance(p.body, MarkdownPreviewEditor), "应用没接入共享控件"
-            assert p.body.is_preview() is True, "默认态不该是源码编辑器"
-            assert p.body.mode_button().text() == "编辑", "默认态按钮应指向编辑"
-            assert p.body.ai_widget() is p.preview, "预览态正文控件应是 MarkdownView"
+            assert p.body.is_preview() is True, "默认态应是排版视图（可直接写）"
+            assert p.body.mode_button().text() == "源码", "默认态按钮应指向源码"
+            assert p.body.ai_widget() is p.editor, "排版视图的正文控件就是编辑器"
+            assert not p.editor.isHidden() and p.body.highlighter.styled(), \
+                "主视图必须是排版编辑器（APP-R22）"
             assert p.editor is p.body.editor and p.preview is p.body.preview, \
                 "页面别名必须指向控件成员"
     finally:
@@ -4044,29 +4050,28 @@ def test_md_editor_default_preview():
 
 
 def test_md_editor_mode_switch():
-    """APP-R15：按钮 / 双击 / 空态按钮都能进编辑；单击不劫持。"""
+    """APP-R15 / APP-R22：排版视图可直接写，按钮在排版与源码间切换。"""
     from app.ui.md_editor import MarkdownPreviewEditor
     w = MarkdownPreviewEditor(default_preview=True)
     w.show()
     app.processEvents()
     try:
-        assert w.is_preview() and w.mode_button().text() == "编辑"
+        assert w.is_preview() and w.mode_button().text() == "源码"
         assert w.empty_row.isVisible(), "空正文要给出可行动的提示"
         w.empty_edit_btn.click()
-        assert not w.is_preview() and w.mode_button().text() == "预览"
+        assert w.is_preview(), "空态按钮不再切视图：排版视图本身就能写（APP-R22）"
 
-        w.set_mode(True)
         w.mode_button().click()
-        assert not w.is_preview(), "点编辑按钮要进编辑态"
-        w.set_mode(True)
-        w.preview.edit_requested.emit()          # 控件内部已接双击信号
-        assert not w.is_preview(), "双击预览应进编辑态"
+        assert not w.is_preview() and w.view() == "source", "点按钮要进源码视图"
+        assert not w.highlighter.styled(), "源码视图不再上排版格式"
+        w.mode_button().click()
+        assert w.is_preview() and w.highlighter.styled(), "再点回到排版视图"
 
-        w.set_mode(True)
         w.set_text("# 标题\n\n正文")
         assert not w.empty_row.isVisible(), "有正文就不该再压一行空态提示"
-        assert "# 标题" in w.preview.markdown(), "set_text 要同步渲染"
-        w.apply_theme()                          # 主题切换要能重绘图标 + 重渲染
+        assert w.editor.document().firstBlock().layout().formats(), \
+            "set_text 后排版格式要跟上（APP-R22）"
+        w.apply_theme()                          # 主题切换要能重绘图标 + 重排版
         assert w.mode_button().icon().isNull() is False, "模式按钮要有图标"
     finally:
         w.hide()
@@ -4079,7 +4084,7 @@ def test_md_editor_mode_switch():
 
 
 def test_md_editor_surface_in_preview():
-    """TA-22：预览态文本面仍可见、按整篇取文、采纳后预览刷新且不被踢进编辑态。"""
+    """TA-22 / TA-28：排版视图文本面可见可写、无选中按整篇、有选中按选区。"""
     from app.apps.notes.page import NotesPage
     from app.core.text_ai import MODE_REPLACE
     from app.ui.assist import AssistHost
@@ -4092,12 +4097,19 @@ def test_md_editor_surface_in_preview():
         note = p.repo.create(title="预览自检", body="# 标题\n\n正文一段")
         p.refresh(select=note["id"])
         app.processEvents()
+        from PyQt5.QtGui import QTextCursor
         s = p._surface
-        assert s.widget() is p.preview, "预览态 widget 必须是可见控件"
+        assert s.widget() is p.editor, "排版视图的 widget 就是编辑器（APP-R22）"
         assert s.widget().isVisible(), "surface 判不可见会让 AI 入口全空"
         assert s.text() == "# 标题\n\n正文一段", "正文唯一真源仍是 editor"
-        assert s.selection() == "" and s._scope == "document", "预览态按整篇（TA-21）"
-        assert s.block() == "" and s._scope == "document"
+        assert s.selection() == "" and s._scope == "document", "无选中按整篇（TA-21）"
+        cur = p.editor.textCursor()
+        cur.setPosition(0)
+        cur.setPosition(3, QTextCursor.KeepAnchor)
+        p.editor.setTextCursor(cur)
+        assert s.selection() == "# 标" and s._scope == "selection", \
+            "排版视图也能按选区改写（v3.69 新增能力）"
+        p.editor.textCursor().clearSelection()
 
         host = AssistHost(p, hub=ctx.text_ai, toast=ctx.toast)
         try:
@@ -4105,10 +4117,11 @@ def test_md_editor_surface_in_preview():
         finally:
             host.detach()
 
+        s.text()                     # 本次取文范围 = 整篇
         s.apply("改好的正文", MODE_REPLACE)
-        assert p.body.is_preview() is True, "采纳不该把用户踢进编辑态"
-        assert p.preview.markdown() == "改好的正文", "预览要立刻跟着刷新"
+        assert p.body.is_preview() is True, "采纳不该把用户踢出排版视图"
         assert p.body.text() == "改好的正文"
+        assert p.body.highlighter.styled(), "写回后排版格式要跟着刷新"
     finally:
         p.hide()
 
@@ -4261,7 +4274,7 @@ def test_md_ai_button_opens_menu():
         page.body.ai_button().click()
         assert len(calls) == 1, "点 ✨ 没有向宿主要菜单"
         m = calls[0]
-        assert m.widget is page.preview, "预览态必须交可见控件（TA-22）"
+        assert m.widget is page.editor, "排版视图必须交可见编辑器（TA-22 / TA-28）"
         assert m.parent is page.body
         assert m.opened and m.deleted, "菜单要弹出并回收"
     finally:
@@ -4289,8 +4302,7 @@ def test_md_ai_apply_modes():
         s.text()                       # 本次取文范围 = 整篇
         assert s.apply("整篇替换", MODE_REPLACE) is True
         assert page.body.text() == "整篇替换"
-        assert page.preview.markdown() == "整篇替换", "预览要立刻跟着刷新"
-        assert page.body.is_preview(), "采纳不该把用户踢进编辑态"
+        assert page.body.is_preview(), "采纳不该把用户踢出排版视图"
         assert applied, "aiApplied 必须发出，页面才立即落盘"
         assert page.editor.document().isUndoAvailable(), "整篇替换要能撤销"
 
@@ -4360,31 +4372,91 @@ def _md_box(ctx=None, default_preview=True):
 
 
 def test_md_three_views_and_source():
-    """APP-R18：预览 / 同屏 / 源码三视图；文本面始终指向可见控件；源码可复制。"""
+    """APP-R22：排版（可直接写）/ 对照 / 源码；文本面恒指可见编辑器；源码可复制。"""
     from PyQt5.QtWidgets import QApplication
     w = _md_box()
     try:
         w.set_text("# 标题\n\n正文", key="n1")
         s = w.surface()
         assert w.view() == "preview" and w.is_preview()
-        assert s.widget() is w.preview and s.widget().isVisible()
+        assert s.widget() is w.editor and s.widget().isVisible()
+        assert w.highlighter.styled() and not w.live.isVisible(), "排版视图不并排真渲染"
 
         w.set_view("split")
         assert w.view() == "split" and not w.is_preview()
         assert w.editor.isVisible() and w.live.isVisible()
-        assert s.widget() is w.editor and s.widget().isVisible(), "编辑态 surface 要指可见 editor"
+        assert w.live.markdown() == "# 标题\n\n正文", "对照视图要出真渲染"
+        assert s.widget() is w.editor and s.widget().isVisible()
 
         w.set_view("source")
         assert w.view() == "source" and not w.live.isVisible()
         assert w.editor.isVisible() and w.text() == "# 标题\n\n正文"
+        assert not w.highlighter.styled(), "源码视图纯文本，不再淡化标记"
         cb = QApplication.clipboard()
         if cb is not None:
             w.copy_source()
             assert cb.text() == w.text(), "复制源码要与保存的 .md 正文同源"
 
         w.set_view("preview")
-        assert w.is_preview() and w.preview.markdown() == "# 标题\n\n正文"
+        assert w.is_preview() and w.highlighter.styled()
         assert w._view_actions["preview"].isChecked()
+    finally:
+        w.hide()
+
+
+def test_md_styled_editing():
+    """APP-R22：排版视图里直接写，格式随 Markdown 语义生效，文本真源逐字不变。"""
+    from PyQt5.QtGui import QFont
+    from app import theme as theme_mod
+    w = _md_box()
+    try:
+        md = "# 标题\n\n正文 **粗体** 与 `代码`\n\n---\n\n- 条目"
+        w.set_text(md, key="n1")
+        assert w.is_preview()
+        assert w.text() == md, "排版不得动一个字符（Markdown 仍是唯一真源）"
+
+        doc = w.editor.document()
+        head = doc.firstBlock()
+        fmts = [r.format for r in head.layout().formats()]
+        assert fmts, "标题行没有排版格式"
+        assert max(f.fontPointSize() for f in fmts) > doc.defaultFont().pointSizeF(), \
+            "标题必须比正文大（自动匹配 Markdown 格式）"
+        assert any(f.fontWeight() == QFont.Bold for f in fmts), "标题必须加粗"
+        sub = theme_mod.tokens()["sub"].lower()
+        assert any(f.foreground().style() and f.foreground().color().name() == sub
+                   for f in fmts), "`#` 标记要淡化"
+
+        body = head.next().next()      # 标题与正文之间隔着一个空行块
+        marks = [r.format for r in body.layout().formats()]
+        assert any(f.fontWeight() == QFont.Bold for f in marks), "**粗体** 要真加粗"
+        assert any(f.background().style() for f in marks), "行内代码要有底色"
+        assert doc.characterCount() - 1 == len(md), "格式不能插入隐藏字符"
+
+        w.set_view("source")
+        assert w.text() == md and not w.highlighter.styled()
+        assert not doc.firstBlock().layout().formats(), "源码视图不该残留排版格式"
+        w.set_view("preview")
+    finally:
+        w.hide()
+
+
+def test_md_styled_editing_keeps_contracts():
+    """APP-R22 / TA-28：排版格式不进撤销栈、不拦工具带，源码视图可精确改。"""
+    from PyQt5.QtGui import QTextCursor
+    w = _md_box()
+    try:
+        w.set_text("原文", key="n1")
+        doc = w.editor.document()
+        assert not doc.isUndoAvailable(), "set_text 后不该有撤销记录"
+
+        cur = w.editor.textCursor()
+        cur.select(QTextCursor.Document)
+        w.editor.setTextCursor(cur)
+        w._format("bold")
+        assert w.text() == "**原文**" and w.view() == "preview", \
+            "排版视图里点 B 直接生效，不切视图"
+        w.editor.undo()
+        assert w.text() == "原文", "一次 Ctrl+Z 回到原文（格式不占撤销栈）"
     finally:
         w.hide()
 
@@ -4572,7 +4644,7 @@ def test_md_live_preview_setting_not_swallowed():
 
 
 def test_md_ai_apply_refreshes_both_views():
-    """TA-24：预览态与同屏编辑态采纳后都刷新、都不切态、都可撤销。"""
+    """TA-24 / TA-28：排版与对照两态采纳后都刷新、都不切态、都可撤销。"""
     from app.apps.notes.page import NotesPage
     from app.core.text_ai import MODE_REPLACE
     ctx = make_ctx("notes")
@@ -4588,8 +4660,8 @@ def test_md_ai_apply_refreshes_both_views():
             s.text()
             assert s.apply("改好的正文", MODE_REPLACE) is True
             assert p.body.view() == view, "采纳不该切模式"
-            target = p.preview if view == "preview" else p.body.live
-            assert target.markdown() == "改好的正文", f"{view} 视图没刷新"
+            if view == "split":
+                assert p.body.live.markdown() == "改好的正文", "对照视图没刷新"
             assert p.body.text() == "改好的正文"
             assert p.editor.document().isUndoAvailable(), "采纳要能撤销"
     finally:
