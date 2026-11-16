@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，仓库内唯一实现（PRD §2.1 IM-1；v3.65 起不再保留第二套实现或归档目录）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.67，唯一需求源）。 本轮 Markdown 通用编辑器的规格与集成清单见 [`docs/SDD-MARKDOWN-EDITOR.md`](../../docs/SDD-MARKDOWN-EDITOR.md)。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.68，唯一需求源）。 本轮 Markdown 通用编辑器的规格与集成清单见 [`docs/SDD-MARKDOWN-EDITOR.md`](../../docs/SDD-MARKDOWN-EDITOR.md)。
 
 ## 五个无边框窗口
 
@@ -165,6 +165,10 @@ python -m venv .venv
 由控件内建并自行挂载，应用不摆任何按钮。首屏经 `AppContext.text_actions_for()` 列出动作，
 点击时取一张新菜单并 `emit` 它的 `triggered` 复用 `AssistHost` 执行链；`ctx` 缺失或该应用
 没有 AI 能力时 ✨ 会禁用并说明原因，不会点了没反应。脚手架生成的新应用一出生就带这套能力。
+
+**v3.68 起 AI 结果直接写回**（APP-R21 / TA-27）：可写回动作（排版 / 润色 / 重写 / 摘要 / 续写 / 翻译）
+在结果卡流式收完后**自动覆盖正文**，不用再点「替换」；不满意就 `Ctrl+Z` 一次撤回，或点工具条「还原」
+回到打开时原文。生成期间继续打字、点「停止」、改发新动作都不会覆盖；查错等报告类动作仍出结果卡。
 
 新增应用：
 ```bat

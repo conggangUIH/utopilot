@@ -2182,6 +2182,7 @@ class _FakeTask(QObject):
 
     done = pyqtSignal(str, dict)
     failed = pyqtSignal(dict)
+    delta = pyqtSignal(str)             # 结果卡流式显示要接（v3.68 自动写回也挂 done）
 
     def __init__(self):
         super().__init__()
@@ -3187,6 +3188,11 @@ def main():
     check("两态采纳都刷新 / 不切态 / 可撤销", test_md_ai_apply_refreshes_both_views)
     check("模板参数注入 / 保留字 / 旧 surface 兼容", test_md_template_variables)
     check("脚手架与设置 schema / SDD 登记", test_md_scaffold_and_settings_schema)
+
+    print("[28] AI 结果直接写回（APP-R21 / TA-27 / v3.68）")
+    check("完成即覆盖 / 落盘 / 记账 / 可撤销", test_md_auto_apply_overwrites_and_undoable)
+    check("打字与停止都不覆盖 / 卡片留原地", test_md_auto_apply_guards_stale_abort)
+    check("报告类与旧 surface 不自动写回", test_md_auto_apply_off_for_report_and_legacy)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
@@ -4641,6 +4647,96 @@ def test_md_scaffold_and_settings_schema():
     assert sdd.exists() and "F7" in sdd.read_text("utf-8")
     prd = (ROOT.parent.parent / "docs/PRD-uTopilot.md").read_text("utf-8")
     assert "APP-R20" in prd and "TA-26" in prd
+
+
+# ---------------------------------------------------------------- [28] v3.68 AI 结果直接写回
+def _auto_case(app_id="notes", journal="check_ta_auto.json"):
+    from app.apps.notes.page import NotesPage
+    from app.ui.assist import AssistHost
+    ctx = make_ctx(app_id)
+    page = NotesPage(ctx)
+    note = page.repo.create(title="自动写回", body="原文一段")
+    page.refresh(select=note["id"])
+    page.show()
+    app.processEvents()
+    gw = _FakeGateway()
+    ta = TextAssistant(gateway=gw,
+                       journal_path=config.DATA_DIR / journal)
+    host = AssistHost(page, hub=ctx.text_ai, assistant=ta,
+                      toast=lambda *a, **k: None)
+    return page, host, gw, note
+
+
+def test_md_auto_apply_overwrites_and_undoable():
+    """TA-27 / APP-R21：可写回动作收完直接覆盖正文，走同一条 adopt() 链路。"""
+    from app.core.text_ai import MODE_REPLACE
+    page, host, gw, note = _auto_case(journal="check_ta_auto1.json")
+    try:
+        s = page._surface
+        assert s.auto_apply() is True
+        assert page.body.text() == "原文一段"
+        host.run(s, "format")
+        assert page.body.text() == "原文一段", "生成途中不该先写"
+        gw.task.done.emit("改好的正文", {})
+        assert page.body.text() == "改好的正文", "完成即写回，不需要点「替换」"
+        assert page.repo.get(note["id"])["body"] == "改好的正文", "aiApplied 没有落盘"
+        assert page.body.view() == "preview", "写回不该切模式"
+        assert page.body.preview.markdown() == "改好的正文", "预览要同步刷新"
+        entry = host.assistant.read_journal()[-1]
+        assert entry["adopted"] is True, "自动写回也要记账（TA-16）"
+        assert entry["mode"] == MODE_REPLACE
+        page.editor.undo()
+        assert page.body.text() == "原文一段", "写回必须可撤销"
+        page.editor.redo()
+        assert page.body.text() == "改好的正文"
+    finally:
+        host.detach()
+        page.hide()
+
+
+def test_md_auto_apply_guards_stale_abort():
+    """TA-27：生成期间打字 / 点「停止」都不覆盖，卡片留在原地。"""
+    page, host, gw, note = _auto_case(journal="check_ta_auto2.json")
+    try:
+        s = page._surface
+        host.run(s, "format")
+        page.editor.setPlainText("用户改了")      # 生成期间继续编辑
+        gw.task.done.emit("旧正文的新版本", {})
+        assert page.body.text() == "用户改了", "旧 revision 不能盖到新正文上"
+        assert host.review.isVisible(), "stale 时卡片留在原地可复制重试"
+        assert "正文已变化" in host.review.hint.text()
+        assert host.assistant.read_journal()[-1]["adopted"] is False
+        host.review.close_card()
+
+        host.run(s, "format")
+        gw.task.done.emit("停止前的半成品", {"aborted": True})
+        assert page.body.text() == "用户改了", "点「停止」不该自动写回"
+        assert host.review.isVisible(), "停止后卡片保留，可手动采纳或复制"
+    finally:
+        host.detach()
+        page.hide()
+
+
+def test_md_auto_apply_off_for_report_and_legacy():
+    """TA-27：报告类动作与未声明 auto_apply 的旧 surface 不自动写回。"""
+    page, host, gw, note = _auto_case(journal="check_ta_auto3.json")
+    try:
+        s = page._surface
+        host.run(s, "proofread")                 # 查错 = 报告类（TA-20）
+        gw.task.done.emit("1. 错别字：xxx\n2. 语句不通：yyy", {})
+        assert page.body.text() == "原文一段", "报告类不能覆盖正文"
+        assert host.review.isVisible(), "报告类仍出结果卡"
+        host.review.close_card()
+
+        legacy = _FakeSurface(text="原文一段")
+        legacy._w = page.editor            # anchor_of 需要真控件取坐标
+        assert legacy.auto_apply() is False, "默认必须是手动确认（旧 surface 零改动）"
+        host.run(legacy, "format")
+        gw.task.done.emit("不该自动写", {})
+        assert legacy.applied == [], "未声明 auto_apply 必须仍走手动采纳"
+    finally:
+        host.detach()
+        page.hide()
 
 if __name__ == "__main__":
     sys.exit(main())

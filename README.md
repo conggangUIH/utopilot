@@ -20,10 +20,10 @@
 uTopilot/
 ├─ README.md                # 项目总览（本文件）
 ├─ docs/                    # 【共享】需求 / 契约 / 架构
-│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.67（唯一有效需求源）
+│  ├─ PRD-uTopilot.md       #   产品需求文档 v3.68（唯一有效需求源）
 │  ├─ APP-PLATFORM.md       #   组件化应用平台契约（manifest / 内核 / 应用资产）
 │  ├─ AI-TEXT-ASSISTANT.md  #   AI 文字助手设计（PRD §19 详版，P0~P3-5 全部落地）
-│  ├─ SDD-MARKDOWN-EDITOR.md#   Markdown 通用编辑器规格驱动设计（PRD v3.67 实现依据）
+│  ├─ SDD-MARKDOWN-EDITOR.md#   Markdown 通用编辑器规格驱动设计（PRD v3.67~v3.68 实现依据）
 │  ├─ ARCHITECTURE.md       #   工程架构与分层
 │  ├─ SHARED-CONTRACT.md    #   运行契约（Provider / 模板 / 主题 / 热键 / 存储）
 │  ├─ prompt-optimization.md#   内置模板提示词的逐条优化记录
@@ -52,7 +52,7 @@ uTopilot/
 ## 文档
 
 - [文档索引](docs/README.md)
-- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.67）
+- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v3.68）
 - [组件化应用平台契约](docs/APP-PLATFORM.md)
 - [AI 文字助手设计](docs/AI-TEXT-ASSISTANT.md)（PRD §19 详版，P0~P3 全部落地，v3.58 把取文默认反转为「无选中即整篇」）
 - [工程架构](docs/ARCHITECTURE.md)

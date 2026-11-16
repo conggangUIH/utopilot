@@ -189,6 +189,7 @@ docs/SDD-MARKDOWN-EDITOR.md     本文（规格与实现依据）
 | `core/prompts.py` | `fill_vars(text, variables)`；`PromptStore.prompt(pid, body, variables=None)` | 第三参可选，旧调用逐字不变 |
 | `core/text_ai.py` | `plan()` 读 `surface.variables()` 并合并保留字；`assemble_system()` 追加参数清单 | 用 `getattr` 探测，旧 surface 无需改 |
 | `core/text_ai.py::TextSurface` | 可选 `variables()` 方法（默认 `{}`） | 非破坏性扩展 |
+| `core/text_ai.py::TextSurface` | 可选 `auto_apply()` 方法（默认 `False`，v3.68 / TA-27） | Markdown surface 返回 `True`：可写回动作流式收完由 `AssistHost` 自动走 `_accept()`，与手动点「替换」同一条 `adopt()` 链路 |
 | `core/plugin.py::AppContext` | `text_actions` 字段 + `text_actions_for(surface)`（宿主装配为 `AssistHost.actions_for`） | 未注入返回空列表，旧上下文不受影响 |
 
 ---
@@ -251,6 +252,7 @@ docs/SDD-MARKDOWN-EDITOR.md     本文（规格与实现依据）
 | 每次击键重渲染含 Mermaid / 图片的文档会卡 | 300ms 单发防抖 + 首击立即一次；连续输入每 300ms 最多一次 |
 | 窄栏下工具带按钮被压到裁字（TH-18） | 用 `QToolBar`，放不下的动作自动进扩展菜单，不压缩文字 |
 | AI 菜单对象被 `deleteLater()` 后 QAction 失效 | 按钮只存动作 id、不持有菜单 QAction；菜单用完即回收，首屏改由 `text_actions_for()` 查询动作 |
+| 自动写回把结果盖到用户已改过的正文上（v3.68） | 三条守卫：`_plan is plan`（被新请求覆盖不写）、`meta.aborted`（停止不写）、`adopt()` 的 revision 校验（生成期间打字 → stale，卡片留原地提示） |
 | 模板变量值里含 `{{input}}` 导致正文错填 | 先替换非保留字变量、保留 `{{input}}`，最后由 `fill()` 填正文 |
 | `apply_settings()` 构造期 early return 吞掉新设置 | `live_preview` 在 return **之前**应用；自检显式覆盖「已打开条目后改设置」 |
 | 影子的 `mode_button()` 隐藏后既有验收失效 | 保留 QPushButton 与信号，只从布局移除；`.text()` / `.icon()` / `.click()` 不变 |

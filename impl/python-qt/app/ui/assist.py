@@ -986,7 +986,30 @@ class AssistHost(QObject):
             self.review.fail({"title": "无法发起请求", "body": str(e)})
             return None
         self.review.attached(task)
+        if self._auto_write(plan):
+            # v3.68（TA-27）：控件声明直接写回 + 动作可写回 → 流式收完自动
+            # 走 `_accept()`，与手动点「替换」同一条 `adopt()` 链路。闭包
+            # 捕获 plan：被新请求覆盖或用户已停止时在 `_auto_accept` 拦下。
+            task.done.connect(
+                lambda t, m, pl=plan: self._auto_accept(pl, t, m))
         return task
+
+    def _auto_write(self, plan) -> bool:
+        """surface 声明直接写回（TA-27）且动作可写回时返回 True。"""
+        getter = getattr(plan.surface, "auto_apply", None)
+        if not callable(getter) or not getter():
+            return False
+        return not text_ai.is_readonly_result(plan.mode)
+
+    def _auto_accept(self, plan, text, meta):
+        """流式完成即写回（TA-27 / v3.68）。三条守卫缺一不可。"""
+        if self._plan is not plan:
+            return                      # 被新请求覆盖 / 用户已手动处理
+        if (meta or {}).get("aborted"):
+            return                      # 点了「停止」：卡片保留，可手动采纳
+        if not (text or "").strip():
+            return
+        self._accept(text, auto=True)
 
     def anchor_of(self, surface) -> QPoint:
         """surface 的浮层锚点：优先用它的主控件，取不到就落在窗口中部。"""
@@ -1002,7 +1025,7 @@ class AssistHost(QObject):
         return win.mapToGlobal(QPoint(win.width() // 2, win.height() // 3))
 
     # ---------- 采纳 ----------
-    def _accept(self, text: str):
+    def _accept(self, text: str, auto: bool = False):
         # 先摘走 plan：close_card() 会发 dismissed，不能让它再记一条放弃。
         plan, self._plan = self._plan, None
         if plan is None:
@@ -1016,7 +1039,8 @@ class AssistHost(QObject):
             return
         result = self.assistant.adopt(plan, text)
         if result.get("ok"):
-            self._say("已写回正文", "ok")
+            self._say("已写回正文：Ctrl+Z 撤销，或点工具条「还原」回到原文" if auto
+                      else "已写回正文", "ok")
         elif result.get("stale"):
             # 卡片不关：内容还在，用户可以直接复制走，或关掉重新生成。
             # plan 已摘走，这里把它放回去，否则关闭时不会记放弃。

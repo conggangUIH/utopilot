@@ -262,6 +262,16 @@ class TextSurface:
         """
         return {}
 
+    def auto_apply(self) -> bool:
+        """可写回动作完成后是否直接覆盖正文（TA-27 / v3.68，可选扩展）。
+
+        默认 `False`：结果卡确认（点「替换 / 插入」）仍是通用语义，问答
+        答案区等只读面与 v3.68 之前的 surface 一行都不用改。返回 `True` 时
+        `AssistHost.run()` 在流式完成后自动走 `_accept()` —— 仍是同一条
+        `adopt()` 链路，revision 防误写与采纳记账逐条不变。
+        """
+        return False
+
     def widget(self):
         """本 surface 的主编辑控件（浮条据此定位、工具栏据此取动作）。
 

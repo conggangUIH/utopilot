@@ -171,6 +171,15 @@ class MarkdownSurface(TextSurface):
         """模板参数交给内核（TA-26）；运行时注入由控件 `set_variables()` 覆盖。"""
         return dict(self.box.variables())
 
+    def auto_apply(self):
+        """v3.68（TA-27）：可写回动作收完直接覆盖正文，不再点「替换」。
+
+        回退交给既有两档：`Ctrl+Z` 撤销本次写回，工具条「还原」回到
+        打开这条时的原文。写回仍走 `AssistHost._accept() → adopt()` 同一条
+        链路，revision 防误写（生成期间打字了就不覆盖）逐条保留。
+        """
+        return True
+
     def revision(self):
         return self.box.revision()
 
