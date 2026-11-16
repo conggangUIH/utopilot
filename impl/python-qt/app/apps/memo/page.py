@@ -397,7 +397,7 @@ class MemoPage(ListDetailPage):
         if memo is None:
             return
         memo["title"] = self.title_edit.text()
-        memo["body"] = self.editor.toPlainText()
+        memo["body"] = self.body.text()
         memo["updated_at"] = now_ms()
         self._resort(keep=self._cur_id)     # 顺序变了就重建，重建读到的是上面这份新值
         self._refresh_row(memo, live=True)  # 顺序没变则就地更新；重建后这句是幂等的
@@ -468,7 +468,7 @@ class MemoPage(ListDetailPage):
             if manual and self._cur_id:
                 self.ctx.toast("没有需要保存的修改", "info")
             return
-        body = self.editor.toPlainText()
+        body = self.body.text()
         memo = self.repo.update(self._cur_id, title=self.title_edit.text(), body=body)
         self._dirty = False
         if memo is None:
@@ -575,7 +575,7 @@ class MemoPage(ListDetailPage):
         if dlg.exec_() != QDialog.Accepted:
             return
         mid = self._cur_id
-        current = self.editor.toPlainText()
+        current = self.body.text()
         self._dirty = False
         self.repo.delete(mid)
         self._cur_id = ""

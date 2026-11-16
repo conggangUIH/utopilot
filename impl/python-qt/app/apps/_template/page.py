@@ -190,7 +190,7 @@ class AppPage(ListDetailPage):
         if item is None:
             return
         item["title"] = self.title_edit.text()
-        item["body"] = self.editor.toPlainText()
+        item["body"] = self.body.text()
         item["updated_at"] = now_ms()
         self._save()
         self._dirty = False

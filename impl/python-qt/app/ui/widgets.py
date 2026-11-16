@@ -1750,6 +1750,9 @@ class MediaTextEdit(QTextEdit):
         super().__init__(parent)
         self.setAcceptRichText(False)   # 粘贴只取纯文本（APP-R22）
         self._image_sink = None
+        self._markdown_inserter = None
+        self._key_before = None
+        self._key_after = None
         self._ghost = ""
         self._ghost_hint = ""
         self._ghost_color = None
@@ -1836,6 +1839,43 @@ class MediaTextEdit(QTextEdit):
     def set_image_sink(self, fn):
         """`fn(QImage | QPixmap | Path) -> str`：返回要插入的 Markdown，空串表示放弃。"""
         self._image_sink = fn
+
+    def set_markdown_inserter(self, fn):
+        """v4.0：`fn(md)` 把 Markdown 片段解析成富文本插入（主视图图片 sink 用）。"""
+        self._markdown_inserter = fn
+
+    def set_key_hooks(self, before=None, after=None):
+        """v4.0（APP-R23）：打字即转换的两个窄钩子。
+
+        `before(key_event) -> bool`：返回 True 表示已消费（如列表里的 Tab）；
+        `after(key_event)`：在基类正常插入字符后调用，负责行首触发符检测。
+        钩子只在宿主显式装入时生效，本控件自身不认识 Markdown 语义。
+
+        用弱引用持有宿主：bound method 会让控件反向强引用宿主，宿主又持有控件，
+        引用环在 GC 与 Qt 父子树析构交错时会随机段错误（自检里 60+ 组后才崩）。
+        """
+        import weakref
+        self._key_before = (weakref.ref(before.__self__), before.__func__) \
+            if getattr(before, "__self__", None) is not None else (None, before)
+        self._key_after = (weakref.ref(after.__self__), after.__func__) \
+            if getattr(after, "__self__", None) is not None else (None, after)
+
+    def _call_key_hook(self, hook, e):
+        if hook is None:
+            return False
+        owner_ref, fn = hook
+        if owner_ref is None:
+            return fn(e)
+        owner = owner_ref()
+        if owner is None:
+            return False
+        return fn(owner, e)
+
+    def keyPressEvent(self, e):
+        if self._call_key_hook(self._key_before, e):
+            return
+        super().keyPressEvent(e)
+        self._call_key_hook(self._key_after, e)
 
     # ---------------- 插入 ----------------
     def insert_image_markdown(self, chunk: str):

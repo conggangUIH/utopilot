@@ -304,7 +304,7 @@ class NotesPage(ListDetailPage):
             if manual and self._cur_id:
                 self.ctx.toast("没有需要保存的修改", "info")
             return
-        body = self.editor.toPlainText()
+        body = self.body.text()
         note = self.repo.update(self._cur_id, title=self.title_edit.text(), body=body)
         self._dirty = False
         if note is None:
@@ -368,7 +368,7 @@ class NotesPage(ListDetailPage):
         if note is None:
             return
         note["title"] = self.title_edit.text()
-        note["body"] = self.editor.toPlainText()
+        note["body"] = self.body.text()
         note["updated_at"] = now_ms()
         self._resort(keep=self._cur_id)   # 顺序变了就重建，重建读到的是上面这份新值
         self._refresh_row(note, live=True)  # 顺序没变则就地更新；重建后这句是幂等的
@@ -447,7 +447,7 @@ class NotesPage(ListDetailPage):
         if dlg.exec_() != QDialog.Accepted:
             return
         nid = self._cur_id
-        current = self.editor.toPlainText()      # 未落盘的那条也算「仍在用」
+        current = self.body.text()               # 未落盘的那条也算「仍在用」
         self._dirty = False
         self.repo.delete(nid)
         self._cur_id = ""

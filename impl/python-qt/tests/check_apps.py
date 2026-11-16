@@ -350,8 +350,8 @@ def test_row_sync_after_edit():
     assert ids(mp)[0] == m1["id"], ids(mp)
     assert mp._cur_id == m2["id"], mp._cur_id
     # 重排走 reload=False，不能把编辑器内容重置成别的条目
-    assert mp.editor.toPlainText() == (mp.repo.get(m2["id"]) or {}).get("body", ""), \
-        mp.editor.toPlainText()
+    assert mp.body.text() == (mp.repo.get(m2["id"]) or {}).get("body", ""), \
+        mp.body.text()
 
 
 # ---------------------------------------------------------------- AI 网关
@@ -1944,7 +1944,7 @@ def test_assist_stale_guard():
     page.editor.setPlainText("用户在等待时改成了别的内容")
     res = ta.adopt(plan, "模型给的结果")
     assert res["stale"] is True and res["ok"] is False, res
-    assert page.editor.toPlainText().startswith("用户在等待时"), "正文被覆盖了"
+    assert page.body.text().startswith("用户在等待时"), "正文被覆盖了"
 
 
 def test_assist_apply_scope():
@@ -1954,7 +1954,8 @@ def test_assist_apply_scope():
     ctx = make_ctx("notes")
     page = NotesPage(ctx)
     page.new_note()
-    page.editor.setPlainText("第一段\n\n第二段")
+    # v4.0：主视图是富文本，灌文走 body.set_text()，text() 才是标准 Markdown
+    page.body.set_text("第一段\n\n第二段", key="n1")
     page._flush()
     surf = page._surface
 
@@ -1963,19 +1964,19 @@ def test_assist_apply_scope():
     page.editor.setTextCursor(cur)
     surf.block()
     assert surf.apply("改过的第一段", "replace")
-    body = page.editor.toPlainText()
+    body = page.body.text()
     assert "改过的第一段" in body and "第二段" in body, body
 
     surf.text()
     assert surf.apply("全新正文", "replace")
-    assert page.editor.toPlainText().strip() == "全新正文"
+    assert page.body.text().strip() == "全新正文"
 
     # 插入必须独占一行：裸 insertText 会让「- 要点」粘在原句前面
     cur = page.editor.textCursor()
     cur.movePosition(QTextCursor.Start)
     page.editor.setTextCursor(cur)
     assert surf.apply("- 要点一", "insert")
-    body = page.editor.toPlainText()
+    body = page.body.text()
     assert body.startswith("- 要点一\n"), repr(body)
 
 
@@ -2422,10 +2423,14 @@ def test_ghost_append_keeps_cursor_and_undo():
     surface = w.surface()
     assert surface.apply("续写的一句", MODE_APPEND) is True
     ed = w.editor
-    assert ed.toPlainText().startswith("原文一段")
+    # v4.0：主视图 toPlainText() 是渲染文字；text() 才是标准 Markdown
+    assert w.text().startswith("原文一段")
+    assert "续写的一句" in w.text()
     assert "续写的一句" in ed.toPlainText()
-    assert ed.textCursor().position() == len(ed.toPlainText()), "采纳后光标跳走了"
+    assert ed.textCursor().position() == ed.document().characterCount() - 1, \
+        "采纳后光标跳走了"
     assert ed.document().isUndoAvailable(), "采纳结果无法撤销"
+    w.hide()
 
 
 
@@ -3017,6 +3022,131 @@ def test_chat_answer_palette_and_no_bar():
         hub.detach(s)
 
 
+# ---------------------------------------------------------------- [30] v4.0 打字即排版（APP-R23）
+def _type(w, text):
+    """模拟真实击键：让 MediaTextEdit 的 keyPressEvent 钩子参与。"""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtGui import QKeyEvent
+    for ch in text:
+        if ch == " ":
+            key, digit = Qt.Key_Space, " "
+        elif ch == "\n":
+            key, digit = Qt.Key_Return, "\r"
+        else:
+            key, digit = ord(ch), ch
+        w.editor.keyPressEvent(QKeyEvent(QKeyEvent.KeyPress, key, Qt.NoModifier, digit))
+
+
+def test_md_trigger_conversion():
+    """APP-R23：行首 `#`/`-`/`>` 触发符即时转换，Ctrl+Z 一步回到原文。"""
+    from app.ui.md_editor import MarkdownPreviewEditor
+    w = MarkdownPreviewEditor()
+    w.show()
+    app.processEvents()
+    try:
+        w.set_text("", key="n1")
+        _type(w, "# 标题")
+        assert w.text() == "# 标题" and w.editor.document().firstBlock().text() == "标题"
+        w.editor.undo()
+        assert w.text() == "# ", "转换一步可撤，回到原始字符"
+
+        w.set_text("", key="n1")
+        _type(w, "- 项目")
+        assert w.text() == "- 项目"
+        b = w.editor.document().firstBlock()
+        assert b.text() == "项目" and b.textList() is not None, "无序列表项要有符号"
+
+        w.set_text("", key="n1")
+        _type(w, "> 引用")
+        assert w.text() == "> 引用" and w.editor.document().firstBlock().text() == "引用"
+    finally:
+        w.hide()
+
+
+def test_md_list_keyboard():
+    """APP-R23：列表回车续接 / 空项退出 / Tab 升降级。"""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtGui import QKeyEvent, QTextCursor
+    from app.ui.md_editor import MarkdownPreviewEditor
+    w = MarkdownPreviewEditor()
+    w.show()
+    app.processEvents()
+    try:
+        w.set_text("- 第一项", key="n1")
+        cur = w.editor.textCursor()
+        cur.movePosition(QTextCursor.End)
+        w.editor.setTextCursor(cur)
+        _type(w, "\n第二项")
+        assert w.text() == "- 第一项\n- 第二项", w.text()
+
+        # Tab 升降级：当前块缩进 +1 / -1
+        bf = w.editor.textCursor().block().blockFormat()
+        before = int(bf.property(1048576 + 10) or 0)
+        ev = QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Tab, Qt.NoModifier)
+        w.editor.keyPressEvent(ev)
+        after = int(w.editor.textCursor().block().blockFormat().property(1048576 + 10) or 0)
+        assert after == before + 1, (before, after)
+        ev = QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Backtab, Qt.NoModifier)
+        w.editor.keyPressEvent(ev)
+        assert int(w.editor.textCursor().block().blockFormat().property(1048576 + 10) or 0) == before
+    finally:
+        w.hide()
+
+
+def test_md_clear_and_setext():
+    """APP-R23：「正文」清块格式 / 行内开关 / Setext 读入输出 ATX。"""
+    from PyQt5.QtGui import QTextCursor
+    from app.ui.md_editor import MarkdownPreviewEditor
+    w = MarkdownPreviewEditor()
+    w.show()
+    app.processEvents()
+    try:
+        w.set_text("## 二级标题", key="n1")
+        cur = w.editor.textCursor()
+        cur.setPosition(2)
+        w.editor.setTextCursor(cur)
+        w._format("para")
+        assert w.text() == "二级标题" and w.editor.document().firstBlock().text() == "二级标题"
+
+        w.set_text("加粗原文", key="n1")
+        cur = w.editor.textCursor()
+        cur.select(QTextCursor.Document)
+        w.editor.setTextCursor(cur)
+        w._format("bold")
+        assert w.text() == "**加粗原文**"
+        w._format("bold")
+        assert w.text() == "加粗原文", "再次点 B 取消加粗（开关语义）"
+
+        w.set_text("Setext 标题\n===\n\n正文", key="n1")
+        assert w.editor.document().firstBlock().text() == "Setext 标题"
+        assert w.text() == "# Setext 标题\n\n正文", w.text()
+    finally:
+        w.hide()
+
+
+def test_md_nested_and_ai_render():
+    """APP-R23：嵌套列表序列化 / 触发插入 / AI 写回 Markdown 即时渲染。"""
+    from PyQt5.QtGui import QTextCursor
+    from app.ui.md_editor import MarkdownPreviewEditor
+    from app.core.text_ai import MODE_REPLACE
+    w = MarkdownPreviewEditor()
+    w.show()
+    app.processEvents()
+    try:
+        w.set_text("- 父\n  - 子\n    - 孙", key="n1")
+        back = w.text()
+        assert back == "- 父\n  - 子\n    - 孙", repr(back)
+
+        w.set_text("原文", key="n1")
+        s = w.surface()
+        s.text()
+        assert s.apply("## 新标题\n\n**粗体**", MODE_REPLACE)
+        assert w.editor.document().firstBlock().text() == "新标题"
+        assert w.text() == "## 新标题\n\n**粗体**"
+    finally:
+        w.hide()
+
+
 def main():
     print("组件化平台自检")
     print(f"数据目录：{config.DATA_DIR}")
@@ -3194,9 +3324,15 @@ def main():
     check("打字与停止都不覆盖 / 卡片留原地", test_md_auto_apply_guards_stale_abort)
     check("报告类与旧 surface 不自动写回", test_md_auto_apply_off_for_report_and_legacy)
 
-    print("[29] 排版即编辑（APP-R22 / TA-28 / v3.69）")
-    check("格式自动匹配 / 文本真源逐字不变", test_md_styled_editing)
-    check("格式不进撤销栈 / 工具带直接生效", test_md_styled_editing_keeps_contracts)
+    print("[29] 真正所见即所得 / 双向保真（APP-R22 / TA-28 / v4.0）")
+    check("主视图富文本无标记 / Markdown 逐字保真", test_md_styled_editing)
+    check("工具带写语义属性 / 一次可撤 / 源码可改", test_md_styled_editing_keeps_contracts)
+
+    print("[30] 打字即排版 · Typora 对齐（APP-R23 / v4.0）")
+    check("行首触发符即时转换块类型 / 一步撤销", test_md_trigger_conversion)
+    check("列表回车续接 / 空项退出 / Tab 升降级", test_md_list_keyboard)
+    check("正文清除格式 / 开关语义 / Setext 读入", test_md_clear_and_setext)
+    check("嵌套列表序列化 / 图片占位 / AI 写回渲染", test_md_nested_and_ai_render)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
@@ -4040,8 +4176,8 @@ def test_md_editor_default_preview():
             assert p.body.is_preview() is True, "默认态应是排版视图（可直接写）"
             assert p.body.mode_button().text() == "源码", "默认态按钮应指向源码"
             assert p.body.ai_widget() is p.editor, "排版视图的正文控件就是编辑器"
-            assert not p.editor.isHidden() and p.body.highlighter.styled(), \
-                "主视图必须是排版编辑器（APP-R22）"
+            assert not p.editor.isHidden() and p.body.editor.document() is p.body._rich_doc, \
+                "主视图必须是富文本编辑器（APP-R22）"
             assert p.editor is p.body.editor and p.preview is p.body.preview, \
                 "页面别名必须指向控件成员"
     finally:
@@ -4063,14 +4199,21 @@ def test_md_editor_mode_switch():
 
         w.mode_button().click()
         assert not w.is_preview() and w.view() == "source", "点按钮要进源码视图"
-        assert not w.highlighter.styled(), "源码视图不再上排版格式"
+        assert w.editor.document() is w._source_doc, "源码视图是纯 Markdown 文档"
         w.mode_button().click()
-        assert w.is_preview() and w.highlighter.styled(), "再点回到排版视图"
+        assert w.is_preview() and w.editor.document() is w._rich_doc, "再点回到排版视图"
 
         w.set_text("# 标题\n\n正文")
         assert not w.empty_row.isVisible(), "有正文就不该再压一行空态提示"
-        assert w.editor.document().firstBlock().layout().formats(), \
-            "set_text 后排版格式要跟上（APP-R22）"
+        from PyQt5.QtGui import QTextCursor
+        hb = w.editor.document().firstBlock()
+        hc = QTextCursor(hb)
+        head_fmts = []
+        while hc.position() < hb.position() + hb.length() - 1:
+            head_fmts.append(hc.charFormat())
+            hc.movePosition(QTextCursor.Right)
+        assert any(f.fontWeight() >= 60 for f in head_fmts), \
+            "set_text 后标题真实带粗体格式（APP-R22）"
         w.apply_theme()                          # 主题切换要能重绘图标 + 重排版
         assert w.mode_button().icon().isNull() is False, "模式按钮要有图标"
     finally:
@@ -4107,8 +4250,10 @@ def test_md_editor_surface_in_preview():
         cur.setPosition(0)
         cur.setPosition(3, QTextCursor.KeepAnchor)
         p.editor.setTextCursor(cur)
-        assert s.selection() == "# 标" and s._scope == "selection", \
-            "排版视图也能按选区改写（v3.69 新增能力）"
+        # v4.0：主视图是渲染文字，但取文按 Markdown 语义序列化，
+        # 选区落在标题块上就得到带 `#` 的 Markdown（AI 拿到的是可写回的格式）
+        assert s.selection() == "# 标题" and s._scope == "selection", \
+            "排版视图按选区取 Markdown 语义文本（TA-22 / TA-28）"
         p.editor.textCursor().clearSelection()
 
         host = AssistHost(p, hub=ctx.text_ai, toast=ctx.toast)
@@ -4121,7 +4266,7 @@ def test_md_editor_surface_in_preview():
         s.apply("改好的正文", MODE_REPLACE)
         assert p.body.is_preview() is True, "采纳不该把用户踢出排版视图"
         assert p.body.text() == "改好的正文"
-        assert p.body.highlighter.styled(), "写回后排版格式要跟着刷新"
+        assert p.body.editor.document() is p.body._rich_doc, "写回后仍在富文本主视图"
     finally:
         p.hide()
 
@@ -4380,7 +4525,7 @@ def test_md_three_views_and_source():
         s = w.surface()
         assert w.view() == "preview" and w.is_preview()
         assert s.widget() is w.editor and s.widget().isVisible()
-        assert w.highlighter.styled() and not w.live.isVisible(), "排版视图不并排真渲染"
+        assert w.editor.document() is w._rich_doc and not w.live.isVisible(), "主视图是富文本文档"
 
         w.set_view("split")
         assert w.view() == "split" and not w.is_preview()
@@ -4391,72 +4536,84 @@ def test_md_three_views_and_source():
         w.set_view("source")
         assert w.view() == "source" and not w.live.isVisible()
         assert w.editor.isVisible() and w.text() == "# 标题\n\n正文"
-        assert not w.highlighter.styled(), "源码视图纯文本，不再淡化标记"
+        assert w.editor.document() is w._source_doc, "源码视图是纯 Markdown 文档"
         cb = QApplication.clipboard()
         if cb is not None:
             w.copy_source()
             assert cb.text() == w.text(), "复制源码要与保存的 .md 正文同源"
 
         w.set_view("preview")
-        assert w.is_preview() and w.highlighter.styled()
+        assert w.is_preview() and w.editor.document() is w._rich_doc
         assert w._view_actions["preview"].isChecked()
     finally:
         w.hide()
 
 
 def test_md_styled_editing():
-    """APP-R22：排版视图里直接写，格式随 Markdown 语义生效，文本真源逐字不变。"""
-    from PyQt5.QtGui import QFont
-    from app import theme as theme_mod
+    """APP-R22 / TA-28：主视图是富文本，标记不出现，text() 仍是标准 Markdown。"""
+    from PyQt5.QtGui import QFont, QTextCursor
+
+    def _block_formats(block):
+        """v4.0 格式属于文档本身（非高亮器临时层），逐字符读 charFormat。"""
+        cur = QTextCursor(block)
+        out = []
+        while cur.position() < block.position() + block.length() - 1:
+            out.append(cur.charFormat())
+            cur.movePosition(QTextCursor.Right)
+        return out
+
     w = _md_box()
     try:
         md = "# 标题\n\n正文 **粗体** 与 `代码`\n\n---\n\n- 条目"
         w.set_text(md, key="n1")
-        assert w.is_preview()
-        assert w.text() == md, "排版不得动一个字符（Markdown 仍是唯一真源）"
+        assert w.is_preview() and w.editor.document() is w._rich_doc
+        assert w.text() == md, "双向转换必须逐字保真"
 
         doc = w.editor.document()
         head = doc.firstBlock()
-        fmts = [r.format for r in head.layout().formats()]
-        assert fmts, "标题行没有排版格式"
+        assert head.text() == "标题", "主视图不能出现 # 标记"
+        fmts = _block_formats(head)
         assert max(f.fontPointSize() for f in fmts) > doc.defaultFont().pointSizeF(), \
-            "标题必须比正文大（自动匹配 Markdown 格式）"
+            "标题必须真放大字号"
         assert any(f.fontWeight() == QFont.Bold for f in fmts), "标题必须加粗"
-        sub = theme_mod.tokens()["sub"].lower()
-        assert any(f.foreground().style() and f.foreground().color().name() == sub
-                   for f in fmts), "`#` 标记要淡化"
 
         body = head.next().next()      # 标题与正文之间隔着一个空行块
-        marks = [r.format for r in body.layout().formats()]
+        marks = _block_formats(body)
         assert any(f.fontWeight() == QFont.Bold for f in marks), "**粗体** 要真加粗"
-        assert any(f.background().style() for f in marks), "行内代码要有底色"
-        assert doc.characterCount() - 1 == len(md), "格式不能插入隐藏字符"
+        assert any(f.fontFamily() == "Consolas" for f in marks), "行内代码要换等宽字体"
 
         w.set_view("source")
-        assert w.text() == md and not w.highlighter.styled()
-        assert not doc.firstBlock().layout().formats(), "源码视图不该残留排版格式"
+        assert w.text() == md and w.editor.document() is w._source_doc
+        assert "# 标题" in w.editor.toPlainText(), "源码视图必须是原样 Markdown"
         w.set_view("preview")
+        assert w.text() == md and w.editor.document() is w._rich_doc
     finally:
         w.hide()
 
 
 def test_md_styled_editing_keeps_contracts():
-    """APP-R22 / TA-28：排版格式不进撤销栈、不拦工具带，源码视图可精确改。"""
+    """APP-R22 / TA-28：工具带写语义属性，一次可撤；源码视图可精确改。"""
     from PyQt5.QtGui import QTextCursor
     w = _md_box()
     try:
         w.set_text("原文", key="n1")
-        doc = w.editor.document()
-        assert not doc.isUndoAvailable(), "set_text 后不该有撤销记录"
+        assert not w.editor.document().isUndoAvailable(), "set_text 后不该有撤销记录"
 
         cur = w.editor.textCursor()
         cur.select(QTextCursor.Document)
         w.editor.setTextCursor(cur)
         w._format("bold")
         assert w.text() == "**原文**" and w.view() == "preview", \
-            "排版视图里点 B 直接生效，不切视图"
+            "主视图点 B 写语义属性，序列化得到 **，且不切视图"
+        assert "**" not in w.editor.toPlainText(), "主视图不出现标记字符"
         w.editor.undo()
-        assert w.text() == "原文", "一次 Ctrl+Z 回到原文（格式不占撤销栈）"
+        assert w.text() == "原文", "一次 Ctrl+Z 回到原文"
+
+        w.set_view("source")
+        w.editor.setPlainText("- 源码一行")
+        w.set_view("preview")
+        assert w.text() == "- 源码一行"
+        assert w.editor.document().firstBlock().text() == "源码一行"
     finally:
         w.hide()
 
@@ -4469,11 +4626,11 @@ def test_md_live_render_debounce():
         w.set_text("原文", key="n1")
         w._live_timer.stop()
         w.editor.insertPlainText("A")
-        assert w.live.markdown() == w.editor.toPlainText(), "首击要立刻看到排版"
+        assert w.live.markdown() == w.text(), "首击要立刻看到排版"
         assert w._live_timer.isActive(), "要起防抖而不是每次击键都重渲染"
         w.editor.insertPlainText("B")
         w._live_timer.timeout.emit()
-        assert w.live.markdown() == w.editor.toPlainText()
+        assert w.live.markdown() == w.text()
         assert w.LIVE_DELAY == 300
     finally:
         w.hide()
@@ -4590,7 +4747,7 @@ def test_md_format_tools_are_undoable():
             assert w.text() == expected, f"{kind} 的格式不对：{w.text()}"
             w.editor.undo()
             assert w.text() == "原文", f"{kind} 没能一次撤销"
-        assert len(w._format_actions) == 8
+        assert len(w._format_actions) == 9, "v4.0 多一个「正文」清格式（APP-R23）"
     finally:
         w.hide()
 

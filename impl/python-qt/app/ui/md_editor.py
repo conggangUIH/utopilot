@@ -1,34 +1,30 @@
-"""Markdown 通用编辑控件（PRD APP-R15~R20 / TA-22~TA-25 / v3.64~v3.67）。
+"""Markdown 通用编辑控件（PRD APP-R15~R23 / TA-22~TA-28 / v3.64~v4.0）。
 
 三个组件应用（笔记 / 备忘录 / 脚手架模板）的正文区曾经各写一份
 `QStackedWidget` + `QButtonGroup` + `_set_mode()`；v3.64 收成一份显示，
-v3.66 又把 `TextSurface` 收成一份。v3.67 把它补成**真正的一行接入通用件**：
+v3.66 又把 `TextSurface` 收成一份，v3.67 把它补成「一行接入通用件」。
 
-- 三视图：全幅只读渲染（预览）/ 源码与渲染同屏（同屏）/ 全幅 Markdown 源文件（源码）；
-- 控件自带 AI 工具栏、常用编辑工具、撤销重做与还原，应用不再摆任何按钮；
-- 接入只需「构造 + `bind()`」，工具条、文本面注册、图片回调、采纳落盘信号全在控件里。
+v4.0（APP-R22 / APP-R23）把主视图反转成**真正的所见即所得**，并向 Typora
+的 Markdown 支持层面对齐：编辑器里放的是 `QTextDocument` 富文本，`#` / `**`
+等标记根本不出现，光标直接落在渲染结果上改字；行首敲触发符立即转换块类型。
+标准 Markdown 只存在于「源码」视图与落盘格式。`md_document.py` 负责双向转换，
+语义写进格式属性，所以工具带格式、AI 写回、源码往返都稳定。
 
 边界（APP-R16 / APP-R19 / TA-23 / TA-25）：
 - 控件只经 `AppContext` 的 `text_ai` / `text_menu_for` / `toast` 窄接口工作；
   **AI 工具栏不新开执行链**——按钮点击时向宿主要一张新菜单，按动作 id 找到
   对应 `QAction` 后 `emit` 菜单的 `triggered`，由菜单自己的回调走 `TextAssistant`；
-- 控件**不碰落盘**：采纳写回只改 editor，末尾发 `aiApplied` 交页面 `_flush()`；
-- 控件不认识 Controller、不拼 messages、不建面板、不读写 repo；
-- **Markdown 源码永远是唯一真源**（`editor.toPlainText()`），渲染只是它的一种呈现，
-  不需要 HTML→Markdown 反向序列化。
-
-设计要点：
-- 编辑态是 `QSplitter`（源码 + 只读 `MarkdownView`），击键短防抖刷新；窄栏自动改上下分栏；
-- 预览态 `TextSurface.widget()` 返回可见的只读视图（TA-22），编辑态返回可见的源码编辑器（TA-24）；
-- 空正文给可行动提示，但提示**不写进** `MarkdownView._md`；
-- 格式化与还原都用 `QTextCursor` + `beginEditBlock`，保留撤销栈、不清空文档（TA-12）；
-- `editor` / `preview` / `live` / `stack` 公开，既有自检与应用别名可沿用。
+- 控件**不碰落盘**：采纳写回只改文档，末尾发 `aiApplied` 交页面 `_flush()`；
+- 控件不认识 Controller、不拼 messages、不建面板、不读写 repo。
 """
 from dataclasses import dataclass, field
 from typing import Any, Dict, Tuple
 
 from PyQt5.QtCore import QPoint, QSize, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextCursor
+from PyQt5.QtGui import (
+    QColor, QFont, QIcon, QPainter, QPen, QPixmap, QTextCharFormat,
+    QTextCursor, QTextDocument, QTextListFormat,
+)
 from PyQt5.QtWidgets import (
     QAction, QActionGroup, QApplication, QHBoxLayout, QLabel, QPushButton,
     QSplitter, QToolBar, QVBoxLayout, QWidget,
@@ -36,17 +32,19 @@ from PyQt5.QtWidgets import (
 
 from .. import theme
 from ..core.text_ai import MODE_APPEND, MODE_INSERT, MODE_REPLACE, TextSurface
-from ..core.uikit import MarkdownView, insert_block_text
-from .md_style import MarkdownHighlighter
+from ..core.uikit import MarkdownView
+from .md_document import (
+    CODE_FONT, KIND_CODE, KIND_HEAD, KIND_HR, KIND_LIST, KIND_PARA, KIND_QUOTE,
+    KIND_TASK, M_BOLD, M_CODE, M_ITALIC, M_LINK, M_STRIKE, _PROP_CHECKED,
+    _PROP_INDENT, _PROP_KIND, _PROP_LEVEL, _PROP_LINK, _PROP_LIST_INDEX,
+    _PROP_MARKS, DocStyle, apply_markdown, block_markdown, build_document,
+    selection_markdown, to_markdown,
+)
 from .widgets import MediaTextEdit
 
 
 def _mode_icon(kind, color):
-    """画一枚 20px 模式图标：铅笔 = 去编辑，左箭头 = 回预览。
-
-    纯内存 QPixmap，不写文件、不进 qrc；颜色取当前主题的文字色，
-    `apply_theme()` 时重画一次即可。
-    """
+    """画一枚 20px 模式图标：铅笔 = 去源码，左箭头 = 回主视图。"""
     pm = QPixmap(20, 20)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -71,16 +69,17 @@ def _mode_icon(kind, color):
     return QIcon(pm)
 
 
-# 常用编辑工具：单字/符号标签 + 中文 tooltip，宽度小又不依赖图标资源（TH-18）。
+# 源码视图里常用格式仍是「插标记」；主视图里改成设置语义属性（见 _format_rich）。
 FORMAT_SPECS = (
-    ("bold", "B", "加粗：把选区包进 **…**"),
-    ("italic", "I", "斜体：把选区包进 *…*"),
-    ("heading", "H", "二级标题：给所选行加 ## "),
-    ("ulist", "•", "无序列表：给所选行加 - "),
-    ("olist", "1.", "有序列表：给所选行加 1. "),
-    ("quote", ">", "引用：给所选行加 > "),
-    ("code", "<>", "行内代码：把选区包进 `…`"),
-    ("link", "链", "链接：把选区包进 [文字](https://)"),
+    ("bold", "B", "加粗：把选区变粗（源码视图插入 **…**）"),
+    ("italic", "I", "斜体：把选区变斜（源码视图插入 *…*）"),
+    ("heading", "H", "二级标题：把当前行设为标题"),
+    ("ulist", "•", "无序列表：把当前行设为列表项"),
+    ("olist", "1.", "有序列表：把当前行设为编号项"),
+    ("quote", ">", "引用：把当前行设为引用"),
+    ("code", "<>", "行内代码：把选区设为等宽代码"),
+    ("link", "链", "链接：把选区设为链接文字"),
+    ("para", "¶", "正文：清除当前行的标题 / 引用 / 列表格式"),
 )
 _WRAP = {
     "bold": ("**", "**"),
@@ -88,22 +87,26 @@ _WRAP = {
     "code": ("`", "`"),
     "link": ("[", "](https://)"),
 }
-_PREFIX = {
-    "heading": "## ",
-    "ulist": "- ",
-    "olist": "1. ",
-    "quote": "> ",
-}
+_PREFIX = {"heading": "## ", "ulist": "- ", "olist": "1. ", "quote": "> "}
+# 行首触发符（APP-R23）：按空格触发；键 = 输入的前缀，值 = (块类型, 额外属性)
+_SPACE_TRIGGERS = (
+    ("######", KIND_HEAD, {"level": 6}),
+    ("#####", KIND_HEAD, {"level": 5}),
+    ("####", KIND_HEAD, {"level": 4}),
+    ("###", KIND_HEAD, {"level": 3}),
+    ("##", KIND_HEAD, {"level": 2}),
+    ("#", KIND_HEAD, {"level": 1}),
+    ("1.", KIND_LIST, {"list_index": 1}),
+    ("-", KIND_LIST, {"list_index": 0}),
+    ("*", KIND_LIST, {"list_index": 0}),
+    ("+", KIND_LIST, {"list_index": 0}),
+    (">", KIND_QUOTE, {}),
+)
 
 
 @dataclass(frozen=True)
 class MarkdownAI:
-    """应用交给控件的 AI 元数据（APP-R16 / TA-23）。
-
-    只有这五项真的属于应用：其余取文 / 回写 / 防误写 / 菜单定位全在
-    `MarkdownSurface` 里实现一份。`actions` 为空表示取内置目录全部，
-    由 `AssistHost.actions_for()` 再与「该应用真有提示词」做交集（TA-13）。
-    """
+    """应用交给控件的 AI 元数据（APP-R16 / TA-23）。"""
 
     surface_id: str = ""                 # 空 = f"{ctx.app_id}.body"
     label: str = "正文"
@@ -133,8 +136,7 @@ class MarkdownSurface(TextSurface):
         self._scope = ""
 
     def widget(self):
-        # TA-22 / TA-24：始终返回当前可见控件。v3.69 起三视图共用一份编辑器
-        # （排版视图本身就可写），所以恒为 editor；hidden 控件会让 AI 入口整体消失。
+        # 三视图共用同一个编辑器控件（只是换文档），恒可见。
         return self.box.ai_widget()
 
     def text(self):
@@ -142,36 +144,33 @@ class MarkdownSurface(TextSurface):
         return self.box.text()
 
     def selection(self):
-        # v3.69：排版视图也是编辑器，选区照取（TA-5：有选中只取选中）
         cur = self.box.editor.textCursor()
         if not cur.hasSelection():
             self._sel = None
             return ""
         self._scope = "selection"
         self._sel = QTextCursor(cur)
-        return cur.selectedText()
+        if self.box.is_source():
+            return cur.selectedText()
+        return selection_markdown(cur)
 
     def block(self):
         cur = self.box.editor.textCursor()
         self._scope = "paragraph"
         self._blk = QTextCursor(cur)
         self._blk.select(QTextCursor.BlockUnderCursor)
-        return cur.block().text()
+        if self.box.is_source():
+            return cur.block().text()
+        return block_markdown(cur.block())
 
     def constraints(self):
         return dict(self.cfg.constraints or {})
 
     def variables(self):
-        """模板参数交给内核（TA-26）；运行时注入由控件 `set_variables()` 覆盖。"""
         return dict(self.box.variables())
 
     def auto_apply(self):
-        """v3.68（TA-27）：可写回动作收完直接覆盖正文，不再点「替换」。
-
-        回退交给既有两档：`Ctrl+Z` 撤销本次写回，工具条「还原」回到
-        打开这条时的原文。写回仍走 `AssistHost._accept() → adopt()` 同一条
-        链路，revision 防误写（生成期间打字了就不覆盖）逐条保留。
-        """
+        """v3.68（TA-27）：可写回动作收完直接覆盖正文，走同一条 adopt() 链路。"""
         return True
 
     def revision(self):
@@ -182,30 +181,26 @@ class MarkdownSurface(TextSurface):
 
 
 class MarkdownPreviewEditor(QWidget):
-    """平台级 Markdown 通用编辑控件（排版编辑 / 对照 / 源码三视图 + 内建 AI 与工具带）。
-
-    v3.69（APP-R22）把「只读预览」翻成「排版即编辑」：主视图就是按 Markdown
-    语义排好版的正文，直接在里面写；`# 标题` 立刻变大、`**粗**` 立刻变粗，
-    `#` `**` 这些标记淡化但仍在文本里 —— 落盘永远是标准 Markdown。
+    """平台级 Markdown 通用编辑控件（所见即所得 / 对照 / 源码 + AI + 工具带）。
 
     对外接口：`text()` / `set_text()` / `set_document_key()` / `set_base()` /
     `set_image_sink()` / `bind()` / `is_preview()` / `set_mode()` / `set_view()` /
     `set_live_preview()` / `set_ai_bar_visible()` / `apply_theme()` /
     `mode_button()` / `ai_button()` / `live_button()` / `toolbar()` /
-    `surface()` / `ai_widget()`，
-    加 `modeChanged(bool)` / `textChanged()` / `aiApplied()` / `viewChanged(str)` 信号。
+    `surface()` / `ai_widget()`，加 `modeChanged(bool)` / `textChanged()` /
+    `aiApplied()` / `viewChanged(str)` 信号。
     """
 
     modeChanged = pyqtSignal(bool)
     textChanged = pyqtSignal()
-    aiApplied = pyqtSignal()          # 采纳写回完成；页面据此立即落盘
+    aiApplied = pyqtSignal()
     viewChanged = pyqtSignal(str)
 
     VIEW_PREVIEW = "preview"
     VIEW_SPLIT = "split"
     VIEW_SOURCE = "source"
-    LIVE_DELAY = 300                   # 击键后重渲染的短防抖（毫秒）
-    NARROW_WIDTH = 620                # 小于它就把左右同屏改成上下同屏
+    LIVE_DELAY = 300
+    NARROW_WIDTH = 620
 
     def __init__(self, parent=None, base=None, default_preview=True,
                  empty_hint="还没有内容", object_name="MarkdownPreviewEditor",
@@ -235,7 +230,6 @@ class MarkdownPreviewEditor(QWidget):
         self._build_views(root, base, empty_hint)
         self._build_toolbar(root, show_ai_bar)
 
-        # 内建文本面：只在有宿主上下文时注册
         self._surface = MarkdownSurface(self, self._ai_cfg)
         if self._ai_ready:
             ctx.text_ai.attach(self._surface)
@@ -249,6 +243,8 @@ class MarkdownPreviewEditor(QWidget):
         self._live_timer.setInterval(self.LIVE_DELAY)
         self._live_timer.timeout.connect(self._render_live)
 
+        self.editor.set_key_hooks(self._key_before, self._key_after)
+
         self._sync_view(emit=False)
         self._apply_live_visibility(render=False)
         self._sync_button()
@@ -256,11 +252,6 @@ class MarkdownPreviewEditor(QWidget):
 
     # ---------------- 视图 ----------------
     def _build_views(self, root, base, empty_hint):
-        """排版编辑视图是主视图（APP-R22），对照视图只多开一块真渲染。
-
-        v3.67 的「只读预览页 / 编辑页」在这里合并：三视图共用同一份编辑器，
-        `对照` 只是把真渲染（图片 / 表格 / Mermaid）并排打开。
-        """
         self.body_host = QWidget(self)
         hv = QVBoxLayout(self.body_host)
         hv.setContentsMargins(0, 0, 0, 0)
@@ -282,13 +273,24 @@ class MarkdownPreviewEditor(QWidget):
         self.splitter = QSplitter(Qt.Horizontal, self.body_host)
         self.splitter.setObjectName("MdSplitter")
         self.splitter.setChildrenCollapsible(False)
+
         self.editor = MediaTextEdit(self.splitter)
         self.editor.setObjectName("MdEditor")
-        self.editor.setPlaceholderText("直接写 Markdown，格式会自动生效")
-        # 排版高亮：只给字符套格式，文本一个字都不动（APP-R22）
-        self.highlighter = MarkdownHighlighter(self.editor.document())
+        self.editor.setPlaceholderText("直接在这里改，格式会自动套用")
+
+        # 两份文档各有自己的撤销栈：主视图是富文本，源码是纯 Markdown。
+        # setParent(editor) 让 Qt 父子树持有文档，避免 Python GC 与 Qt 析构
+        # 交错造成随机段错误（自检里几十个编辑器累积后稳定复现）。
+        self._rich_doc = build_document("", font=self.font())
+        self._source_doc = QTextDocument(self.editor)
+        self._source_doc.setPlainText("")
+        self._source_doc.clearUndoRedoStacks()
+        self._rich_doc.setParent(self.editor)
+        self.editor.setDocument(self._rich_doc)
+        self.editor.set_markdown_inserter(self._insert_markdown_chunk)
+
         self.live = MarkdownView(self.splitter, base=base, object_name="MdLive")
-        self.preview = self.live       # 兼容别名：真渲染视图（v3.69 起只在「对照」可见）
+        self.preview = self.live       # 兼容别名：真渲染视图（只在「对照」可见）
         self.splitter.addWidget(self.editor)
         self.splitter.addWidget(self.live)
         self.splitter.setSizes([1, 1])
@@ -302,19 +304,15 @@ class MarkdownPreviewEditor(QWidget):
 
     # ---------------- 工具带 ----------------
     def _build_toolbar(self, root, show_ai_bar):
-        # 影子按钮：既有自检 / 应用别名仍按 QPushButton 调用（APP-R15 不回退）。
-        # 视图切换改由工具条里的三枚互斥按钮承担，影子按钮不进布局但信号照旧。
         self.mode_btn = QPushButton(self, objectName="GhostMini")
         self.mode_btn.setIconSize(QSize(16, 16))
-        # 影子按钮只在「排版 / 源码」之间切：对照视图是可选形态，不靠它进
         self.mode_btn.clicked.connect(lambda: self.set_view(
             self.VIEW_SOURCE if self.is_preview() else self.VIEW_PREVIEW))
         self.mode_btn.hide()
         self.live_btn = QPushButton("同屏", self, objectName="GhostMini")
         self.live_btn.setCheckable(True)
         self.live_btn.setChecked(True)
-        self.live_btn.clicked.connect(lambda: self.set_live_preview(
-            not self._live))
+        self.live_btn.clicked.connect(lambda: self.set_live_preview(not self._live))
         self.live_btn.hide()
 
         self.ai_btn = QPushButton("✨ AI", self, objectName="GhostMini")
@@ -324,8 +322,6 @@ class MarkdownPreviewEditor(QWidget):
             self.ai_btn.setEnabled(False)
             self.ai_btn.setToolTip("这个应用没有接入 AI 文字助手（缺少应用上下文）")
 
-        # AI 工具栏：主按钮弹完整菜单，后面的快捷按钮由同一张菜单的动作生成。
-        # QToolBar 在窄栏会把放不下的动作收进扩展菜单，不会裁半个字（TH-18）。
         self.ai_bar = QToolBar(self)
         self.ai_bar.setObjectName("MdAiBar")
         self.ai_bar.setMovable(False)
@@ -336,7 +332,6 @@ class MarkdownPreviewEditor(QWidget):
         self.ai_bar.addSeparator()
         self.ai_bar.setVisible(bool(show_ai_bar) and self._ai_ready)
 
-        # 编辑工具带：常用 Markdown 格式 / 撤销重做还原 / 三视图 / 复制源码
         self.edit_bar = QToolBar(self)
         self.edit_bar.setObjectName("MdEditBar")
         self.edit_bar.setMovable(False)
@@ -344,14 +339,13 @@ class MarkdownPreviewEditor(QWidget):
         self.edit_bar.setToolButtonStyle(Qt.ToolButtonTextOnly)
         self.edit_bar.setContentsMargins(0, 0, 0, 0)
 
-        # 三视图是最常用的入口，放在最前，窄栏也不会被收进扩展菜单
         self.view_group = QActionGroup(self)
         self.view_group.setExclusive(True)
         self._view_actions = {}
         for key, label, tip in (
-            (self.VIEW_PREVIEW, "排版", "可直接编辑的排版视图：格式随 Markdown 语义即时生效"),
-            (self.VIEW_SPLIT, "对照", "左边源码、右边真渲染：看图片 / 表格 / Mermaid 的实际效果"),
-            (self.VIEW_SOURCE, "源码", "纯 Markdown 源文件：标记不再淡化，适合精确改格式"),
+            (self.VIEW_PREVIEW, "所见即所得", "渲染结果本身可直接编辑，看不到 Markdown 标记"),
+            (self.VIEW_SPLIT, "对照", "左主视图、右真渲染：看图片 / 表格 / Mermaid 的实际效果"),
+            (self.VIEW_SOURCE, "源码", "标准 Markdown 源文件：可查看、可精确修改"),
         ):
             act = QAction(label, self.edit_bar)
             act.setCheckable(True)
@@ -369,7 +363,7 @@ class MarkdownPreviewEditor(QWidget):
         self.redo_act.setToolTip("重做（Ctrl+Y）")
         self.redo_act.triggered.connect(self.editor.redo)
         self.revert_act = QAction("还原", self.edit_bar)
-        self.revert_act.setToolTip("还原到打开这条时的 Markdown 原文（可再撤销回来）")
+        self.revert_act.setToolTip("还原到打开这条时的原文（可再撤销回来）")
         self.revert_act.triggered.connect(self._revert)
         self.editor.undoAvailable.connect(self.undo_act.setEnabled)
         self.editor.redoAvailable.connect(self.redo_act.setEnabled)
@@ -382,9 +376,9 @@ class MarkdownPreviewEditor(QWidget):
         self._format_actions = {}
         for key, label, tip in FORMAT_SPECS:
             act = QAction(label, self.edit_bar)
+            act.setCheckable(key in ("bold", "italic", "code", "link"))
             act.setToolTip(tip)
-            act.triggered.connect(
-                lambda checked=False, k=key: self._format(k))
+            act.triggered.connect(lambda checked=False, k=key: self._format(k))
             self.edit_bar.addAction(act)
             self._format_actions[key] = act
         self.edit_bar.addSeparator()
@@ -394,19 +388,11 @@ class MarkdownPreviewEditor(QWidget):
         self.copy_source_act.triggered.connect(self.copy_source)
         self.edit_bar.addAction(self.copy_source_act)
 
-        # 两条工具带插到视图之上（_build_views 已经把 stack 放进 root）
         root.insertWidget(0, self.ai_bar)
         root.insertWidget(1, self.edit_bar)
 
     # ---------------- 一行接入 ----------------
     def bind(self, on_save=None, on_dirty=None, on_image=None, on_mode=None):
-        """一次接好页面侧的全部回调；控件仍不碰落盘（APP-R17）。
-
-        `on_save`  ← `aiApplied`（采纳后立即落盘）
-        `on_dirty` ← `textChanged`（击键标脏 / 起防抖）
-        `on_image` ← 图片落盘回调
-        `on_mode`  ← `modeChanged`（切回预览时收掉未保存改动）
-        """
         if on_save is not None:
             self.aiApplied.connect(on_save)
         if on_dirty is not None:
@@ -418,14 +404,12 @@ class MarkdownPreviewEditor(QWidget):
         return self
 
     def toolbar(self):
-        """主工具带；控件已内建并挂好，特殊布局可再取用一次。"""
         return self.ai_bar
 
     def ai_button(self):
         return self.ai_btn
 
     def mode_button(self):
-        """兼容既有验收的两态影子按钮；界面上的切换由三视图按钮承担。"""
         return self.mode_btn
 
     def live_button(self):
@@ -435,31 +419,36 @@ class MarkdownPreviewEditor(QWidget):
         return self._surface
 
     def ai_widget(self):
-        """给 `TextSurface` / 动作菜单用的「当前正文控件」（TA-22 / TA-24）。
-
-        v3.69 起三视图共用一份编辑器：排版视图本身就可写，所以恒指向 editor。
-        """
         return self.editor
 
     def is_preview(self):
-        """当前是不是「排版视图」（v3.69：可编辑，不再是只读渲染）。"""
         return self._view == self.VIEW_PREVIEW
+
+    def is_source(self):
+        return self._view == self.VIEW_SOURCE
 
     def view(self):
         return self._view
 
     # ---------------- 正文 ----------------
     def text(self):
-        return self.editor.toPlainText()
+        """唯一对外文本：永远是标准 Markdown，与当前视图无关。"""
+        if self.is_source():
+            return self._source_doc.toPlainText()
+        return to_markdown(self._rich_doc)
 
     def set_text(self, md, key=None):
-        """加载条目；`key` 一并完成换条目与版本号递增（APP-R17）。"""
         if key is not None:
             self.set_document_key(key)
         md = md or ""
         self._snapshot = md
         self.editor.blockSignals(True)
-        self.editor.setPlainText(md)
+        self._source_doc.setPlainText(md)
+        self._source_doc.clearUndoRedoStacks()
+        self._rich_doc = build_document(md, font=self.editor.font())
+        self._rich_doc.setParent(self.editor)
+        self._rich_doc.clearUndoRedoStacks()
+        self.editor.setDocument(self._source_doc if self.is_source() else self._rich_doc)
         self.editor.blockSignals(False)
         self._rev += 1
         self._live_timer.stop()
@@ -467,6 +456,7 @@ class MarkdownPreviewEditor(QWidget):
             self.live.set_markdown(md)
         self._sync_empty(md)
         self._sync_edit_actions()
+        self._sync_format_buttons()
 
     def set_document_key(self, key):
         self._doc_key = str(key or "")
@@ -483,14 +473,13 @@ class MarkdownPreviewEditor(QWidget):
         self.editor.set_image_sink(fn)
 
     def copy_source(self):
-        QApplication.clipboard().setText(self.editor.toPlainText())
+        QApplication.clipboard().setText(self.text())
 
     # ---------------- 模板参数（APP-R20 / TA-26） ----------------
     def variables(self):
         return dict(self._variables)
 
     def set_variables(self, data):
-        """整批替换模板参数；应用可在切条目 / 换场景时注入不同的一组。"""
         self._variables = dict(data or {})
         return self
 
@@ -500,17 +489,11 @@ class MarkdownPreviewEditor(QWidget):
 
     # ---------------- 视图切换 ----------------
     def set_mode(self, preview, notify=True):
-        """兼容入口（NS-15 / APP-R15）：True = 排版视图，False = 源码视图。"""
         self.set_view(self.VIEW_PREVIEW if preview else
                       (self.VIEW_SPLIT if self._live else self.VIEW_SOURCE),
                       notify=notify)
 
     def set_live_preview(self, on):
-        """「对照」视图是否可用（APP-R18 的 v3.69 语义）。
-
-        关掉后工具条不显示「对照」；正在对照视图时退回排版视图。
-        这不是「要不要渲染」的开关 —— 排版视图的高亮与它无关。
-        """
         on = bool(on)
         self._live = on
         self.live_btn.blockSignals(True)
@@ -529,18 +512,38 @@ class MarkdownPreviewEditor(QWidget):
         return self._live
 
     def set_view(self, view, notify=True):
-        """三视图（APP-R22）：排版（可直接写）/ 对照（源码 + 真渲染）/ 源码。"""
         if view not in (self.VIEW_PREVIEW, self.VIEW_SPLIT, self.VIEW_SOURCE):
             return
         if view == self.VIEW_SPLIT and not self._live:
-            view = self.VIEW_SOURCE          # 应用关掉「对照」后不许进
+            view = self.VIEW_SOURCE
         changed = view != self._view
+        old_block = self.editor.textCursor().blockNumber()
+
+        # 换文档前先把当前视图同步成 Markdown，另一视图据此重建。
+        md = self.text()
+        if self.is_source():
+            self._rich_doc = build_document(md, font=self.editor.font())
+            self._rich_doc.setParent(self.editor)
+        else:
+            self._source_doc.setPlainText(md)
+            self._source_doc.clearUndoRedoStacks()
+
         self._view = view
-        self.highlighter.set_styled(view != self.VIEW_SOURCE)
+        doc = self._source_doc if view == self.VIEW_SOURCE else self._rich_doc
+        self.editor.blockSignals(True)
+        self.editor.setDocument(doc)
+        cursor = QTextCursor(doc)
+        block = doc.findBlockByNumber(min(old_block, doc.blockCount() - 1))
+        if block.isValid():
+            cursor.setPosition(block.position())
+        self.editor.setTextCursor(cursor)
+        self.editor.blockSignals(False)
+
         self._apply_live_visibility()
         self._sync_view(emit=False)
         self._sync_edit_actions()
         self._sync_button()
+        self._sync_format_buttons()
         self.refresh_ai_actions()
         if changed and notify:
             self.viewChanged.emit(view)
@@ -554,7 +557,13 @@ class MarkdownPreviewEditor(QWidget):
 
     def apply_theme(self):
         self.live.apply_theme()
-        self.highlighter.retheme()      # 排版视图（含淡化的标记）跟着换色
+        md = self.text()
+        self._rich_doc = build_document(md, font=self.editor.font())
+        self._rich_doc.setParent(self.editor)
+        if not self.is_source():
+            self.editor.blockSignals(True)
+            self.editor.setDocument(self._rich_doc)
+            self.editor.blockSignals(False)
         self._sync_button()
 
     # ---------------- AI ----------------
@@ -564,7 +573,6 @@ class MarkdownPreviewEditor(QWidget):
             fn(text, level)
 
     def _show_ai_menu(self):
-        """✨ 主按钮：向宿主要动作菜单并在按钮下方弹出（TA-3 / TA-23）。"""
         if not self._ai_ready:
             self._toast("文字助手不可用", "warn")
             return
@@ -578,19 +586,13 @@ class MarkdownPreviewEditor(QWidget):
             menu.deleteLater()
             return
         items = [(a.text(), a.data(), a.toolTip() or a.text())
-                for a in acts if isinstance(a, QAction)
-                and not a.isSeparator() and a.menu() is None]
-        self._sync_ai_bar(items)      # 顺手把同一份动作摆上 AI 工具栏（TA-25）
+                 for a in acts if isinstance(a, QAction)
+                 and not a.isSeparator() and a.menu() is None]
+        self._sync_ai_bar(items)
         menu.exec_(self.ai_btn.mapToGlobal(QPoint(0, self.ai_btn.height() + 4)))
         menu.deleteLater()
 
     def refresh_ai_actions(self):
-        """按当前文本面重建 AI 工具栏（首屏 / 切视图 / 改设置时调用）。
-
-        只经 `ctx.text_actions_for()` **查询**动作，不造菜单、不发起请求；
-        宿主没注入这个窄接口时保留已有按钮，等用户点 ✨ 由 `_show_ai_menu()`
-        按菜单生成。这样首屏就有工具带，又不会让菜单工厂被调用两次。
-        """
         if not self._ai_ready or not self.isVisible():
             return
         getter = getattr(self._ctx, "text_actions_for", None)
@@ -606,12 +608,6 @@ class MarkdownPreviewEditor(QWidget):
         ])
 
     def _sync_ai_bar(self, items):
-        """items = [(label, action_id, tooltip)]；按钮只存 id，不持有菜单 QAction。
-
-        菜单用完即回收，按钮点击时再向宿主要一张新菜单，按 id 找到对应动作后
-        `emit` 它的 `triggered`，走菜单自己的 `on_pick → AssistHost.run`。
-        取文与选区因此始终发生在点击那一刻，不会用到建栏时的旧快照（TA-25）。
-        """
         for act in self._ai_dynamic:
             self.ai_bar.removeAction(act)
             act.deleteLater()
@@ -637,54 +633,109 @@ class MarkdownPreviewEditor(QWidget):
         try:
             for a in menu.actions():
                 if isinstance(a, QAction) and a.data() == aid:
-                    menu.triggered.emit(a)   # on_pick → AssistHost.run(surface, id)
+                    menu.triggered.emit(a)
                     return
             self._toast("这个动作当前不可用，请从 ✨ 菜单里重新选", "warn")
         finally:
             menu.deleteLater()
 
     def apply_text(self, text, mode, surface):
-        """把 AI 结果写回 editor；三种模式都由动作声明决定（TA-19 / TA-23）。"""
+        """AI 结果（Markdown）按 mode 写回当前视图的文档（TA-28）。"""
         if not self._doc_key:
             return False
-        ed = self.editor
+        doc = self._source_doc if self.is_source() else self._rich_doc
+        cur = QTextCursor(doc)
+
         if mode == MODE_REPLACE:
             if surface._scope == "selection" and surface._sel is not None:
-                QTextCursor(surface._sel).insertText(text)
+                a = max(0, min(surface._sel.selectionStart(), doc.characterCount() - 1))
+                b = max(a, min(surface._sel.selectionEnd(), doc.characterCount() - 1))
+                cur.setPosition(a)
+                cur.setPosition(b, QTextCursor.KeepAnchor)
             elif surface._scope == "paragraph" and surface._blk is not None:
-                QTextCursor(surface._blk).insertText(text)
+                a = max(0, min(surface._blk.selectionStart(), doc.characterCount() - 1))
+                b = max(a, min(surface._blk.selectionEnd(), doc.characterCount() - 1))
+                cur.setPosition(a)
+                cur.setPosition(b, QTextCursor.KeepAnchor)
             else:
-                cur = QTextCursor(ed.document())
                 cur.select(QTextCursor.Document)
+            if self.is_source():
+                cur.beginEditBlock()
                 cur.insertText(text)
+                cur.endEditBlock()
+            else:
+                self._insert_parsed(cur, text)
         elif mode == MODE_INSERT:
-            insert_block_text(ed, text)
+            if self.is_source():
+                self._insert_source_block(cur, text)
+            else:
+                self._insert_parsed(cur, text)
         elif mode == MODE_APPEND:
-            body = ed.toPlainText()
+            body = self.text()
             sep = "" if not body.strip() or body.endswith("\n") else "\n\n"
-            cur = QTextCursor(ed.document())
             cur.movePosition(QTextCursor.End)
-            cur.insertText(sep + text.strip() + "\n")
-            ed.setTextCursor(cur)
+            if self.is_source():
+                cur.beginEditBlock()
+                cur.insertText(sep + text.strip() + "\n")
+                cur.endEditBlock()
+            else:
+                self._insert_parsed(cur, sep + text.strip() + "\n")
         else:
             return False
 
+        # 写回用的是独立 QTextCursor，必须把结果位置同步回编辑器可见光标，
+        # 否则采纳后光标留在原处（APPEND 尤其明显，TA-19）
+        if self.editor.document() is doc:
+            end = cur.position()
+            visible = self.editor.textCursor()
+            visible.setPosition(min(end, doc.characterCount() - 1))
+            self.editor.setTextCursor(visible)
+
         surface._sel = None
         surface._blk = None
-        # 采纳是「用户点了确认」，对照视图要立刻跟上，不等击键防抖（TA-24）
         if self._view == self.VIEW_SPLIT:
             self._live_timer.stop()
             self._render_live()
         self.aiApplied.emit()
         return True
 
+    def _insert_parsed(self, cur, md):
+        apply_markdown(cur, md, font=self.editor.font())
+
+    def _insert_source_block(self, cur, text):
+        cur.beginEditBlock()
+        try:
+            if cur.block().length() > 1:
+                cur.insertText("\n")
+            cur.insertText(text)
+            if not text.endswith("\n"):
+                cur.insertText("\n")
+        finally:
+            cur.endEditBlock()
+
+    def _insert_markdown_chunk(self, chunk):
+        """图片 sink 插入 Markdown：主视图解析成占位块，源码视图插原文。"""
+        cur = self.editor.textCursor()
+        if self.is_source():
+            self._insert_source_block(cur, chunk)
+        else:
+            body = cur.block().text()
+            pos = cur.positionInBlock()
+            head, tail = body[:pos].strip(), body[pos:].strip()
+            md = ("\n\n" if head else "") + chunk + ("\n\n" if tail else "\n")
+            self._insert_parsed(cur, md)
+        self.editor.setFocus()
+
     # ---------------- 编辑工具 / 回退 ----------------
     def _format(self, kind):
-        """用 QTextCursor 改源码：一次成形、一次可撤销、不清空文档（TA-12）。
+        if self.is_source():
+            self._format_source(kind)
+        else:
+            self._format_rich(kind)
+        self._sync_format_buttons()
 
-        v3.69：排版视图本身可写，插进去的 `**` / `## ` 由高亮器立刻变成格式，
-        不再需要「先切到编辑态」。`toPlainText()` 仍是用户自己的 Markdown。
-        """
+    def _format_source(self, kind):
+        """源码视图仍按老办法插 Markdown 标记（一次可撤）。"""
         ed = self.editor
         cur = ed.textCursor()
         cur.beginEditBlock()
@@ -701,12 +752,150 @@ class MarkdownPreviewEditor(QWidget):
                     ed.setTextCursor(cur)
             elif kind in _PREFIX:
                 self._prefix_lines(cur, _PREFIX[kind])
+            elif kind == "para":
+                self._prefix_lines(cur, "", strip=True)
         finally:
             cur.endEditBlock()
         ed.setFocus()
 
-    def _prefix_lines(self, cur, prefix):
-        """给选区覆盖到的每一行加前缀；从后往前插，避免位置偏移。"""
+    def _format_rich(self, kind):
+        """主视图直接改语义属性；序列化时才变成 Markdown 标记（APP-R22）。"""
+        ed = self.editor
+        cur = ed.textCursor()
+        st = DocStyle.from_theme(ed.font())
+        cur.beginEditBlock()
+        try:
+            if kind == "bold":
+                self._toggle_char(cur, M_BOLD, bold=True)
+            elif kind == "italic":
+                self._toggle_char(cur, M_ITALIC, italic=True)
+            elif kind == "code":
+                self._toggle_char(cur, M_CODE, font=CODE_FONT, bg=st.inline_bg)
+            elif kind == "link":
+                self._toggle_char(cur, M_LINK, link="https://",
+                                  fg=st.primary, underline=True)
+            elif kind == "heading":
+                self._set_block(cur, KIND_HEAD, level=2)
+            elif kind == "quote":
+                self._set_block(cur, KIND_QUOTE)
+            elif kind in ("ulist", "olist"):
+                lf = QTextListFormat()
+                lf.setStyle(QTextListFormat.ListDecimal if kind == "olist"
+                            else QTextListFormat.ListDisc)
+                lf.setIndent(1)
+                if cur.currentList() is None:
+                    cur.createList(lf)
+                self._set_block(cur, KIND_LIST,
+                                list_index=1 if kind == "olist" else 0,
+                                indent=0)
+            elif kind == "para":
+                self._clear_block(cur, st)
+        finally:
+            cur.endEditBlock()
+        ed.setFocus()
+
+    def _toggle_char(self, cur, bit, bold=False, italic=False,
+                     font=None, bg=None, fg=None, underline=False, link=""):
+        """行内格式开关：已带该位就去掉，未带就加上（APP-R23）。"""
+        fmt = cur.charFormat() if cur.hasSelection() else QTextCharFormat()
+        raw = fmt.property(_PROP_MARKS)
+        marks = int(raw or 0) if raw is not None else 0
+        on = not bool(marks & bit)
+        marks = (marks | bit) if on else (marks & ~bit)
+        new = QTextCharFormat(fmt)
+        new.setProperty(_PROP_MARKS, marks)
+        if bit & M_BOLD:
+            new.setFontWeight(QFont.Bold if on else QFont.Normal)
+        if bit & M_ITALIC:
+            new.setFontItalic(on)
+        if bit & M_STRIKE:
+            new.setFontStrikeOut(on)
+        if bit & M_CODE:
+            if on:
+                new.setFontFamily(font or CODE_FONT)
+                if bg is not None:
+                    new.setBackground(bg)
+            else:
+                new.clearBackground()
+        if bit & M_LINK:
+            new.setAnchor(on)
+            new.setFontUnderline(underline and on)
+            if on and link:
+                new.setAnchorHref(link)
+                new.setProperty(_PROP_LINK, link)
+            else:
+                new.setProperty(_PROP_LINK, "")
+        if fg is not None:
+            if on:
+                new.setForeground(fg)
+        if cur.hasSelection():
+            cur.mergeCharFormat(new)
+        else:
+            cur.setCharFormat(new)
+
+    def _set_block(self, cur, kind, **props):
+        if cur.currentList() is not None and kind not in (KIND_LIST, KIND_TASK):
+            cur.currentList().remove(cur.block())
+        bf = cur.blockFormat()
+        bf.setProperty(_PROP_KIND, int(kind))
+        bf.setLeftMargin(20 if kind == KIND_QUOTE else 0)
+        for key, value in props.items():
+            bf.setProperty(globals()[f"_PROP_{key.upper()}"], value)
+        cur.setBlockFormat(bf)
+        self._apply_block_style(cur, kind, props)
+
+    def _apply_block_style(self, cur, kind, props):
+        """标题字号等可见样式；设在整块上，但不写进行内语义位。"""
+        st = DocStyle.from_theme(self.editor.font())
+        f = QTextCharFormat()
+        if kind == KIND_HEAD:
+            level = int(props.get("level", 1))
+            scale = (1.70, 1.45, 1.25, 1.12, 1.0, 1.0)[max(0, min(5, level - 1))]
+            f.setFontWeight(QFont.Bold)
+            f.setFontPointSize(st.base_pt * scale)
+            f.setForeground(st.text)
+        elif kind == KIND_QUOTE:
+            f.setForeground(st.sub)
+        elif kind == KIND_CODE:
+            f.setFontFamily(CODE_FONT)
+            f.setBackground(st.code_bg)
+            f.setForeground(st.code_text)
+        else:
+            f.setFontPointSize(st.base_pt)
+            f.setFontWeight(QFont.Normal)
+            f.setForeground(st.text)
+        self._merge_block_char(cur, f)
+
+    def _merge_block_char(self, cur, fmt):
+        """给光标所在块整体套字符格式，并保留原光标位置。"""
+        pos = cur.position()
+        block = cur.block()
+        start, end = block.position(), block.position() + block.length() - 1
+        if end > start:
+            cur.setPosition(start)
+            cur.setPosition(end, QTextCursor.KeepAnchor)
+            cur.mergeCharFormat(fmt)
+            cur.clearSelection()
+        cur.setPosition(min(pos, end))
+
+    def _clear_block(self, cur, st):
+        """「正文」动作：标题 / 引用 / 列表清回普通段落（APP-R23）。"""
+        if cur.currentList() is not None:
+            cur.currentList().remove(cur.block())
+        bf = cur.blockFormat()
+        bf.setProperty(_PROP_KIND, int(KIND_PARA))
+        bf.setLeftMargin(0)
+        for prop in (_PROP_LEVEL, _PROP_LIST_INDEX, _PROP_INDENT):
+            bf.setProperty(prop, 0)
+        cur.setBlockFormat(bf)
+        f = QTextCharFormat()
+        f.setFontPointSize(st.base_pt)
+        f.setFontWeight(QFont.Normal)
+        f.setForeground(st.text)
+        self._merge_block_char(cur, f)
+
+    def _prefix_lines(self, cur, prefix, strip=False):
+        """给选区覆盖到的每一行加前缀 / 清前缀；从后往前插，避免位置偏移。"""
         doc = self.editor.document()
         first = doc.findBlock(cur.selectionStart())
         last = doc.findBlock(cur.selectionEnd())
@@ -718,44 +907,191 @@ class MarkdownPreviewEditor(QWidget):
                 break
             b = b.next()
         for c in reversed(blocks):
-            c.insertText(prefix)
+            c.select(QTextCursor.BlockUnderCursor)
+            text = c.selectedText().rstrip("\n")
+            if strip:
+                for old in ("## ", "# ", "- ", "1. ", "> "):
+                    if text.startswith(old):
+                        text = text[len(old):]
+                        break
+                txt = text
+            else:
+                txt = prefix + text
+            c.insertText(txt)
 
     def _revert(self):
-        """还原到打开这条时的原文；用 insertText 保留撤销栈，可再撤销回来。"""
-        md = self.editor.toPlainText()
+        """还原到打开这条时的原文；用片段插入保留撤销栈，可再撤销回来。"""
+        md = self.text()
         if md == self._snapshot:
             return
-        cur = QTextCursor(self.editor.document())
+        doc = self._source_doc if self.is_source() else self._rich_doc
+        cur = QTextCursor(doc)
         cur.select(QTextCursor.Document)
-        cur.insertText(self._snapshot)
+        if self.is_source():
+            cur.insertText(self._snapshot)
+        else:
+            from .md_document import markdown_fragment
+            cur.insertFragment(markdown_fragment(self._snapshot,
+                                                 font=self.editor.font()))
         self.editor.setTextCursor(cur)
         self.editor.setFocus()
 
+    def _sync_format_buttons(self):
+        """光标处格式 → 行内按钮按下态（替代 Typora 的「标记显隐」，§13.3）。"""
+        if self.is_source() or not hasattr(self, "_format_actions"):
+            for key in ("bold", "italic", "code", "link"):
+                act = self._format_actions.get(key)
+                if act is not None:
+                    act.setChecked(False)
+            return
+        cur = self.editor.textCursor()
+        raw = cur.charFormat().property(_PROP_MARKS)
+        marks = int(raw or 0) if raw is not None else 0
+        for key, bit in (("bold", M_BOLD), ("italic", M_ITALIC),
+                         ("code", M_CODE), ("link", M_LINK)):
+            act = self._format_actions.get(key)
+            if act is not None:
+                act.setChecked(bool(marks & bit))
+
+    # ---------------- 打字即排版（APP-R23 / §13.4） ----------------
+    def _key_before(self, e):
+        """Tab / Shift+Tab 在列表里升降级；返回 True 表示消费掉。"""
+        if self.is_source() or e.key() not in (Qt.Key_Tab, Qt.Key_Backtab):
+            return False
+        cur = self.editor.textCursor()
+        if cur.currentList() is None:
+            return False
+        bf = cur.blockFormat()
+        raw = bf.property(_PROP_INDENT)
+        cur_indent = int(raw or 0) if raw is not None else 0
+        new_indent = max(0, cur_indent + (1 if e.key() == Qt.Key_Tab else -1))
+        if new_indent == cur_indent:
+            return True
+        cur.beginEditBlock()
+        bf.setProperty(_PROP_INDENT, new_indent)
+        bf.setLeftMargin(16 + new_indent * 16)
+        cur.setBlockFormat(bf)
+        cur.endEditBlock()
+        return True
+
+    def _key_after(self, e):
+        """字符已落盘后检查：行首触发符 → 块类型；列表回车 → 续接 / 退出。"""
+        if self.is_source():
+            return
+        if e.key() in (Qt.Key_Space, Qt.Key_Enter, Qt.Key_Return):
+            self._apply_trigger(space=(e.key() == Qt.Key_Space))
+
+    def _apply_trigger(self, space=False):
+        cur = self.editor.textCursor()
+        if cur.hasSelection():
+            return
+        block = cur.block()
+        text = block.text()
+        if not text.strip():
+            return
+        kind = int(block.blockFormat().property(_PROP_KIND) or 0)
+        if space:
+            # 只有整行恰好是触发符 + 空格才转换（正文中间的 `#` 永不触发）
+            for prefix, target, props in _SPACE_TRIGGERS:
+                if text == prefix + " ":
+                    self._convert_block(block, target, props)
+                    return
+            if text == "- [ ] " or text == "- [x] ":
+                self._convert_block(block, KIND_TASK,
+                                    {"checked": text[3] == "x", "indent": 0})
+        else:
+            # 回车后基类已建新块、光标在新块：要看的是**上一个块**的内容。
+            prev = block.previous()
+            if not prev.isValid():
+                return
+            prev_text = prev.text().strip()
+            prev_kind = int(prev.blockFormat().property(_PROP_KIND) or 0)
+            if prev_text in ("```", "~~~") and prev_kind == KIND_PARA:
+                self._convert_block(prev, KIND_CODE, {"lang": ""})
+                return
+            if prev_text in ("---", "***", "___") and prev_kind == KIND_PARA:
+                self._convert_block(prev, KIND_HR, {})
+                return
+            # 列表续接（新块继承了列表格式，补语义属性；空项则退出）
+            if prev_kind in (KIND_LIST, KIND_TASK) and cur.currentList() is not None:
+                self._handle_list_enter(cur, prev_kind, prev.text())
+
+    def _convert_block(self, block, kind, props):
+        """把当前块换成目标块语义；删除触发字符，一次可撤销。"""
+        doc = self.editor.document()
+        cur = QTextCursor(doc)
+        cur.setPosition(block.position())
+        cur.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+        cur.beginEditBlock()
+        cur.removeSelectedText()
+        if kind in (KIND_LIST, KIND_TASK):
+            # 触发符转列表必须真建 QTextList，否则只有语义位、看不到项目符号
+            lf = QTextListFormat()
+            ordered = int(props.get("list_index", 0) or 0) > 0
+            lf.setStyle(QTextListFormat.ListDecimal if ordered
+                        else QTextListFormat.ListDisc)
+            lf.setIndent(1)
+            cur.createList(lf)
+        self._set_block(cur, kind, **props)
+        if kind == KIND_TASK:
+            st = DocStyle.from_theme(self.editor.font())
+            cur.insertText("☐ ", _char_format_for_box(st))
+        cur.endEditBlock()
+        self.editor.setTextCursor(cur)
+
+    def _handle_list_enter(self, cur, kind, text):
+        """回车后 QTextEdit 已复制了块格式；空项退出列表，否则补语义与任务框。"""
+        block = cur.block()
+        if not block.text():
+            # 空列表项再回车 = 退出列表（APP-R23）
+            if cur.currentList() is not None:
+                cur.currentList().remove(block)
+            bf = block.blockFormat()
+            bf.setProperty(_PROP_KIND, int(KIND_PARA))
+            bf.setProperty(_PROP_LIST_INDEX, 0)
+            bf.setProperty(_PROP_INDENT, 0)
+            cur.setBlockFormat(bf)
+            self._merge_block_char(cur, QTextCharFormat())
+            return
+        bf = block.blockFormat()
+        raw = bf.property(_PROP_INDENT)
+        indent = int(raw or 0) if raw is not None else 0
+        bf.setProperty(_PROP_INDENT, indent)
+        bf.setProperty(_PROP_KIND, int(kind))
+        if kind == KIND_TASK:
+            bf.setProperty(_PROP_CHECKED, False)
+        else:
+            idx = bf.property(_PROP_LIST_INDEX)
+            bf.setProperty(_PROP_LIST_INDEX, int(idx or 1) + 1)
+        cur.setBlockFormat(bf)
+        if kind == KIND_TASK and text.lstrip().startswith("☐"):
+            st = DocStyle.from_theme(self.editor.font())
+            cur.insertText("☐ ", _char_format_for_box(st))
+
+    # ---------------- 内部 ----------------
     def _sync_edit_actions(self):
-        """三视图都可写：格式工具恒可用，撤销 / 重做看文档状态（APP-R22）。"""
+        """三视图都可写：格式工具恒可用，撤销 / 重做看当前文档状态。"""
         for act in self._format_actions.values():
             act.setEnabled(True)
         self.undo_act.setEnabled(self.editor.document().isUndoAvailable())
         self.redo_act.setEnabled(self.editor.document().isRedoAvailable())
         self.revert_act.setEnabled(True)
 
-    # ---------------- 内部 ----------------
     def _bump_revision(self):
         self._rev += 1
 
     def _on_editor_changed(self):
-        md = self.editor.toPlainText()
+        md = self.text()
         if self._view == self.VIEW_SPLIT:
-            # 首击立即给一次反馈，连续击键由 timer 收尾（每 300ms 最多一次重渲染）
             if not self._live_timer.isActive():
                 self._render_live()
             self._live_timer.start()
-        # 排版视图不需要重渲染：QSyntaxHighlighter 随文档改动自己重画（APP-R22）
         self._sync_empty(md)
+        self._sync_format_buttons()
 
     def _render_live(self):
         if self._view == self.VIEW_SPLIT:
-            self.live.set_markdown(self.editor.toPlainText())
+            self.live.set_markdown(self.text())
 
     def _apply_live_visibility(self, render=True):
         show = self._view == self.VIEW_SPLIT
@@ -783,20 +1119,26 @@ class MarkdownPreviewEditor(QWidget):
             self.viewChanged.emit(self._view)
 
     def _sync_button(self):
-        # 影子按钮（应用别名 / 旧自检用）：排版视图点它去源码，反之回排版
         p = self.is_preview()
         self.mode_btn.setText("源码" if p else "排版")
         self.mode_btn.setToolTip(
-            "查看 Markdown 源文件（排版视图里也能直接写）" if p
-            else "回到排版视图，格式随 Markdown 语义即时生效")
+            "查看 Markdown 源文件（主视图里也能直接写）" if p
+            else "回到所见即所得主视图")
         color = theme.tokens().get("text", "#222222")
         self.mode_btn.setIcon(_mode_icon("edit" if p else "view", color))
 
     # ---------------- Qt 事件 ----------------
     def showEvent(self, e):
         super().showEvent(e)
-        self._prime_timer.start(0)   # 首屏就按应用动作摆好 AI 工具栏
+        self._prime_timer.start(0)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._sync_orientation()
+
+
+def _char_format_for_box(st):
+    f = QTextCharFormat()
+    f.setForeground(st.primary)
+    f.setProperty(_PROP_MARKS, 0)
+    return f
