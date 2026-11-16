@@ -3039,6 +3039,8 @@ def _type(w, text):
 
 def test_md_trigger_conversion():
     """APP-R23：行首 `#`/`-`/`>` 触发符即时转换，Ctrl+Z 一步回到原文。"""
+    from PyQt5.QtGui import (QFont, QInputMethodEvent, QTextCursor,
+                             QTextFormat)
     from app.ui.md_editor import MarkdownPreviewEditor
     w = MarkdownPreviewEditor()
     w.show()
@@ -3046,9 +3048,27 @@ def test_md_trigger_conversion():
     try:
         w.set_text("", key="n1")
         _type(w, "# 标题")
-        assert w.text() == "# 标题" and w.editor.document().firstBlock().text() == "标题"
+        b = w.editor.document().firstBlock()
+        assert w.text() == "# 标题" and b.text() == "标题"
+        # 真正变成标题样式：后输入的正文继承字号 + 加粗，而不是只改语义属性。
+        c = QTextCursor(b)
+        c.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor)
+        assert c.charFormat().fontWeight() >= QFont.Bold, "标题正文没有加粗"
+        assert c.charFormat().fontPointSize() > w.editor.font().pointSizeF(), \
+            "标题正文没有放大"
         w.editor.undo()
         assert w.text() == "# ", "转换一步可撤，回到原始字符"
+
+        # 中文输入法整段上屏：没有独立的空格 keyPressEvent，也必须转换且不吞正文。
+        w.set_text("", key="n1")
+        ev = QInputMethodEvent()
+        ev.setCommitString("# 输入法标题")
+        w.editor.inputMethodEvent(ev)
+        b = w.editor.document().firstBlock()
+        assert b.text() == "输入法标题", b.text()
+        assert int(b.blockFormat().property(QTextFormat.UserProperty + 1) or 0) == 1
+        assert int(b.blockFormat().property(QTextFormat.UserProperty + 2) or 0) == 1
+        assert w.text() == "# 输入法标题", w.text()
 
         w.set_text("", key="n1")
         _type(w, "- 项目")

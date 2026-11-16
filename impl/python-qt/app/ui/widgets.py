@@ -1753,6 +1753,7 @@ class MediaTextEdit(QTextEdit):
         self._markdown_inserter = None
         self._key_before = None
         self._key_after = None
+        self._im_after = None
         self._ghost = ""
         self._ghost_hint = ""
         self._ghost_color = None
@@ -1844,21 +1845,33 @@ class MediaTextEdit(QTextEdit):
         """v4.0：`fn(md)` 把 Markdown 片段解析成富文本插入（主视图图片 sink 用）。"""
         self._markdown_inserter = fn
 
+    @staticmethod
+    def _make_hook(fn):
+        """弱引用持有宿主，避免控件 ↔ 宿主引用环在 Qt 析构时随机段错误。"""
+        import weakref
+        if fn is None:
+            return None
+        if getattr(fn, "__self__", None) is not None:
+            return (weakref.ref(fn.__self__), fn.__func__)
+        return (None, fn)
+
     def set_key_hooks(self, before=None, after=None):
         """v4.0（APP-R23）：打字即转换的两个窄钩子。
 
         `before(key_event) -> bool`：返回 True 表示已消费（如列表里的 Tab）；
         `after(key_event)`：在基类正常插入字符后调用，负责行首触发符检测。
         钩子只在宿主显式装入时生效，本控件自身不认识 Markdown 语义。
-
-        用弱引用持有宿主：bound method 会让控件反向强引用宿主，宿主又持有控件，
-        引用环在 GC 与 Qt 父子树析构交错时会随机段错误（自检里 60+ 组后才崩）。
         """
-        import weakref
-        self._key_before = (weakref.ref(before.__self__), before.__func__) \
-            if getattr(before, "__self__", None) is not None else (None, before)
-        self._key_after = (weakref.ref(after.__self__), after.__func__) \
-            if getattr(after, "__self__", None) is not None else (None, after)
+        self._key_before = self._make_hook(before)
+        self._key_after = self._make_hook(after)
+
+    def set_input_method_hook(self, after=None):
+        """v4.0：中文输入法整段上屏后也走一次触发符检测。
+
+        中文输入法可能把 `# 标题` 当一次 commit 送来，此时根本没有独立的
+        空格 keyPressEvent；只盯按键会让行首标记永远不转换。
+        """
+        self._im_after = self._make_hook(after)
 
     def _call_key_hook(self, hook, e):
         if hook is None:
@@ -1876,6 +1889,11 @@ class MediaTextEdit(QTextEdit):
             return
         super().keyPressEvent(e)
         self._call_key_hook(self._key_after, e)
+
+    def inputMethodEvent(self, e):
+        super().inputMethodEvent(e)
+        if e.commitString():
+            self._call_key_hook(self._im_after, e)
 
     # ---------------- 插入 ----------------
     def insert_image_markdown(self, chunk: str):

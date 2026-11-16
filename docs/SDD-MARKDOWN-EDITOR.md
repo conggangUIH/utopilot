@@ -389,8 +389,10 @@ Typora 语法面 = CommonMark + GFM + 扩展（官方 Markdown Reference；
 ### 13.4 触发式转换机制设计（APP-R23 本期实现）
 
 **挂接点**：`MediaTextEdit.keyPressEvent` —— 先 `super()` 让字符正常落盘，再检查光标所在块；
-匹配则在一次 `beginEditBlock` 内删触发字符 + 套块格式，并 `joinPreviousEditBlock()`
-与刚才的击键合并成**一步撤销**。仅主视图生效（源码视图永不转换）。
+匹配则在一次 `beginEditBlock` 内删触发字符 + 套块格式。另挂 `inputMethodEvent`：
+中文输入法可能把「触发符 + 空格 + 正文」（如 `# 标题`）一次 commit 上屏，没有独立的
+空格 keyPressEvent；这条路径用 `startswith` 认行首触发符，**只删触发符、保留已上屏正文**。
+两条路径共用 `MarkdownPreviewEditor._apply_trigger()`。仅主视图生效（源码视图永不转换）。
 
 **触发集**（全部要求：无选区、触发符位于行首即其前无其他字符）：
 
@@ -429,7 +431,8 @@ Typora 语法面 = CommonMark + GFM + 扩展（官方 Markdown Reference；
 ### 13.5 验收
 
 `tests/check_apps.py [30]` 组在 §12.4 基础上追加：
-行首 `#`+空格 → 块为 H1 且正文无 `#`；`Ctrl+Z` 一步回 `# ` 原文；
+行首 `#`+空格 → 块为 H1 且正文无 `#`，后输入的文字继承标题字号 / 加粗；
+输入法整段上屏 `# 标题` 也转 H1 且不吞正文；`Ctrl+Z` 一步回 `# ` 原文；
 列表回车续接 / 空项退出 / `Tab` 层级 ±1 且序列化缩进正确；
 「正文」按钮把 H2 清回段落；已加粗选区再点 B 取消；
 Setext 读入为标题、落盘为 ATX；源码视图里敲触发符不转换。

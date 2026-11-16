@@ -244,6 +244,7 @@ class MarkdownPreviewEditor(QWidget):
         self._live_timer.timeout.connect(self._render_live)
 
         self.editor.set_key_hooks(self._key_before, self._key_after)
+        self.editor.set_input_method_hook(self._input_after)
 
         self._sync_view(emit=False)
         self._apply_live_visibility(render=False)
@@ -864,10 +865,17 @@ class MarkdownPreviewEditor(QWidget):
             f.setFontPointSize(st.base_pt)
             f.setFontWeight(QFont.Normal)
             f.setForeground(st.text)
+        # 标题的视觉加粗 / 代码块的等宽字体都是块语义带来的样式，不是行内标记；
+        # 显式写 0 防止序列化回退把它误写成 `# **标题**` 或 `` `code` ``。
+        f.setProperty(_PROP_MARKS, 0)
         self._merge_block_char(cur, f)
 
     def _merge_block_char(self, cur, fmt):
-        """给光标所在块整体套字符格式，并保留原光标位置。"""
+        """给光标所在块整体套字符格式，并保留原光标位置。
+
+        空块也要把格式留在光标上：触发符刚被删掉时块里还没有正文，
+        若只 merge 已有字符，随后输入的文字会退回默认字号（标题看起来没转换）。
+        """
         pos = cur.position()
         block = cur.block()
         start, end = block.position(), block.position() + block.length() - 1
@@ -876,7 +884,9 @@ class MarkdownPreviewEditor(QWidget):
             cur.setPosition(end, QTextCursor.KeepAnchor)
             cur.mergeCharFormat(fmt)
             cur.clearSelection()
-        cur.setPosition(min(pos, end))
+        target = min(pos, end)
+        cur.setPosition(target)
+        cur.setCharFormat(fmt)
 
     def _clear_block(self, cur, st):
         """「正文」动作：标题 / 引用 / 列表清回普通段落（APP-R23）。"""
@@ -981,6 +991,12 @@ class MarkdownPreviewEditor(QWidget):
         if e.key() in (Qt.Key_Space, Qt.Key_Enter, Qt.Key_Return):
             self._apply_trigger(space=(e.key() == Qt.Key_Space))
 
+    def _input_after(self, e):
+        """输入法整段上屏（如 `# 标题`）也按空格触发处理，并保留已上屏正文。"""
+        if self.is_source():
+            return
+        self._apply_trigger(space=True)
+
     def _apply_trigger(self, space=False):
         cur = self.editor.textCursor()
         if cur.hasSelection():
@@ -991,14 +1007,21 @@ class MarkdownPreviewEditor(QWidget):
             return
         kind = int(block.blockFormat().property(_PROP_KIND) or 0)
         if space:
-            # 只有整行恰好是触发符 + 空格才转换（正文中间的 `#` 永不触发）
+            # 只认块首「触发符 + 空格」，正文中间的 `#` 永不触发。
+            # 用 startswith 而不是 == ：中文输入法可能把 `# 标题` 一次提交，
+            # 这时触发符后面已经有正文了，不能把它一起吃掉。
             for prefix, target, props in _SPACE_TRIGGERS:
-                if text == prefix + " ":
-                    self._convert_block(block, target, props)
+                token = prefix + " "
+                if text.startswith(token):
+                    self._convert_block(block, target, props,
+                                        prefix_len=len(token))
                     return
-            if text == "- [ ] " or text == "- [x] ":
-                self._convert_block(block, KIND_TASK,
-                                    {"checked": text[3] == "x", "indent": 0})
+            for token in ("- [ ] ", "- [x] "):
+                if text.startswith(token):
+                    self._convert_block(block, KIND_TASK,
+                                        {"checked": token[3] == "x", "indent": 0},
+                                        prefix_len=len(token))
+                    return
         else:
             # 回车后基类已建新块、光标在新块：要看的是**上一个块**的内容。
             prev = block.previous()
@@ -1016,12 +1039,20 @@ class MarkdownPreviewEditor(QWidget):
             if prev_kind in (KIND_LIST, KIND_TASK) and cur.currentList() is not None:
                 self._handle_list_enter(cur, prev_kind, prev.text())
 
-    def _convert_block(self, block, kind, props):
-        """把当前块换成目标块语义；删除触发字符，一次可撤销。"""
+    def _convert_block(self, block, kind, props, prefix_len=None):
+        """把当前块换成目标块语义；只删触发符，一次可撤销。
+
+        `prefix_len=None` 用于回车触发的围栏 / 分割线（整行就是标记，要清空）；
+        传数字时只吃掉行首触发符，后面的正文原样保留（输入法整段上屏场景）。
+        """
         doc = self.editor.document()
         cur = QTextCursor(doc)
         cur.setPosition(block.position())
-        cur.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+        if prefix_len is None:
+            cur.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+        else:
+            cur.setPosition(block.position() + prefix_len,
+                            QTextCursor.KeepAnchor)
         cur.beginEditBlock()
         cur.removeSelectedText()
         if kind in (KIND_LIST, KIND_TASK):
