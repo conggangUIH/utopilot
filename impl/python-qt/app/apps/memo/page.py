@@ -151,6 +151,9 @@ class MemoPage(ListDetailPage):
     def apply_settings(self):
         st = self.ctx.settings
         self._save_timer.setInterval(max(300, int(st.get("autosave_ms", 800) or 800)))
+        # 同屏预览必须在 early return 之前应用（APP-R18 / AS-2）
+        self.body.set_live_preview(bool(st.get("live_preview", True)))
+        self.body.refresh_ai_actions()
         # 构造期定一次态（refresh 可能已经选中第一条，不能用 _cur_id 当哨兵），
         # 之后用户手动切过模式就不再被「保存设置」抢回去（MM-12 / APP-R15）。
         if self._mode_applied and self._cur_id:
@@ -267,6 +270,7 @@ class MemoPage(ListDetailPage):
                 surface_id="memo.body",
                 label="备忘正文",
                 actions=MEMO_ACTIONS,
+                variables={"tone": "简短直白", "language": "简体中文"},
                 constraints={
                     "format": "Markdown；一条待办一行，用 - [ ] / - [x] 表示未完成与已完成",
                     "tone": "简短直白，一条只讲一件事",
@@ -274,20 +278,18 @@ class MemoPage(ListDetailPage):
                 },
             ),
         )
-        self.body.modeChanged.connect(self._on_mode_changed)
-        self.body.aiApplied.connect(self._flush)
-        bar.addWidget(self.body.ai_button())
-        bar.addWidget(self.body.mode_button())
+        # 一行接入（APP-R17）：工具条 / AI 文本面 / 图片回落 / 采纳落盘全在控件里，
+        # 页面只把「改了之后怎么办」四个回调交给它。
+        self.body.bind(self._flush, self._touch, self.insert_image,
+                       self._on_mode_changed)
         bar.addStretch(1)
         self.btn_del = QPushButton("删除", editor, objectName="Danger")
         self.btn_del.clicked.connect(self.delete_current)
         bar.addWidget(self.btn_del)
         v.addLayout(bar)
 
-        self.body.set_image_sink(self.insert_image)
         self.body.editor.setPlaceholderText(
             "补充说明、链接、子任务……支持 Markdown；截图可直接粘贴，图片文件可拖进来")
-        self.body.editor.textChanged.connect(self._touch)
         # 别名：保存 / 导出 / 复制仍按老名字取正文（APP-R15）
         self.editor = self.body.editor
         self.preview = self.body.preview
@@ -437,13 +439,12 @@ class MemoPage(ListDetailPage):
         self._save_timer.stop()
         self._dirty = False
         self._cur_id = memo["id"] if memo else ""
-        self.body.set_document_key(self._cur_id)   # revision 的条目部分（TA-11 / TA-23）
         if memo is None:
             self.stack.setCurrentWidget(self.empty_page)
         else:
             self.stack.setCurrentWidget(self.editor_page)
             self.title_edit.setText(memo.get("title") or "")
-            self.body.set_text(memo.get("body") or "")
+            self.body.set_text(memo.get("body") or "", key=self._cur_id)
             self.done_chk.setChecked(bool(memo.get("done")))
             self.prio_btn.setChecked(memo.get("priority") == "high")
             self._update_meta(memo)
@@ -477,8 +478,7 @@ class MemoPage(ListDetailPage):
         self._refresh_row(memo)
         # 正文改动走防抖（不在击键路径重排），落盘时补一次置顶
         self._resort(keep=self._cur_id)
-        if self.body.is_preview():
-            self.preview.set_markdown(body)
+        # 预览刷新由控件统一负责（APP-R18），页面只管落盘
         now = time.time()
         if manual or now - self._last_toast > 3:
             self._last_toast = now

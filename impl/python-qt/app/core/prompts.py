@@ -27,6 +27,7 @@
   出厂动作里目前只有「查错」用它，用户自建动作也可声明。
 """
 import importlib
+import re
 from typing import Any, Dict, List, Optional
 
 CHAT = "chat"
@@ -87,6 +88,31 @@ def fill(text: str, body: str, token: str = "{{input}}") -> str:
     if token in t:
         return t.replace(token, body or "")
     return f"{t}\n\n{body}" if body else t
+
+
+RESERVED_VARIABLES = frozenset({"input", "label", "app_id", "action"})
+
+
+def fill_vars(text: str, variables: Optional[Dict[str, Any]] = None) -> str:
+    """把模板参数填进提示词（TA-26 / APP-R20）。
+
+    只替换 `{{key}}`，且**跳过保留字**——`{{input}}` 必须留给 `fill()` 填正文，
+    否则参数值里恰好带这个占位符时会把正文错填进 system。未提供的变量替换成
+    空串，不把 `{{foo}}` 原样发给模型；模板里没写占位符的变量由
+    `text_ai.render_variable_hint()` 列进 system，两条路互补。
+    """
+    t = text or ""
+    if not t or variables is None:
+        return t
+
+    def _sub(m):
+        key = m.group(1)
+        if key in RESERVED_VARIABLES:
+            return m.group(0)
+        val = variables.get(key, "")
+        return "" if val is None else str(val)
+
+    return re.sub(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", _sub, t)
 
 
 def _blank(item: Dict[str, Any]) -> bool:
@@ -248,7 +274,8 @@ class PromptStore:
         it = self.get(pid)
         return (it or {}).get("system_prompt") or fallback
 
-    def prompt(self, pid: str, body: str) -> Dict[str, str]:
+    def prompt(self, pid: str, body: str,
+               variables: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
         """取一条提示词并填好正文：`{"system": ..., "user": ...}`。
 
         提示词被删 / 文件损坏时退回出厂默认；连出厂都没有才用内联兜底，
@@ -259,11 +286,12 @@ class PromptStore:
             it = next((x for x in self.builtins() if x["id"] == pid), None)
         if it is None:
             return {"system": "", "user": body or ""}
-        user = fill(it.get("user_template"), body)
-        hint = (it.get("output_schema_hint") or "").strip()
+        user = fill(fill_vars(it.get("user_template"), variables), body)
+        hint = fill_vars(it.get("output_schema_hint"), variables).strip()
         if hint:
             user = f"{user}\n\n{hint}"
-        return {"system": (it.get("system_prompt") or "").strip(), "user": user}
+        system = fill_vars(it.get("system_prompt"), variables).strip()
+        return {"system": system, "user": user}
 
     # ---------- 写 ----------
     def save(self, item: Dict[str, Any]) -> Dict[str, Any]:

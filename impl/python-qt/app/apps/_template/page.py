@@ -3,9 +3,9 @@
 改这三处就能变成自己的应用：
 1. `_load` / `_save` —— 存储结构（当前是 [{id,title,body,created_at,updated_at}]）
 2. `_render` —— 列表项显示什么
-3. `MarkdownAI(...)` —— 给正文控件的五项元数据（surface_id / label /
-   constraints / actions / ghost_action）。AI 文本面由控件内建并自注册，
-   **不需要写 `TextSurface` 子类，也不需要 `ai.run`**（APP-R16 / TA-23）。
+3. `MarkdownAI(...)` —— 给正文控件的元数据（surface_id / label / constraints /
+   actions / ghost_action / variables）。AI 文本面、工具带、三视图由控件内建，
+   **不需要写 `TextSurface` 子类、不需要摆按钮、也不需要 `ai.run`**（APP-R16~R20）。
 
 宿主能力只经 `self.ctx` 获取：`ctx.ai` / `ctx.doc()` / `ctx.toast()` / `ctx.open_page()`。
 """
@@ -49,6 +49,9 @@ class AppPage(ListDetailPage):
     def apply_settings(self):
         """设置改完后宿主会调这里，让新值立刻生效（不必重启）。"""
         self._save_timer.setInterval(max(300, int(self.ctx.settings.get("autosave_ms", 800) or 800)))
+        # 同屏预览必须在 early return 之前应用（APP-R18 / AS-2）
+        self.body.set_live_preview(bool(self.ctx.settings.get("live_preview", True)))
+        self.body.refresh_ai_actions()
         # 构造期定一次态；之后用户手动切过模式就不再被「保存设置」抢回去。
         if self._mode_applied and self._cur_id:
             return
@@ -100,23 +103,19 @@ class AppPage(ListDetailPage):
                 surface_id="__APP_ID__.body",
                 label="正文",
                 constraints={"format": "Markdown"},
+                variables={"language": "与原文同语言"},
             ),
         )
-        self.body.modeChanged.connect(self._on_mode_changed)
-        self.body.aiApplied.connect(self._flush)
-        head.insertWidget(1, self.body.ai_button())
+        # 一行接入（APP-R17）：工具条 / AI 文本面 / 图片回落 / 采纳落盘全在控件里，
+        # 页面只把「改了之后怎么办」四个回调交给它。
+        self.body.bind(self._flush, self._touch, None,
+                       self._on_mode_changed)
         self.body.editor.setPlaceholderText("支持 Markdown")
-        self.body.editor.textChanged.connect(self._touch)
         # 别名：保存仍按老名字取正文，换成平台控件不必全页改写
         self.editor = self.body.editor
         self.preview = self.body.preview
         self.body_stack = self.body.stack
         v.addWidget(self.body, 1)
-
-        modes = QHBoxLayout()
-        modes.addWidget(self.body.mode_button())
-        modes.addStretch(1)
-        v.addLayout(modes)
 
         self.stack.addWidget(pane)
 
@@ -169,13 +168,12 @@ class AppPage(ListDetailPage):
         self._save_timer.stop()
         self._dirty = False
         self._cur_id = item["id"] if item else ""
-        self.body.set_document_key(self._cur_id)   # revision 的条目部分（TA-11 / TA-23）
         if item is None:
             self.stack.setCurrentIndex(0)
         else:
             self.stack.setCurrentIndex(1)
             self.title_edit.setText(item.get("title") or "")
-            self.body.set_text(item.get("body") or "")
+            self.body.set_text(item.get("body") or "", key=self._cur_id)
         self._loading = False
 
     # ---------- 编辑 ----------

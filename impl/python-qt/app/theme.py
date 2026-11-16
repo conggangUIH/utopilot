@@ -373,6 +373,9 @@ QToolButton {
 QToolButton:hover { background: $hover; border-color: $primary; color: $primary; }
 QToolButton:pressed { background: $activebg; }
 QToolButton:checked { background: $activebg; color: $primary; }
+QToolBar#MdAiBar QToolButton, QToolBar#MdEditBar QToolButton {
+    padding: 3px 5px; border-radius: 6px;
+}
 QRadioButton { spacing: 8px; }
 QRadioButton::indicator {
     width: 16px; height: 16px; border: 1px solid $border; border-radius: 8px; background: $inputbg;

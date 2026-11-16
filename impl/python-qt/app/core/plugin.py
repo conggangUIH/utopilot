@@ -81,6 +81,7 @@ class AppContext:
     settings: Any = None                      # core.settings.AppSettings（按 app_id 隔离）
     text_ai: Any = None                       # core.text_ai.TextHub（文本 surface 注册表，§19）
     text_menu: Any = None                     # callable(widget, parent) -> QMenu（动作菜单工厂）
+    text_actions: Any = None                  # callable(surface) -> list[TextAction]（TA-25，只列不执行）
     _toast: Optional[Callable[[str, str], None]] = None
     _open_page: Optional[Callable[[str], None]] = None
     _open_app_hub: Optional[Callable[[str, int], None]] = None
@@ -120,6 +121,20 @@ class AppContext:
         if callable(self.text_menu):
             return self.text_menu(widget, parent)
         return None
+
+    def text_actions_for(self, surface):
+        """列出某文本面当前可用的 AI 动作（TA-25，只查询、不发起请求）。
+
+        控件用它建 AI 工具栏；执行仍走 `text_menu_for()` 那张菜单的
+        `triggered` 回调。宿主没注入时返回空列表，控件保留已有的按钮，
+        等用户点 ✨ 时再按菜单生成——自检里的轻量上下文因此不受影响。
+        """
+        if not callable(self.text_actions):
+            return []
+        try:
+            return list(self.text_actions(surface) or [])
+        except Exception:  # noqa: BLE001 - 动作过滤失败不该让控件起不来
+            return []
 
     def open_app_settings(self, part: int = 0):
         """打开**本应用**的管理面板（设置 / 提示词 / 数据）。

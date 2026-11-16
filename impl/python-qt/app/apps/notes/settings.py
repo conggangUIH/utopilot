@@ -31,4 +31,11 @@ DEFAULTS = [
         "default": True,
         "hint": "默认显示渲染后的 Markdown（只读），点「编辑」才进编辑模式；关掉后回到打开即编辑",
     },
+    {
+        "key": "live_preview",
+        "label": "编辑时同屏预览",
+        "type": "bool",
+        "default": True,
+        "hint": "编辑 Markdown 时旁边同步显示渲染结果；关掉后编辑区只剩源码（也可用工具条的「源码」切换）",
+    },
 ]

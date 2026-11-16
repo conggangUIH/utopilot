@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，仓库内唯一实现（PRD §2.1 IM-1；v3.65 起不再保留第二套实现或归档目录）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.66，唯一需求源）。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v3.67，唯一需求源）。 本轮 Markdown 通用编辑器的规格与集成清单见 [`docs/SDD-MARKDOWN-EDITOR.md`](../../docs/SDD-MARKDOWN-EDITOR.md)。
 
 ## 五个无边框窗口
 
@@ -134,7 +134,7 @@ python -m venv .venv
 两个应用共用同一套 AI 能力：笔记「润色 / 摘要 / 续写」，备忘录「提取待办 / 整理归类」；
 结果以流式面板呈现，**点按钮才回写正文**，不会自动覆盖。无模型 / 无密钥时面板直接给出「去配置模型」。
 
-### Markdown 预览编辑控件（v3.64 / APP-R15；v3.66 起内建 AI 文本面 / APP-R16）
+### Markdown 通用编辑控件（v3.64 / APP-R15；v3.66 内建 AI 文本面 / APP-R16；v3.67 同屏实时预览 + 一行接入 / APP-R17、R18）
 
 `app/ui/md_editor.py::MarkdownPreviewEditor` 是三个组件应用（笔记 / 备忘录 / 脚手架模板）共用的正文控件：
 **出厂默认预览**（`core/uikit.MarkdownView` 渲染后的 Markdown，只读），点工具条里带图标的「编辑」按钮
@@ -154,8 +154,19 @@ python -m venv .venv
 `_show_ai_menu` 或自造 AI 按钮。请求仍走 `AssistHost` / `TextAssistant`，控件不新开 AI 链路；
 采纳写回用 `QTextCursor` 保留撤销栈，只发 `aiApplied` 信号让页面 `_flush()` 落盘。
 
-新增应用：
+**v3.67 起编辑态同屏实时预览**（APP-R18）：编辑页是 `QSplitter`——左边（窄栏时为上边）Markdown 源码，
+右边（下边）同一份内容渲染后的只读视图，击键 300ms 防抖刷新；主题切换两处一起重渲染，宽度小于 620px
+自动改上下分栏。Markdown 源码仍是唯一真源，`TextSurface` / 撤销栈 / 图片 / 导出契约逐条不变，
+所以不需要 HTML→Markdown 反向转换。设置项 `live_preview`（默认 `true`）按应用独立存储，可一键收起。
 
+**v3.67 起接入只需两行**（APP-R17）：构造时传 `ctx` + `MarkdownAI`，再
+`body.bind(_flush, _touch, insert_image, _on_mode_changed)`；`body.set_text(md, key=条目id)`
+一次完成换正文与版本号递增。两条工具带（AI 动作 / 三视图 / 常用格式 / 撤销重做还原 / 复制源码）
+由控件内建并自行挂载，应用不摆任何按钮。首屏经 `AppContext.text_actions_for()` 列出动作，
+点击时取一张新菜单并 `emit` 它的 `triggered` 复用 `AssistHost` 执行链；`ctx` 缺失或该应用
+没有 AI 能力时 ✨ 会禁用并说明原因，不会点了没反应。脚手架生成的新应用一出生就带这套能力。
+
+新增应用：
 ```bat
 .venv\Scripts\python.exe tools\scaffold_app.py list
 .venv\Scripts\python.exe tools\scaffold_app.py new reading --name 读书记录 --icon 📚 --order 40

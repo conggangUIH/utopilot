@@ -187,6 +187,7 @@ class MainWindow(FramelessWindow):
             settings=AppSettings(app_id),
             text_ai=self.text_hub,
             text_menu=self.assist.menu_for,
+            text_actions=self.assist.actions_for,
             _toast=self.toast,
             _open_page=lambda p: self.goto(p),
             _open_app_hub=self._open_app_hub_from_app,

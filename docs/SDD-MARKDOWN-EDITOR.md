@@ -1,0 +1,269 @@
+# uTopilot Markdown 通用编辑器 · 规格驱动设计（SDD）
+
+> 版本：v1.0 ｜ 日期：2026-11-16 ｜ 对应 PRD：v3.67 ｜ 状态：**本期实现依据**
+> 本文是「Markdown 通用编辑控件」这一模块的规格驱动开发（SDD）文档：
+> 需求归集 → 规格 → 契约 → 实现 → 验收 → 集成。
+> **产品行为的唯一需求源仍是 [`PRD-uTopilot.md`](PRD-uTopilot.md)**；本文负责把一次对话里
+> 分六次给出的诉求收敛成一份可追溯的规格，并写清「为什么这样切」。需求编号两边一致，
+> 冲突时以 PRD 为准。[`SDD-uTopilot.md`](SDD-uTopilot.md) 是 Electron 时代的归档材料，与本文无关。
+
+---
+
+## 1. 需求归集
+
+用户在本轮分六次给出诉求，外加两次形态选择。逐条归集，避免把「同一件事的不同说法」实现成六个功能：
+
+| # | 用户原话 | 归并后的能力域 | 需求编号 | 验收 |
+|---|---|---|---|---|
+| 1 | 重构 markdown 编辑器 | 平台级通用控件基座 | APP-R17 / APP-R18 | §16.8 |
+| 2 | 引入 AI 助手 | AI 文本面 + AI 工具栏（APP-R16 已内建文本面） | APP-R19 / TA-25 | §16.9 |
+| 3 | 直接预览 | 全幅只读渲染视图 | APP-R18 / NS-15（既有） | §16.8 |
+| 4 | 编辑所见即所得 | 源码 + 渲染**同屏实时预览** | APP-R18 / NS-16 / MM-13 | §16.8 |
+| 5 | 这个编辑器组件作为通用组件，可以被各种应用使用 | 声明式一行接入 | APP-R17 | §16.8 |
+| 6 | 控件中支持显示 AI 工具栏、常用编辑工具，并支持编辑回退 | 内建工具带 | APP-R19 / TA-25 | §16.8 |
+| 7 | 支持查看 md 源文件 | 源码视图 + 复制源码 | APP-R18 | §16.8 |
+| 8 | AI 工具支持注入不同的模板参数 | 提示词模板变量 | APP-R20 / TA-26 | §16.9 |
+| 9 | 基于 SDD 流程完成需求的开发和集成 | 流程约束（本文 + 集成清单） | 全文 | §8 |
+
+**两次形态决策**（决定本期不做什么，比决定做什么更重要）：
+
+| 决策 | 选择 | 被否掉的方案与理由 |
+|---|---|---|
+| 「编辑所见即所得」的形态 | **A 实时同屏预览** | B 就地淡化标记需块级渲染 + 源码位置映射，AI 选区取文要重做；C 纯富文本需 HTML→Markdown 反向序列化，会重写 AI 文本面 / 图片 / 导入导出三条链路 |
+| 通用组件的收敛范围 | **A 一行接入** | B 覆盖问答答案区等非笔记场景会引入只读 / 单行等模式，超出本期边界；C 只改形态留下约 10 行接入胶水，不算通用件 |
+
+**共同主线**：一个可被任意应用**声明式接入**的 Markdown 编辑基座。视图、AI、工具带、回退、模板参数都是它的可配置项，不是六个并列功能。这也是「通用」与「被复用三次」的区别。
+
+---
+
+## 2. 定位、目标与非目标
+
+### 2.1 定位
+宿主层 `app/ui/md_editor.py::MarkdownPreviewEditor` 是组件应用正文的**唯一**实现。应用只声明
+「这段文字是什么」（`MarkdownAI` 元数据）与「改了之后怎么落盘」（`bind()` 回调），不再碰视图、
+工具条、AI 接线、取文回写、防误写版本号。
+
+### 2.2 目标
+- 任意应用（含脚手架新生成的应用）以「构造 + 绑定」两行获得：三视图、AI 加工、常用编辑、
+  撤销回退、图片、主题联动。
+- 编辑时同屏看到排版，不需要在「写完 → 切预览 → 切回来」之间来回跳。
+- 同一套 AI 动作，在不同应用里能带不同的模板参数（语气 / 目标语言 / 受众 / 篇幅…）。
+
+### 2.3 非目标（本期明确不做）
+- **不做 Typora 式就地渲染 / 纯富文本 WYSIWYG**：Markdown 源码始终是唯一真源。
+- **不做 HTML→Markdown 反向序列化**：`mdrender.py` 保持单向，`QTextDocument` 只读。
+- **不新开 AI 请求链路**：AI 工具栏按钮复用 `AssistHost.menu_for()` 的菜单动作，
+  执行仍走 `TextAssistant.plan/start/adopt`（TA-1 / APP-R10 不回退）。
+- **不改数据格式**：`notes.json` / `memos.json` / `prompts.json` 结构不变，不迁移用户值。
+- **不让控件碰落盘**：采纳只发 `aiApplied`，写盘仍归页面 `_flush()`。
+- **不覆盖问答答案区 / 输入条**：只读 surface 与 `ChatAnswerSurface` 保持现状。
+
+---
+
+## 3. 架构与分层
+
+```
+docs/PRD-uTopilot.md            唯一需求源（需求编号 / 验收清单）
+docs/SDD-MARKDOWN-EDITOR.md     本文（规格与实现依据）
+        │
+        ├── app/core/prompts.py        提示词模板渲染（fill_vars / prompt）
+        ├── app/core/text_ai.py        TextSurface 契约 / TextAssistant.plan
+        ├── app/core/uikit.py          MarkdownView（只读渲染，单向）
+        │                  ↑ 内核不依赖 app.ui
+        ├── app/ui/md_editor.py        ★ 通用控件：三视图 / 工具带 / MarkdownSurface
+        ├── app/ui/assist.py           AssistHost（唯一 AI 执行链，不改）
+        │                  ↑ 应用不持有 Controller
+        └── app/apps/<id>/page.py      构造 + bind + set_text + 设置项
+             apps/<id>/settings.py     live_preview（按应用隔离）
+             tools/scaffold_app.py     复制 _template → 新应用天生带全套能力
+```
+
+| 层 | 职责 | 禁令 |
+|---|---|---|
+| 内核 `core/` | 提示词、文本面契约、动作目录、MarkdownView 渲染 | 不 import `app.ui`；不认识具体应用 |
+| 宿主 `ui/` | 视图状态机、工具带、文本面实现、AI 入口 | 不拼 messages、不建面板、不发起请求、不读写 repo、不碰 Controller |
+| 应用 `apps/` | 元数据声明、条目 CRUD、设置 schema | 不定义 `TextSurface` 子类、不摆工具按钮、不写 `_show_ai_menu` |
+| 规格 / 自检 | PRD、本文、`tests/check_apps.py` | 编号一致；验收逐条可测 |
+
+---
+
+## 4. 功能规格
+
+### F1 三视图状态机（APP-R18）
+
+| 视图 | `stack` 当前页 | 同屏渲染 `live` | 触发 | 用途 |
+|---|---|---|---|---|
+| `preview` 预览 | `preview_page` | 隐藏 | 工具条「预览」/ `set_mode(True)` | 只读渲染，直接预览 |
+| `split` 同屏 | `edit_page` | 可见 | 工具条「同屏」/ 双击预览 / 空态「开始编辑」 | 源码 + 实时渲染，所见即所得 |
+| `source` 源码 | `edit_page` | 隐藏 | 工具条「源码」/ `set_live_preview(False)` | 查看 / 编辑完整 Markdown 源文件 |
+
+- `is_preview()` 仍按 `stack.currentWidget()` 判定，语义与 v3.64 一致，既有验收不回退。
+- `set_view()` 是唯一对外状态入口；`mode_button()` / `live_button()` 保留为兼容影子按钮。
+- 视图互斥由 `QActionGroup` 保证；`viewChanged(str)` 供宿主观测。
+
+### F2 同屏实时渲染（APP-R18 / NS-16 / MM-13）
+- 编辑页 = `QSplitter(MediaTextEdit, MarkdownView)`；`live` 只读、不注册 surface、不吞选区。
+- 击键 → `QTimer` 300ms 单发防抖；首击立即渲染一次，连续击键每 300ms 最多重渲染一次。
+- 宽度 < 620px 自动由左右分栏改上下分栏（`QSplitter::handle` 已有主题化样式）。
+- `set_base()` / `apply_theme()` 同时作用于 `preview` 与 `live`。
+- `live_preview`（bool，默认 `true`）按应用独立存 `data/apps/<id>/settings.json`（AS-2）。
+  **`apply_settings()` 必须在构造期 early return 之前应用它**，否则已打开过条目的页面改设置不生效。
+- AI 采纳写回后，编辑态立即刷新 `live`、预览态立即刷新 `preview`，都不切模式（TA-24）。
+
+### F3 声明式一行接入（APP-R17）
+- 控件内建 `ai_bar` / `edit_bar` 两条工具带并自行挂进布局；应用**零行挂载按钮**。
+- `bind(on_save, on_dirty, on_image, on_mode)` 一次接好 `aiApplied` / `textChanged` /
+  `set_image_sink` / `modeChanged`。
+- `set_text(md, key=…)` 合并「换正文 + 换条目 + 递增 `revision()`」。
+- `ctx` 缺失或应用无 AI 能力时，✨ 按钮**显式禁用 + tooltip 说明**，不许点了没反应。
+- 无 AI 能力的应用仍可使用预览 / 同屏 / 源码 / 编辑工具 / 回退。
+
+### F4 AI 工具栏（APP-R19 / TA-25）
+- `ai_bar`：`✨ AI` 主按钮（弹完整动作菜单，行为与 v3.66 一致）+ 每个可用动作一枚快捷按钮。
+- 快捷按钮**不是第四条执行链**：首屏经 `AppContext.text_actions_for(surface)`
+  （宿主装配为 `AssistHost.actions_for`）**只查询**动作列表并建按钮，不造菜单、不发起请求；
+  按钮只存动作 `id`，点击时才向 `ctx.text_menu_for()` 取一张新菜单，按 `QAction.data()`
+  找到对应项并 `emit` 菜单的 `triggered(QAction)`，走菜单自己的 `on_pick → AssistHost.run`。
+- 菜单用完即回收，按钮不持有 `QAction`；取文发生在 `plan()` 那一刻，
+  因此点工具条按钮拿到的仍是**当前**选区，不会用旧快照。
+- 切视图 / 改设置 / 首次显示时按查询接口重建，反映自建动作增删；
+  宿主没注入查询接口时保留已有按钮，等用户点 ✨ 由菜单生成（自检的轻量上下文不受影响）。
+- 假菜单 / 非 `QAction` 条目一律跳过，自检不弹模态也能通过。
+
+### F5 常用编辑工具与编辑回退（APP-R19）
+- 八种格式：加粗、斜体、二级标题、无序列表、有序列表、引用、行内代码、链接。
+- 全部走 `QTextCursor` + `beginEditBlock()/endEditBlock()`：一次成形、**一次可撤销**、
+  不 `setPlainText`（不清空撤销栈、不弹光标到开头，TA-12）。
+- 回退三档：`撤销`（`editor.undo`，随 `undoAvailable` 启用）、`重做`（`redoAvailable`）、
+  `还原`（回到 `set_text()` 时的原文快照，用全选 `insertText` 保留撤销栈，可再撤销回来）。
+- 预览态禁用改写类工具，AI 与视图按钮始终可用。
+
+### F6 Markdown 源文件（APP-R18）
+- 「源码」视图 = 全幅 `MediaTextEdit`，即 `.md` 原文，可查看可编辑。
+- 「复制源码」把 `editor.toPlainText()` 原样放进剪贴板，与保存 / 导出同源。
+
+### F7 AI 模板参数注入（APP-R20 / TA-26）
+- `MarkdownAI.variables`（静态声明）+ `body.set_variables()` / `set_variable()`（运行时按条目注入）。
+- `MarkdownSurface.variables()` 把变量交给内核；旧 surface 无此方法时按 `{}` 处理，**向后兼容**。
+- 内置保留字由宿主注入且不可覆盖：`input`（正文）、`label`、`app_id`、`action`。
+- 渲染顺序：先用 `fill_vars()` 替换模板里的 `{{key}}`（保留 `{{input}}`），再由 `fill()` 填正文；
+  最后在 system 末尾追加「本次参数」清单，使**没写占位符的模板也能收到参数**。
+- 未提供的变量替换为空串，不把 `{{foo}}` 发给模型；变量只进内存，不落盘、不进采纳日志原文（DT-12）。
+
+---
+
+## 5. 接口契约
+
+### 5.1 `MarkdownPreviewEditor`（宿主）
+
+| 接口 | 说明 |
+|---|---|
+| `text()` / `set_text(md, key=None)` | 唯一真源；`key` 一并换条目与递增版本号 |
+| `bind(on_save, on_dirty, on_image, on_mode)` | 一次接好页面回调，返回 self |
+| `set_view("preview"\|"split"\|"source")` / `view()` | 三视图状态入口 |
+| `set_live_preview(bool)` / `live_preview()` | 同屏开关（供设置项调用） |
+| `set_ai_bar_visible(bool)` | 应用可关掉 AI 工具栏 |
+| `set_variables(dict)` / `set_variable(k, v)` / `variables()` | 运行时模板参数 |
+| `set_document_key(k)` / `revision()` / `set_base(p)` / `set_image_sink(fn)` | 兼容既有契约 |
+| `apply_theme()` / `toolbar()` / `ai_button()` / `mode_button()` / `live_button()` | 主题与兼容入口 |
+| `surface()` / `ai_widget()` / `copy_source()` | 文本面 / 可见控件 / 复制源码 |
+| `modeChanged(bool)` / `textChanged()` / `aiApplied()` / `viewChanged(str)` | 信号 |
+
+公开成员：`editor`、`preview`、`live`、`splitter`、`stack`、`preview_page`、`edit_page`、
+`ai_bar`、`edit_bar`、`empty_row`、`empty_edit_btn`。
+
+### 5.2 `MarkdownAI`（应用声明，七项元数据）
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `surface_id` / `label` | str | 文本面标识与显示名 |
+| `constraints` | dict | 内容要求（TA-3） |
+| `actions` | tuple | 动作白名单，空 = 内置全集 |
+| `ghost_action` | str | 就地建议动作，空 = 不支持 |
+| `variables` | dict | **本期新增**：模板参数，可被 `set_variables()` 覆盖 |
+
+### 5.3 内核增量
+
+| 位置 | 增量 | 兼容性 |
+|---|---|---|
+| `core/prompts.py` | `fill_vars(text, variables)`；`PromptStore.prompt(pid, body, variables=None)` | 第三参可选，旧调用逐字不变 |
+| `core/text_ai.py` | `plan()` 读 `surface.variables()` 并合并保留字；`assemble_system()` 追加参数清单 | 用 `getattr` 探测，旧 surface 无需改 |
+| `core/text_ai.py::TextSurface` | 可选 `variables()` 方法（默认 `{}`） | 非破坏性扩展 |
+| `core/plugin.py::AppContext` | `text_actions` 字段 + `text_actions_for(surface)`（宿主装配为 `AssistHost.actions_for`） | 未注入返回空列表，旧上下文不受影响 |
+
+---
+
+## 6. 关键数据流
+
+**击键**
+`editor.textChanged` → `textChanged`（页面 `_touch` 起防抖）+ `_bump_revision` +
+`_on_editor_changed`（首击渲染 / 重启 300ms timer）→ `live.set_markdown()`。
+`text()` 永远读 `editor.toPlainText()`；`MarkdownSurface.widget()` 在编辑态返回可见的 editor。
+
+**AI 采纳**
+工具条按钮 / ✨ 菜单 → `AssistHost.run(surface, aid)` → `TextAssistant.plan()`
+（此刻取文 + `variables()` + 拼 messages）→ 结果卡 → `adopt()` → `surface.apply()`
+→ `apply_text()` 用 `QTextCursor` 写回 → 刷新 `preview` 或 `live` → `aiApplied` → 页面 `_flush()`。
+
+**模板参数**
+`MarkdownAI.variables` / `body.set_variables()` → `MarkdownSurface.variables()`
+→ `plan()` 合并保留字 → `PromptStore.prompt(..., variables=...)` → `fill_vars()` → `fill()`
+→ system 末尾「本次参数」 → `messages`。
+
+---
+
+## 7. 集成清单
+
+| 集成点 | 改动 |
+|---|---|
+| `app/ui/md_editor.py` | 重写：三视图、两条工具带、AI 动作代理、格式化 / 回退、variables |
+| `app/core/prompts.py` / `app/core/text_ai.py` | 模板参数渲染与 plan 注入 |
+| `app/apps/notes/page.py` | 删 6 行胶水 → `bind()`；`set_text(..., key=…)`；`apply_settings` 提前应用 `live_preview`；声明示例 variables |
+| `app/apps/memo/page.py` | 同上；`_flush()` 里保留 `preview.set_markdown(body)` 改为由控件统一刷新 |
+| `app/apps/_template/page.py` | 同上；脚手架新应用一出生就带全套能力 |
+| 三个 `settings.py` | 新增 `live_preview`（bool，默认 true，按应用隔离） |
+| `tools/scaffold_app.py` | 提示文案同步「构造 + bind」 |
+| `tests/check_apps.py` | 新增 `[27]` 组：三视图 / 同屏防抖 / 工具带与回退 / 一行绑定 / 模板参数 / 脚手架零胶水 |
+| 文档 | PRD v3.67 头部与编号、根 README 两处、`docs/README.md`（含本文登记）、`impl/python-qt/README.md` |
+| 打包 | 无新增模块，`collect_submodules("app")` 已覆盖；无需改 spec |
+
+---
+
+## 8. 验收矩阵
+
+| 编号 | 验收要点 | 自检用例 |
+|---|---|---|
+| APP-R17 | 应用源码无 `ai_button()` / `mode_button()` / `aiApplied.connect` / `set_document_key`；无 ctx 时 ✨ 禁用 | `[27]` 一行绑定与降级 |
+| APP-R18 | 三视图切换；击键 300ms 同屏刷新；窄栏改上下；主题两处同色；源码可复制 | `[27]` 视图与渲染 |
+| APP-R19 | AI 工具栏按钮数 = 菜单动作数且点击走 `triggered`；8 种格式一次可撤；撤销 / 重做 / 还原可用 | `[27]` 工具带与回退 |
+| APP-R20 | `{{key}}` 被替换、保留字不可覆盖、system 带参数清单、旧 surface 不报错 | `[27]` 模板参数 |
+| TA-24 | 编辑态 `widget()` 仍是可见 editor；两态采纳都刷新且不切态、可撤销 | `[27]` 文本面不回退 |
+| TA-25 | 工具条不新开 AI 链路；菜单空时按钮不静默；假菜单安全跳过 | `[27]` 复用菜单 |
+| TA-26 | 变量只进内存，不落盘、不进日志原文 | `[27]` 参数隔离 |
+| 回归 | 既有 122 项全绿（含 TA-22 / TA-23 / NS-15 / MM-12 / IM-1） | 全量 `check_apps.py` |
+
+---
+
+## 9. 风险与缓解
+
+| 风险 | 缓解 |
+|---|---|
+| 每次击键重渲染含 Mermaid / 图片的文档会卡 | 300ms 单发防抖 + 首击立即一次；连续输入每 300ms 最多一次 |
+| 窄栏下工具带按钮被压到裁字（TH-18） | 用 `QToolBar`，放不下的动作自动进扩展菜单，不压缩文字 |
+| AI 菜单对象被 `deleteLater()` 后 QAction 失效 | 按钮只存动作 id、不持有菜单 QAction；菜单用完即回收，首屏改由 `text_actions_for()` 查询动作 |
+| 模板变量值里含 `{{input}}` 导致正文错填 | 先替换非保留字变量、保留 `{{input}}`，最后由 `fill()` 填正文 |
+| `apply_settings()` 构造期 early return 吞掉新设置 | `live_preview` 在 return **之前**应用；自检显式覆盖「已打开条目后改设置」 |
+| 影子的 `mode_button()` 隐藏后既有验收失效 | 保留 QPushButton 与信号，只从布局移除；`.text()` / `.icon()` / `.click()` 不变 |
+
+---
+
+## 10. 流程与里程碑
+
+按 SDD 顺序一次交付、一个里程碑一个提交：
+
+1. **需求归集**（§1）→ 2. **规格与契约**（§2~§5）→ 3. **实现**（§6~§7 清单）
+   → 4. **验收**（§8 自检全绿）→ 5. **集成**（三应用 / 脚手架 / 四处文档 / 打包检查）
+   → 6. **提交**（中文 conventional commit，正文列 PRD 编号）。
+
+> 本模块不引入新的运行时依赖、不新增数据文件、不改变任何既有用户数据。
+> 若后续要把组件扩展到问答答案区（本次被否掉的 B 范围），应另开一期并先补只读 / 单行模式的契约。

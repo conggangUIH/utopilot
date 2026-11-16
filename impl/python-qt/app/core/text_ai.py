@@ -19,7 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from .. import config
 from . import storage
 from .prompts import (ACTION_MODES, ACTION_SCOPES, CUSTOM_ACTION_PREFIX,
-                      KIND_ACTION, PromptStore)
+                      KIND_ACTION, RESERVED_VARIABLES, PromptStore)
 
 # ---------------------------------------------------------------- 枚举
 SCOPE_SELECTION = "selection"
@@ -254,6 +254,14 @@ class TextSurface:
         """内容要求：tone / length / language / format / must_keep / must_avoid。"""
         return {}
 
+    def variables(self) -> Dict[str, Any]:
+        """本次 AI 加工的模板参数（TA-26 / v3.67，可选扩展）。
+
+        默认空：v3.67 之前的 surface 一行都不用改。运行时注入由
+        `MarkdownPreviewEditor.set_variables()` 提供，这里只负责把值交给内核。
+        """
+        return {}
+
     def widget(self):
         """本 surface 的主编辑控件（浮条据此定位、工具栏据此取动作）。
 
@@ -448,6 +456,43 @@ def render_constraints(data: Optional[Dict[str, Any]], label: str = "") -> str:
     return head + "\n" + "\n".join(rows)
 
 
+def surface_variables(surface, action) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """返回 (应用声明的变量, 合并保留字后的变量)（TA-26）。
+
+    旧 surface 没有 `variables()` 时按空处理，不抛异常；保留字由宿主注入，
+    应用变量不得覆盖 `input` / `label` / `app_id` / `action`。
+    """
+    app_vars: Dict[str, str] = {}
+    getter = getattr(surface, "variables", None)
+    if callable(getter):
+        try:
+            raw = getter() or {}
+        except Exception:  # noqa: BLE001
+            raw = {}
+        if isinstance(raw, dict):
+            app_vars = {str(k): "" if v is None else str(v)
+                        for k, v in raw.items()
+                        if str(k) not in RESERVED_VARIABLES}
+    merged = dict(app_vars)
+    merged.update({
+        "label": str(getattr(surface, "label", "") or ""),
+        "app_id": str(getattr(surface, "app_id", "") or ""),
+        "action": str(getattr(action, "label", "") or ""),
+    })
+    return app_vars, merged
+
+
+def render_variable_hint(variables) -> str:
+    """把应用变量列进 system：模板没写 `{{key}}` 也能收到本次参数。"""
+    if not isinstance(variables, dict) or not variables:
+        return ""
+    rows = [f"- {k}：{v}" for k, v in sorted(variables.items())
+            if str(k) and str(v)]
+    if not rows:
+        return ""
+    return "本次参数（由应用注入，必须遵守）：\n" + "\n".join(rows)
+
+
 def assemble_system(base: str, surface, action: TextAction) -> str:
     """system = 应用的提示词 + 应用声明的内容要求。"""
     parts: List[str] = []
@@ -558,8 +603,12 @@ class TextAssistant:
                 f"「{surface.label}」没有声明动作「{act.label}」的提示词",
                 f"在应用面板的提示词分区里补一条 id={act.id} 的动作")
 
-        p = store.prompt(act.id, body)
+        app_vars, variables = surface_variables(surface, act)
+        p = store.prompt(act.id, body, variables=variables)
         system = assemble_system(p["system"], surface, act)
+        hint = render_variable_hint(app_vars)
+        if hint:
+            system = f"{system}\n\n{hint}".strip()
         messages: List[Dict[str, str]] = []
         if system:
             messages.append({"role": "system", "content": system})

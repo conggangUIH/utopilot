@@ -865,7 +865,7 @@ def test_apps_page_and_hub():
     want = len([p for p in notes_prompts.DEFAULTS if p["kind"] == "action"])
     assert panel.list.count() == want, f"笔记面板提示词应含 {want} 条动作，实际 {panel.list.count()}"
     assert set(panel.settings_form._widgets) == {"autosave_ms", "export_frontmatter",
-                                                 "default_preview"}, "设置分区未按声明渲染"
+                                                 "default_preview", "live_preview"}, "设置分区未按声明渲染"
     panel.set_part(1)
     assert panel.btn_save.isVisibleTo(panel)
 
@@ -932,9 +932,10 @@ def test_settings_schema():
     from app.core.settings import AppSettings
     notes, memo = AppSettings("notes"), AppSettings("memo")
     assert [f["key"] for f in notes.schema()] == ["autosave_ms", "export_frontmatter",
-                                                 "default_preview"]
+                                                 "default_preview", "live_preview"]
     assert [f["key"] for f in memo.schema()] == ["default_filter", "autosave_ms",
-                                                 "confirm_replace", "default_preview"]
+                                                 "confirm_replace", "default_preview",
+                                                 "live_preview"]
     assert notes.get("autosave_ms") == 800 and memo.get("default_filter") == "all"
     assert notes.get("default_preview") is True, "正文出厂默认就该是预览（NS-15）"
     assert memo.get("default_preview") is True, "备忘录与笔记各存一份，但默认值一致（MM-12）"
@@ -990,7 +991,8 @@ def test_settings_ui_renders():
     from app.ui.app_settings import SettingsForm
     st = AppSettings("notes")
     f = SettingsForm(st)
-    assert set(f._widgets) == {"autosave_ms", "export_frontmatter", "default_preview"}
+    assert set(f._widgets) == {"autosave_ms", "export_frontmatter",
+                               "default_preview", "live_preview"}
     assert f.values()["autosave_ms"] == int(st.get("autosave_ms")), "表单未回填已保存的值"
 
 
@@ -3172,6 +3174,20 @@ def main():
     check("三种采纳回写刷新预览 / 发信号落盘", test_md_ai_apply_modes)
     check("revision 防误写 / 应用侧无 surface 残留", test_md_ai_revision_and_clean_pages)
 
+    print("[27] Markdown 通用编辑基座（APP-R17~R20 / TA-24~TA-26 / v3.67）")
+    check("三视图与源文件 / 文本面不回退", test_md_three_views_and_source)
+    check("同屏首击即渲染 / 300ms 防抖", test_md_live_render_debounce)
+    check("窄栏改上下分栏 / 主题两处同色", test_md_narrow_orientation_and_theme)
+    check("一行绑定四类回调 / 应用零胶水", test_md_one_line_binding_and_clean_apps)
+    check("AI 工具栏复用菜单动作不新开链路", test_md_ai_bar_reuses_menu)
+    check("无 ctx 时 AI 按钮显式降级", test_md_ai_bar_degrades_without_ctx)
+    check("八种格式都一次可撤", test_md_format_tools_are_undoable)
+    check("还原到原文且本身可撤销", test_md_revert_and_undo_redo)
+    check("同屏设置按应用隔离 / 不被 early return 吞", test_md_live_preview_setting_not_swallowed)
+    check("两态采纳都刷新 / 不切态 / 可撤销", test_md_ai_apply_refreshes_both_views)
+    check("模板参数注入 / 保留字 / 旧 surface 兼容", test_md_template_variables)
+    check("脚手架与设置 schema / SDD 登记", test_md_scaffold_and_settings_schema)
+
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
     for _, name, err in failed:
@@ -4323,9 +4339,308 @@ def test_md_ai_revision_and_clean_pages():
             f"{app_id} 仍在自己定义 TextSurface 子类"
         assert "_show_ai_menu" not in src and "text_ai.attach" not in src, \
             f"{app_id} 仍在做控件该做的 AI 接线"
-        assert "MarkdownAI(" in src and "set_document_key" in src, \
-            f"{app_id} 没有把元数据与条目标识交给控件"
+        assert "MarkdownAI(" in src and "key=self._cur_id" in src, \
+            f"{app_id} 没有用 set_text(md, key=...) 把正文与条目标识交给控件（APP-R17）"
+        assert ".bind(" in src, f"{app_id} 没走一行接入（APP-R17）"
 
+
+# ---------------------------------------------------------------- [27] v3.67 通用编辑基座
+def _md_box(ctx=None, default_preview=True):
+    from app.ui.md_editor import MarkdownPreviewEditor
+    w = MarkdownPreviewEditor(default_preview=default_preview, ctx=ctx)
+    w.show()
+    app.processEvents()
+    return w
+
+
+def test_md_three_views_and_source():
+    """APP-R18：预览 / 同屏 / 源码三视图；文本面始终指向可见控件；源码可复制。"""
+    from PyQt5.QtWidgets import QApplication
+    w = _md_box()
+    try:
+        w.set_text("# 标题\n\n正文", key="n1")
+        s = w.surface()
+        assert w.view() == "preview" and w.is_preview()
+        assert s.widget() is w.preview and s.widget().isVisible()
+
+        w.set_view("split")
+        assert w.view() == "split" and not w.is_preview()
+        assert w.editor.isVisible() and w.live.isVisible()
+        assert s.widget() is w.editor and s.widget().isVisible(), "编辑态 surface 要指可见 editor"
+
+        w.set_view("source")
+        assert w.view() == "source" and not w.live.isVisible()
+        assert w.editor.isVisible() and w.text() == "# 标题\n\n正文"
+        cb = QApplication.clipboard()
+        if cb is not None:
+            w.copy_source()
+            assert cb.text() == w.text(), "复制源码要与保存的 .md 正文同源"
+
+        w.set_view("preview")
+        assert w.is_preview() and w.preview.markdown() == "# 标题\n\n正文"
+        assert w._view_actions["preview"].isChecked()
+    finally:
+        w.hide()
+
+
+def test_md_live_render_debounce():
+    """APP-R18：首击立即同屏渲染，后续击键交给 300ms 单发防抖。"""
+    w = _md_box()
+    try:
+        w.set_view("split")
+        w.set_text("原文", key="n1")
+        w._live_timer.stop()
+        w.editor.insertPlainText("A")
+        assert w.live.markdown() == w.editor.toPlainText(), "首击要立刻看到排版"
+        assert w._live_timer.isActive(), "要起防抖而不是每次击键都重渲染"
+        w.editor.insertPlainText("B")
+        w._live_timer.timeout.emit()
+        assert w.live.markdown() == w.editor.toPlainText()
+        assert w.LIVE_DELAY == 300
+    finally:
+        w.hide()
+
+
+def test_md_narrow_orientation_and_theme():
+    """APP-R18：窄栏改上下分栏；主题切换两处视图都不丢内容。"""
+    from PyQt5.QtCore import Qt
+    w = _md_box()
+    try:
+        w.set_text("# 标题\n\n正文", key="n1")
+        w.set_view("split")
+        w.resize(900, 500)
+        app.processEvents()
+        assert w.splitter.orientation() == Qt.Horizontal
+        w.resize(500, 500)
+        app.processEvents()
+        assert w.splitter.orientation() == Qt.Vertical, "窄栏要自动改上下分栏"
+        w.apply_theme()
+        assert w.preview.markdown() == w.live.markdown() == "# 标题\n\n正文"
+        assert not w.mode_button().icon().isNull(), "主题重绘不能丢模式图标"
+    finally:
+        w.hide()
+
+
+def test_md_one_line_binding_and_clean_apps():
+    """APP-R17：bind 一次接好四类回调；应用侧胶水清零。"""
+    from app.apps.notes.page import NotesPage
+    ctx = make_ctx("notes")
+    p = NotesPage(ctx)
+    p.show()
+    app.processEvents()
+    try:
+        note = p.repo.create(title="接线", body="原文")
+        p.refresh(select=note["id"])
+        p.body.set_view("split")
+        p.editor.insertPlainText("改稿")
+        assert p._dirty is True, "textChanged 没有接到 _touch"
+        p.body.aiApplied.emit()
+        assert p.repo.get(note["id"])["body"] == p.body.text(), "aiApplied 没有接到 _flush"
+    finally:
+        p.hide()
+
+    for app_id in ("notes", "memo", "_template"):
+        src = (ROOT / f"app/apps/{app_id}/page.py").read_text("utf-8")
+        for bad in ("ai_button()", "mode_button()", "aiApplied.connect",
+                    "set_document_key", "modeChanged.connect", "set_image_sink",
+                    "editor.textChanged.connect"):
+            assert bad not in src, f"{app_id} 仍留着接入胶水：{bad}"
+        assert ".bind(" in src and "key=self._cur_id" in src
+
+
+def test_md_ai_bar_reuses_menu():
+    """TA-25：工具栏按钮来自菜单动作，点击只 emit 原菜单的 triggered。"""
+    from PyQt5.QtWidgets import QAction, QMenu
+    picked = []
+
+    def real_menu(widget, parent=None):
+        m = QMenu(parent)
+        for aid, label in (("format", "智能排版"), ("polish", "润色"),
+                           ("rewrite", "重写")):
+            a = m.addAction(label)
+            a.setData(aid)
+        m.triggered.connect(lambda a: picked.append(a.data()))
+        return m
+
+    from app.core.text_ai import CATALOG
+    ctx = make_ctx("notes")
+    ctx.text_menu = real_menu
+    ctx.text_actions = lambda surface: [CATALOG["format"], CATALOG["polish"], CATALOG["rewrite"]]
+    w = _md_box(ctx=ctx)
+    try:
+        w.refresh_ai_actions()
+        assert len(w._ai_dynamic) == 3, "AI 工具栏按钮数要等于菜单动作数"
+        assert [a.data() for a in w._ai_dynamic] == ["format", "polish", "rewrite"]
+        assert all(isinstance(a, QAction) for a in w._ai_dynamic)
+        w._ai_dynamic[1].trigger()
+        assert picked == ["polish"], "点击要走菜单自己的 on_pick，不新开请求链"
+    finally:
+        w.hide()
+
+
+def test_md_ai_bar_degrades_without_ctx():
+    """APP-R17 / APP-R12：无 ctx 时 ✨ 显式禁用，其余能力照样可用。"""
+    w = _md_box()
+    try:
+        assert not w.ai_button().isEnabled()
+        assert "缺少应用上下文" in w.ai_button().toolTip()
+        w._show_ai_menu()                     # 不抛异常、不静默崩溃
+        w.set_view("split")
+        w.set_text("# 标题", key="n1")
+        assert w.live.markdown() == "# 标题" and w.editor.isVisible()
+        assert not w.ai_bar.isVisible()
+    finally:
+        w.hide()
+
+
+def test_md_format_tools_are_undoable():
+    """APP-R19：八种格式都改源码，且一次 Ctrl+Z 能整块撤回。"""
+    from PyQt5.QtGui import QTextCursor
+    w = _md_box()
+    try:
+        w.set_view("split")
+        cases = (("bold", "**原文**"), ("italic", "*原文*"),
+                 ("heading", "## 原文"), ("ulist", "- 原文"),
+                 ("olist", "1. 原文"), ("quote", "> 原文"),
+                 ("code", "`原文`"), ("link", "[原文](https://)"))
+        for kind, expected in cases:
+            w.set_text("原文", key="n1")
+            cur = w.editor.textCursor()
+            cur.select(QTextCursor.Document)
+            w.editor.setTextCursor(cur)
+            w._format(kind)
+            assert w.text() == expected, f"{kind} 的格式不对：{w.text()}"
+            w.editor.undo()
+            assert w.text() == "原文", f"{kind} 没能一次撤销"
+        assert len(w._format_actions) == 8
+    finally:
+        w.hide()
+
+
+def test_md_revert_and_undo_redo():
+    """APP-R19：还原到打开时原文，且还原本身也可撤销回来。"""
+    from PyQt5.QtGui import QTextCursor
+    w = _md_box()
+    try:
+        w.set_view("split")
+        w.set_text("原文", key="n1")
+        cur = w.editor.textCursor()
+        cur.movePosition(QTextCursor.End)
+        w.editor.setTextCursor(cur)
+        w.editor.insertPlainText("改了")
+        assert w.text() == "原文改了"
+        w._revert()
+        assert w.text() == "原文"
+        w.editor.undo()
+        assert w.text() == "原文改了", "还原要保留撤销栈"
+        assert w.undo_act.isEnabled() or w.editor.document().isUndoAvailable()
+    finally:
+        w.hide()
+
+
+def test_md_live_preview_setting_not_swallowed():
+    """APP-R18 / AS-2：设置按应用隔离，且不被构造期 early return 吞掉。"""
+    from app.apps.memo.page import MemoPage
+    from app.apps.notes.page import NotesPage
+    ctx = make_ctx("notes")
+    ctx.settings.update({"live_preview": False})
+    p = NotesPage(ctx)
+    p.show()
+    app.processEvents()
+    try:
+        assert p.body.live_preview() is False
+        note = p.repo.create(title="设置", body="原文")
+        p.refresh(select=note["id"])
+        ctx.settings.update({"live_preview": True})
+        p.apply_settings()
+        assert p.body.live_preview() is True, "已打开条目后改设置也要生效"
+    finally:
+        ctx.settings.reset()
+        p.hide()
+    mctx = make_ctx("memo")
+    mp = MemoPage(mctx)
+    try:
+        assert mp.body.live_preview() is True, "备忘录与笔记各存一份（AS-2）"
+    finally:
+        mp.hide()
+
+
+def test_md_ai_apply_refreshes_both_views():
+    """TA-24：预览态与同屏编辑态采纳后都刷新、都不切态、都可撤销。"""
+    from app.apps.notes.page import NotesPage
+    from app.core.text_ai import MODE_REPLACE
+    ctx = make_ctx("notes")
+    p = NotesPage(ctx)
+    p.show()
+    app.processEvents()
+    try:
+        note = p.repo.create(title="两态采纳", body="原文")
+        p.refresh(select=note["id"])
+        s = p._surface
+        for view in ("preview", "split"):
+            p.body.set_view(view)
+            s.text()
+            assert s.apply("改好的正文", MODE_REPLACE) is True
+            assert p.body.view() == view, "采纳不该切模式"
+            target = p.preview if view == "preview" else p.body.live
+            assert target.markdown() == "改好的正文", f"{view} 视图没刷新"
+            assert p.body.text() == "改好的正文"
+            assert p.editor.document().isUndoAvailable(), "采纳要能撤销"
+    finally:
+        p.hide()
+
+
+def test_md_template_variables():
+    """APP-R20 / TA-26：变量填模板、保留字不可覆盖、旧 surface 兼容、只进内存。"""
+    from app.apps.notes.page import NotesPage
+    from app.core.prompts import fill_vars
+    from app.core.text_ai import (CATALOG, TextAssistant, render_variable_hint,
+                                  surface_variables)
+    assert fill_vars("语气={{tone}} 正文={{input}}", {"tone": "正式"}) == \
+        "语气=正式 正文={{input}}", "{{input}} 必须留给 fill()"
+    assert fill_vars("{{missing}}", {}) == "", "缺变量不能把占位符发给模型"
+    assert "tone：正式" in render_variable_hint({"tone": "正式"})
+
+    ctx = make_ctx("notes")
+    p = NotesPage(ctx)
+    p.show()
+    app.processEvents()
+    try:
+        assert p.body.variables()["tone"] == "保持作者原有语气"
+        p.body.set_variable("tone", "学术论文")
+        assert p._surface.variables()["tone"] == "学术论文"
+        note = p.repo.create(title="参数", body="原文一段")
+        p.refresh(select=note["id"])
+        ta = TextAssistant(journal_path=config.DATA_DIR / "check_ta_v367_vars.json")
+        plan = ta.plan(p._surface, "format")
+        system = plan.messages[0]["content"]
+        assert "本次参数" in system and "学术论文" in system, "参数要进 system"
+
+        p.body.set_variables({"input": "坏值", "label": "坏值", "tone": "正式"})
+        app_vars, merged = surface_variables(p._surface, CATALOG["format"])
+        assert "input" not in app_vars and "label" not in app_vars
+        assert merged["label"] == "笔记正文" and merged["app_id"] == "notes"
+
+        class _Legacy(TextSurface):
+            def text(self):
+                return "正文"
+        legacy_vars, _ = surface_variables(_Legacy(), CATALOG["format"])
+        assert legacy_vars == {}, "旧 surface 没有 variables() 也要能跑"
+    finally:
+        p.hide()
+
+
+def test_md_scaffold_and_settings_schema():
+    """SDD §7：脚手架模板与三应用设置都带同屏预览项，文档登记完备。"""
+    from app.core.settings import AppSettings
+    for app_id in ("notes", "memo", "_template"):
+        keys = [f["key"] for f in AppSettings(app_id).schema()]
+        assert "live_preview" in keys, f"{app_id} 缺 live_preview 设置"
+        assert AppSettings(app_id).get("live_preview") is True
+    sdd = (ROOT.parent.parent / "docs/SDD-MARKDOWN-EDITOR.md")
+    assert sdd.exists() and "F7" in sdd.read_text("utf-8")
+    prd = (ROOT.parent.parent / "docs/PRD-uTopilot.md").read_text("utf-8")
+    assert "APP-R20" in prd and "TA-26" in prd
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -1,9 +1,10 @@
 # uTopilot 产品需求文档（PRD）
 
-> 版本：v3.66 ｜ 日期：2026-11-14 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
+> 版本：v3.67 ｜ 日期：2026-11-16 ｜ 状态：**唯一有效需求源**（取代 `SDD-uTopilot.md` v1.0）
 > 产品名：**uTopilot**（工程名 / 数据目录名沿用 `uih.topilot`，不随产品名变更）
 > 目标实现：**Python + PyQt5**（仓库内唯一实现，见 §2.1 IM-1）
 >
+> v3.67 变更：**用户分六次给出的诉求，其实指向同一件事——把「被三个应用复用的一份代码」变成「任意应用声明式接入的 Markdown 编辑基座」**——v3.64 把三处正文收成一份 `MarkdownPreviewEditor`，但「预览」与「编辑」仍是互斥两页：进编辑态看到满屏 `#` / `**` / `| 表格 |` 源码，敲完得点「预览」才知道排版对不对；v3.66 把 AI 文本面收进控件后，应用侧却还留着约 10 行接入胶水（自己摆按钮、连 `aiApplied` → `_flush()`、`set_image_sink`、`textChanged` → `_touch`、加载时再单独 `set_document_key`），没有 `ctx` 时 ✨ 点了还会静默；再往下看，控件里既没有可见的 AI 动作，也没有加粗 / 列表 / 撤销这些常用编辑工具，更没有「查看 .md 源文件」的明确入口，而同一个「润色」在不同应用里想带不同语气 / 语言 / 受众时，提示词模板无处接参数。用户在最后一轮要求按 SDD 流程重新整理需求并完整集成，故本期先用 `docs/SDD-MARKDOWN-EDITOR.md` 把六条诉求归集成一张需求矩阵与七项功能规格，再按「规格 → 契约 → 实现 → 验收 → 集成」一次交付。两次形态决策：**A 实时同屏预览**（不做 Typora 式就地渲染 / 纯富文本 WYSIWYG，因为 `mdrender.py` 单向、`TextSurface` 以 `toPlainText()` 为真源，反向序列化会重写 AI / 图片 / 导入导出三条链路）与 **A 一行接入**。新增 **APP-R17~R20 / NS-16 / MM-13 / TA-24~TA-26**：① **APP-R17 一行接入**——控件自带 AI / 编辑两条工具带并自行挂载，`bind(on_save, on_dirty, on_image, on_mode)` 一次接好页面回调，`set_text(md, key=…)` 合并换条目与版本号；无 `ctx` 或无 AI 能力时 ✨ 显式禁用并说明，预览 / 编辑 / 同屏 / 工具带仍可用；② **APP-R18 三视图 + 实时同屏**——`preview` 全幅只读渲染、`split` 源码与渲染同屏（击键 300ms 防抖、窄栏 < 620px 改上下分栏）、`source` 全幅 Markdown 源文件，另给「复制源码」；`live_preview` 按应用独立存储，`apply_theme()` 两处一起重渲染；③ **APP-R19 内建工具带**——AI 工具栏（每个可用动作一枚快捷按钮，首屏经 `AppContext.text_actions_for()` 查询动作，点击时向 `text_menu_for()` 取一张新菜单并 `emit` 其 `triggered`，**不新开第四条执行链**）、八种常用 Markdown 格式化（全部 `QTextCursor` + `beginEditBlock`，一次可撤）、撤销 / 重做 / 还原三档回退；④ **APP-R20 模板参数注入**——`MarkdownAI.variables` 静态声明 + `set_variables()` 运行时注入，`TextSurface.variables()` 可选方法，内核 `fill_vars()` 替换 `{{key}}` 并在 system 末尾附「本次参数」，`input` / `label` / `app_id` / `action` 为不可覆盖保留字，旧 surface 无该方法时按 `{}` 兼容；⑤ **TA-24 / TA-25 / TA-26 守住边界**——编辑态 `widget()` 仍返回可见 editor，两态采纳都刷新且不切态、可撤销；AI 工具栏取文仍在点击那一刻实时发生；变量只进内存、不落盘、不进采纳日志原文（DT-12）；⑥ **Markdown 源码永远是唯一真源**，不新增 HTML→Markdown 反向序列化、不新开 AI 请求链路、不改数据格式、控件仍不碰落盘。三应用与脚手架模板接入胶水由约 10 行收敛为「构造 + 绑定」，新应用一出生就带全套能力。自检新增 `[27]` 组（三视图与防抖 / 窄栏与主题 / 工具带与回退 / 一行绑定与无 ctx 降级 / 菜单复用 / 模板参数 / 脚手架零胶水），122→134。同步 §2.3 / §16.8 / §16.9 / §18.2 / §18.3 / §18.4 / §18.6 / §19.5、新增 `docs/SDD-MARKDOWN-EDITOR.md` 与四处 README。
 > v3.66 变更：**「AI 能力」还散在三个应用页里，控件只管显示，接一个新应用就要再抄一遍 110 行 surface**——v3.64 把预览 / 编辑双态收进 `MarkdownPreviewEditor` 时，刻意留下「控件不碰 AI、不认识 Controller」这条边界；但复盘 TA-1 的 `TextSurface` 契约会发现它与具体应用无关：取文（整篇 / 选区 / 段落）、预览态按整篇降级、按最近一次取文范围回写并保留撤销栈、`revision()` 防误写、✨ 菜单从哪个控件弹，在 `notes` / `memo` / `_template` 里是逐字相同的三份拷贝，真正属于应用的只有 `surface_id` / `label` / `constraints` / `actions` / `ghost_action` 五项。脚手架生成的新应用因此一出生就带着一份将来必然分叉的 AI 实现。用户要求「直接在这个控件中集成 AI 能力」，本期把边界上移一格：① 新增 **APP-R16 / TA-23**——`app/ui/md_editor.py` 内建 `MarkdownAI`（应用只声明五项元数据）与 `MarkdownSurface`（全仓唯一的取文 / 回写实现），构造时经 `ctx.text_ai.attach()` 自注册；控件自带 `✨ AI` 按钮（`ai_button()`）与动作菜单，应用不再写 `_show_ai_menu` / `ai_btn` / `*BodySurface`，`page._surface` 保留为控件 surface 的别名，宿主与既有验收零改动；② **不新开 AI 请求链路**——动作仍由 `AssistHost.menu_for()` 与 `TextAssistant` 执行，控件只经 `AppContext` 窄接口取注册表与菜单，仍不拼 messages、不建面板、不发起请求、不认识 Controller（APP-R10 不回退）；③ **落盘边界不变**——采纳写回走 `QTextCursor` 保留撤销栈，`textChanged` 让页面按既有防抖标记脏，控件另发 `aiApplied` 信号让页面立即 `_flush()`；控件仍不碰 repo、不写磁盘；④ **防误写版本号收进控件**——`set_text()` / `set_document_key()` / 编辑器改动各递增 `_rev`，`revision()` 返回 `<条目 key>:<_rev>`，换条目或改稿都会让旧结果卡拒绝采纳（TA-11 不回退），页面里那份没人读的 `_rev` 一并删掉；⑤ **应用差异只剩一份配置**——notes 传 `ghost_action="continue"` 与 Markdown 结构 / 图片约束，memo 传 `MEMO_ACTIONS` 与「一条一行」约束，模板传 `__APP_ID__.body` 与 `{format: Markdown}`；⑥ 顺手修 §18.8 判据 4 里早已删除的 `AIPanel` 引用，并说明 §18.2 的 APP-R15 撞号（v3.64 追加平台控件条目时复用了更早的「应用自包含」编号）：本期沿用 APP-R15 以免打断 19 处既有追溯引用，新增条目从 APP-R16 起。自检新增 `[26]` 组（控件自注册 / 预览态菜单 / 三种采纳回写 / revision 防误写 / 应用侧无残留），118→122。同步 §2.3 / §18.2 / §18.8 / §19.2 / §19.5 / §16.8 / §16.9 与四处 README。
 > v3.65 变更：**仓库里还留着整套 Electron 实现，但它已不可能再被维护，反而在持续制造死链和过时约束**——2026-10-28 决定放弃 Electron 时用的是「归档冻结」而不是删除，于是 `archive/electron/` 连同 `node_modules/`（工作区里数千个文件，多数未被 git 跟踪）一直占着仓库；更麻烦的是文档层仍按「一套规格、多套实现」组织：根 README、`docs/README.md`、`impl/README.md` 都有一行指向 `archive/electron/README.md`，`docs/ARCHITECTURE.md` 的目录树还画着 `electron/`，`docs/INTERACTION.md` 把同一行为写成「Electron 版 / Python 版」两套差异，`docs/SHARED-CONTRACT.md` 与 `shared/README.md` 甚至要求改契约时同步 `src/main/templates.js`——这份文件早已不存在，等于给每个改契约的人留了一条永远做不到的指令。用户明确表示不再需要保留 Electron 实现，本期新增 **IM-1 实现唯一性**：① **删除 `archive/` 整棵目录**（先删 git 跟踪的 55 个文件，再清掉被 ignore 的 `node_modules/` / `dist/`），工作区与版本库都不再含第二套实现；② **文档全部收敛为单一实现**——去掉实现版本矩阵里的 Electron 行、目录树里的 `archive/`、双实现差异表与 `templates.js` 同步要求，`shared/` 从「跨版本共享」改为「契约参考 + 唯一运行时副本」；③ **历史文档不删**——`docs/SDD-uTopilot.md` 是「初版设计意图」的追溯材料，保留但明确标注 Electron 技术选型已失效、不作为实现依据；④ **`.gitignore` 去掉 Electron 专属忽略项**，只留通用 `**/node_modules/`；⑤ **自检加一条残留断言**，防止以后某份文档又把 `archive/electron` 写回来变成死链。本期只做仓库清理、不改变任何产品行为。同步 §2.1 / §2.3 / 新增 §16.11 与四处 README；自检 117→118。
 > v3.64 变更：**应用的正文默认该是「读」的样子，不是「写」的样子**——NS-3 从第一版就支持「编辑 / 预览」双态，但三个应用（笔记 / 备忘录 / 脚手架模板）构造时一律 `btn_edit.setChecked(True)`，笔记虽留了 `default_preview` 设置项却默认 `False`。结果打开笔记看到的是满屏 `#`、`**`、`| 表格 |` 的源码，光标一进去就能改，复习时误碰键盘就落盘。本期新增 **APP-R15 / NS-15 / MM-12 / TA-22**：⓪ 把「预览 + 编辑 + 模式按钮」抽成宿主层共享控件 `app/ui/md_editor.py::MarkdownPreviewEditor`（默认预览、带图标的模式按钮、双击进编辑、空态提示、主题联动、图片基准），笔记 / 备忘录 / 脚手架模板统一接入，不再各写一份 `QStackedWidget` + `QButtonGroup`；① 三应用正文**出厂默认 Markdown 渲染显示（只读）**，点工具栏「编辑」或双击预览正文才进编辑模式；新建 / 快速新增是例外（空正文直接给光标）；② `default_preview` 出厂值反转为 `true` 并补到备忘录与模板，用户仍可在应用设置里关掉回到编辑优先，**不迁移已保存的用户值**；③ 反转默认态会捅出一个架构窟窿：`AssistHost.visible_surfaces()` 用 `surface.widget().isVisible()` 判定，而 `QStackedWidget` 非当前页不可见，预览态下 `TextSurface.widget()` 若仍返回隐藏的 editor，命令面板 / 浮条 / AI 动作会**整体消失**。故规定预览态 `widget()` 返回当前可见控件、`selection()` / `block()` 返回空（按 TA-21「无选中即整篇」走整篇动作），`text()` 始终读 editor 这一唯一真源，采纳写回后由防抖落盘刷新预览；就地建议因要求 `set_ghost` 自动跳过；④ `MarkdownView` 只加双击信号、不劫持单击，保留选中复制 / 点开图片 / 外链。
@@ -242,7 +243,7 @@ impl/python-qt/
 │     ├─ widgets.py             #   Spinner / ProgressLine / Toast / EmptyState / TwoLineDelegate /
 │     │                         #   ElideLabel / ComboBox（自绘省略）/ safe_icon /
 │     │                         #   CopyChip / HoverCopyBox（CP-1）/ MediaTextEdit（ghost 预览，§19）
-│     ├─ md_editor.py           #   MarkdownPreviewEditor：预览/编辑双态 + 内建 AI 文本面（APP-R15 / APP-R16 / v3.64~v3.66）
+│     ├─ md_editor.py           #   MarkdownPreviewEditor：三视图 + 同屏实时预览 + 内建 AI/编辑工具带 + 模板参数（APP-R15~R20 / v3.64~v3.67）
 │     ├─ assist.py              #   AI 文字助手壳：选中浮条 / 动作菜单 / 命令面板 / 结果卡 / 就地建议 / 编排（§19）
 │     ├─ assist_stats.py       #   使用统计卡：设置页只读度量 / 按动作条形（§19 TA-16）
 │     ├─ main_window.py         #   W1 主窗口（导航由注册表生成，不认识具体应用）
@@ -1519,6 +1520,16 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 - [ ] 点「编辑」切到源码并聚焦；双击预览正文也进编辑，但**单击**仍能选中复制、点开图片 / 外链；新建笔记 / 快速新增直接给光标（NS-15 / MM-12）
 - [ ] 把 `data/apps/notes/settings.json` 里 `default_preview` 显式设为 `false` 后重启，笔记回到编辑优先；备忘录那份不受影响（AS-2 / NS-15 / MM-12）
 - [ ] 脚手架生成的新应用构造后 `ctx.text_ai.get("<id>.body")` 非空；应用源码里没有 `TextSurface` 子类、`_show_ai_menu` 或自造的 AI 按钮，AI 入口由 `MarkdownPreviewEditor` 自带（APP-R16 / TA-23）
+- [ ] 进编辑态：源码与渲染结果**同屏可见**，敲下 `# 标题` 后 300ms 内预览出现大标题，不用点「预览」按钮，也不切换页面（APP-R18 / NS-16 / MM-13）
+- [ ] 窄栏（右栏 < 620px）时同屏自动改为上下分栏，源码与预览都不被压到 0 宽；拖分栏条后比例保持（APP-R18）
+- [ ] 应用设置里关掉「编辑时同屏预览」后，编辑态只剩源码且渲染不再随击键刷新；切到另一个应用不受影响，`apply_settings()` 里的构造期 early return 不能吞掉这项设置（APP-R18 / AS-2）
+- [ ] 切换亮 / 暗主题：只读预览与同屏预览用同一套 token，标题、代码块底色、模式图标同时变色（APP-R18 / TH-6）
+- [ ] 预览态与编辑态各点一次「✨ AI」执行智能排版并采纳：两处视图都立刻刷新、都不切模式、都能 `Ctrl+Z` 撤回（TA-24 / TA-19）
+- [ ] 新应用源码里搜不到 `ai_button()` / `mode_button()` / `aiApplied.connect` / `set_document_key`；不传 `ctx` 构造控件时 ✨ 按钮为禁用态且点击不抛异常（APP-R17 / APP-R12）
+- [ ] 控件内建 AI 工具栏：快捷按钮数与该应用菜单动作数一致，点「润色」与在 ✨ 菜单里点「润色」走同一条执行链；无可用动作时不出现死按钮（APP-R19 / TA-25）
+- [ ] 工具条「B / I / H / 列表 / 引用 / 代码 / 链接」对选区生效且 `Ctrl+Z` 一次撤回；「撤销 / 重做 / 还原」可用，还原后仍能撤销回来（APP-R19 / TA-12）
+- [ ] 点「源码」进入全幅 Markdown 源文件视图；「复制源码」得到的内容与保存的 `.md` 正文逐字一致（APP-R18）
+- [ ] 应用声明 `MarkdownAI(variables={...})` 或运行时 `set_variables()` 后，提示词里 `{{key}}` 被替换、system 带「本次参数」；保留字 `{{input}}` 不被覆盖；旧 surface 无 `variables()` 时不报错（APP-R20 / TA-26）
 
 ### 16.9 AI 文字助手（§19）
 
@@ -1573,6 +1584,9 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 - [ ] 亮暗主题下「✨ 加工答案」按钮与只读结果卡文字完整、不裁半个字（TH-18）
 - [ ] 预览态下 `Ctrl+Shift+J` 仍能列出笔记 / 备忘录的动作（surface 没因编辑器隐藏而消失）；无选区时按整篇取文，采纳后**预览立刻刷新**且仍停在预览态；`Ctrl+Shift+G` 在预览态给出明确提示而不是画灰字（TA-22 / TA-21 / TA-15）
 - [ ] 预览态点正文控件自带的「✨ AI」能列出该应用真实可用的动作；采纳「智能排版」后预览立刻刷新且仍停在预览态，采纳「续写」追加到末尾且可撤销；发起请求后切换条目或改稿，旧结果卡被 `revision()` 拒绝写入、内容仍可复制（TA-23 / TA-11 / TA-22）
+- [ ] 编辑态同屏预览打开时 `TextSurface.widget()` 仍返回**可见的 `MediaTextEdit`**，浮条 / 命令面板 / 就地建议四道门逐条不受影响；采纳回写后同屏预览同步刷新（TA-24 / TA-22 / TA-15）
+- [ ] AI 工具栏点击不会新开请求链路：一次点击只经 `AssistHost.run` 发起一次任务，取文用点击那一刻的选区；菜单为空时给明确提示而不是静默（TA-25 / TA-4）
+- [ ] 模板参数只进内存：参数值不出现在 `data/text_ai_log.json`，也不写进 `prompts.json`（TA-26 / DT-12）
 
 ### 16.10 打包与安装（§15.1）
 
@@ -1654,6 +1668,10 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 详细契约（manifest 字段、生命周期、导入导出格式、降级矩阵）见 `docs/APP-PLATFORM.md`。
 | APP-R15 | **Markdown 预览编辑是平台控件，不是应用各自的实现**（v3.64）：宿主 `app/ui/md_editor.py::MarkdownPreviewEditor` 统一提供 ① 只读渲染（`core/uikit.MarkdownView`）/ 源码编辑（`MediaTextEdit`）双态 `QStackedWidget`；② 一枚**带图标的模式按钮**（默认态「编辑」，点击进编辑；编辑态「预览」，点击回预览），按钮交给应用嵌进自己的工具条；③ **出厂默认预览**；④ 双击预览正文进编辑（`MarkdownView.edit_requested`），单击仍归选中复制 / 图片 / 外链；⑤ 空正文时预览页给可行动的空态提示（APP-R12）；⑥ `apply_theme()` 重渲染预览并按主题色重绘图标；⑦ `text()` / `set_text()` / `set_base()` / `set_image_sink()` / `is_preview()` / `set_mode()` / `modeChanged` / `ai_button()` / `surface()` / `aiApplied` 是全部对外接口，**控件不碰落盘、不认识 Controller；v3.66 起内建 AI 文本面（APP-R16 / TA-23），但仍不新开请求链路**。三个应用一律接入它，禁止再各建一份 `QButtonGroup` 与 `_set_mode` | 三个应用打开都是渲染结果，点「编辑」才见源码；改主题后预览与图标同色 |
 | APP-R16 | **AI 文本面内建于平台控件**（v3.66 / TA-23）：`MarkdownPreviewEditor` 构造时按 `MarkdownAI` 元数据创建并 `ctx.text_ai.attach()` 一个 `MarkdownSurface`，自带 `✨ AI` 按钮（`ai_button()`）与动作菜单；取文 / 回写 / `revision()` / 预览态降级只实现这一份。应用只声明 `surface_id` / `label` / `constraints` / `actions` / `ghost_action` 五项，**不再定义 `TextSurface` 子类、不再写 `_show_ai_menu`**；控件不拼 messages、不建面板、不发起请求、不读写 repo，采纳只发 `aiApplied` 信号交页面落盘 | 脚手架新应用构造后 `ctx.text_ai.get("<id>.body")` 非空；预览态点 ✨ 能拿到动作菜单；三种回写都刷新预览且不切态；换条目后旧结果卡被 `revision()` 拒绝 |
+| APP-R17 | **平台控件一行接入**（v3.67）：`MarkdownPreviewEditor` 自带 `toolbar()` 内建工具条（✨ AI / 模式 / 同屏开关，应用只需一次 `addWidget`）、`bind(on_save, on_dirty, on_image)` 一次接好采纳落盘 / 标脏 / 图片回调、`set_text(md, key=…)` 合并换条目与版本号递增；应用不再逐个摆按钮、不再各自连 `aiApplied` / `textChanged` / `set_image_sink`。`ctx` 缺失或该应用无可用 AI 动作时，✨ 按钮**显式禁用并说明原因**，不许点了没反应；无 AI 能力的应用仍可用预览 / 编辑 / 同屏渲染（APP-R12 / APP-R10 不回退） | 脚手架新应用源码里搜不到 `ai_button()` / `mode_button()` / `aiApplied.connect` / `set_document_key`；不传 `ctx` 构造控件，✨ 按钮为禁用态且不抛异常 |
+| APP-R18 | **编辑态同屏实时预览**（v3.67）：编辑页由 `QSplitter` 承载源码 `MediaTextEdit` 与只读 `MarkdownView`，击键后 300ms 短防抖重渲染；宽度 < 620px 时自动改上下分栏、比例可拖；`live_preview`（默认 `true`）按应用独立存储，关掉后编辑态只剩源码。**Markdown 源码仍是唯一真源**，`text()` / 选区 / `revision()` / 撤销栈 / 图片 / Mermaid / 导出契约逐条不变，不做 HTML→Markdown 反向序列化、不新开 AI 请求链路；`apply_theme()` 同时重渲染两处视图 | 编辑态敲 `# 标题` 后同屏出现大标题；改主题两处同色；关设置后不再刷新；`TextSurface.text()` 仍等于 `editor.toPlainText()` |
+| APP-R19 | **控件内建 AI 工具栏 / 常用编辑工具 / 编辑回退**（v3.67）：`ai_bar` 每个可用动作一枚快捷按钮，首屏经 `AppContext.text_actions_for()` 查询动作、按钮只存动作 id，点击时取一张新菜单按 id `emit` 其 `triggered` 走 `run(surface, id)`，**不新开第四条 AI 执行链**；`edit_bar` 提供加粗 / 斜体 / 标题 / 两种列表 / 引用 / 行内代码 / 链接八种格式，一律 `QTextCursor` + `beginEditBlock()` 保证一次可撤、不清空撤销栈；回退三档 = 撤销（`undoAvailable`）、重做（`redoAvailable`）、还原（回到 `set_text()` 原文快照，用全选 `insertText` 仍可撤销回来）；预览态禁用改写类工具。两条工具带是 `QToolBar`，窄栏自动把放不下的动作收进扩展菜单，不裁字（TH-18） | 工具栏按钮数 = 菜单动作数且点击只发起一次任务；选中一段点 B 后 `Ctrl+Z` 一次回到原文；还原后再撤销能回到改后的正文 |
+| APP-R20 | **AI 模板参数注入**（v3.67 / TA-26）：`MarkdownAI.variables` 静态声明 + `set_variables()` / `set_variable()` 运行时按条目注入；`MarkdownSurface.variables()` 交给内核，`TextAssistant.plan()` 合并保留字后传给 `PromptStore.prompt(pid, body, variables=…)`；`fill_vars()` 先替换 `{{key}}`（保留 `{{input}}`）再由 `fill()` 填正文，并在 system 末尾追加「本次参数」清单，使没写占位符的模板也能收到参数。`input` / `label` / `app_id` / `action` 是宿主保留字、应用不可覆盖；未提供变量替换为空串；旧 `TextSurface` 无 `variables()` 时按 `{}` 兼容；变量只进内存，不落盘、不进采纳日志原文（DT-12） | 同一动作在 notes / memo 带不同参数得到不同 system；`{{input}}` 仍是正文；无 `variables()` 的旧 surface 执行动作不抛异常 |
 
 ### 18.3 应用一：笔记（`notes`）
 
@@ -1676,6 +1694,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | NS-14 | **图片**（v3.45，同 MM-11）：正文里可粘贴截图 / 拖入图片文件 / 右键插图，落成 `media/` 下的文件并插入 `![](相对路径)`；预览里按栏宽等比显示，缺图给占位；导出带 `<笔记名>.assets/`，导入收回 `media/`；列表副行与 tooltip 不露出图片路径（RD-11 / RD-12） |
 | NS-13 | **新建即可见**（v3.43，同 MM-10）：新建笔记后，新条目必须出现在列表里并被选中；搜索态下关键词对**刚新建的这条**豁免（上一条不豁免），页面不清空宿主关键词（APP-R6）。缺了这条，搜索态下「新建」等于「凭空消失」——笔记落了盘，列表一动不动，用户只能再建一条 |
 | NS-15 | **默认 Markdown 显示，点「编辑」才进编辑模式**（v3.64）：打开 / 切换笔记时右栏默认选中「预览」页（`MarkdownView` 渲染结果，只读），不直接把 `MediaTextEdit` 的光标交给用户；点工具栏「编辑」或**双击预览正文**才切到编辑态并聚焦编辑器。`MarkdownView` 只发 `edit_requested` 信号、**不劫持单击**，预览里的选中复制 / 点开图片 / 外链照旧；点在图片或链接上双击不触发切态。新建笔记是唯一例外：空正文直接进编辑态并选中标题，别让用户对着一片空白再点一次。出厂 `default_preview=true`（AS-2 差异文件里用户显式存过的值优先，不迁移）；在应用设置里关掉后回到编辑优先。切换条目 / 切页不改变用户当前手动选中的模式，只有首次构造按设置定态 |
+| NS-16 | **编辑时同屏可见排版**（v3.67，同 MM-13 / APP-R18）：笔记进编辑态后左侧（窄栏为上方）源码、右侧（下方）实时渲染，击键 300ms 内同步；可拖分栏调比例，也能在工具条一键收起同屏预览。`live_preview` 是**笔记自己的**设置项，与备忘录 / 新应用互不影响；改完点「预览」仍是全幅只读渲染，新建笔记进编辑态的例外不变（NS-15） | 编辑 `# 标题` 立刻看到大标题；保存设置后同屏开关不被构造期 early return 吞掉；`Ctrl+S` 落盘的仍是 Markdown 源码 |
 
 ### 18.4 应用二：备忘录（`memo`）
 
@@ -1695,6 +1714,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | MM-11 | **图片**（v3.45，同 NS-14）：与笔记共用 `MediaTextEdit` 与 `app/media.py`——粘贴 / 拖入 / 右键插图都落成 `media/` 文件，预览按栏宽显示，导出 `.md` 时把图片一并带出并改写链接 |
 | MM-10 | **新增即可见**（v3.43，同 NS-13）：快速新增 / 导入之后，新条目必须出现在列表里并被选中。① 搜索态下关键词对**刚新增的这条**豁免（同 MM-9），上一条不豁免；② 当前筛选装不下它时（「已完成」里新增未完成待办）**把筛选切到能看见它的一档**，并在提示里说明切到了哪档——不往严格筛选里兜条目；③ 页面不清空宿主关键词（搜索框归宿主，APP-R6），避免搜索框的词与列表内容各说各话 |
 | MM-12 | **同 NS-15：默认 Markdown 显示，点「编辑」才进编辑模式**（v3.64）：备忘录正文与笔记共用 `MarkdownView` / `MediaTextEdit` 双态，出厂默认预览、编辑按钮与双击预览进编辑、新建例外、不劫持单击等约束逐条同 NS-15；`default_preview` 作为**本应用独立**设置项（不与笔记共用一份值，AS-2），出厂 `true`。筛选 / 勾选完成态不因默认预览而改变 |
+| MM-13 | **同 NS-16：编辑时同屏可见排版**（v3.67）：备忘录与笔记共用同一份 `QSplitter` 与防抖策略，约束逐条同 NS-16；`live_preview` 为**本应用独立**设置项（AS-2），不与笔记共用一份值。勾选「已完成」/「重要」、筛选与快速新增不因同屏预览改变 | 编辑 `- [ ] 待办` 同屏看到方框；筛选切到「已完成」不影响编辑态；设置互不串 |
 
 ### 18.5 应用资产：提示词（v3.29）
 
@@ -1723,6 +1743,10 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | AS-4 | 设置必须**真的生效**且保存后立即应用（`page.apply_settings()`），不允许出现「改了没反应」的摆设项 |
 | AS-5 | 同一 key 在不同应用各存各的：改笔记的自动保存延迟不得影响备忘录 |
 | AS-6 | 无配置项的应用（如问答）：面板「设置」分区显示「本应用没有可配置项。」空态，「保存 / 恢复默认」按钮隐藏；平台「应用」页卡片标注「无配置项」 |
+
+> v3.67：`live_preview`（编辑时同屏预览，bool，默认 `true`）由笔记 / 备忘录 / 脚手架模板各自在 `settings.py` 声明，
+> 按 AS-2 存进各应用自己的差异文件、互不串值。宿主保存设置后对所有已构造页调 `apply_settings()`，
+> 页面必须在「构造期定态」的 early return **之前**应用这项设置，否则已打开过条目的页面改设置不生效（APP-R18）。
 
 ### 18.7 应用目录自包含与入口布局
 
@@ -1764,7 +1788,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | 1 | 数据全部在本地 | 平台除 AI 外没有任何网络能力，也没有数据库；需要同步 / 抓取就不属于本期形态 |
 | 2 | 条目量在几千以内 | 单实例 JSON 整份读写（§17），上万条会顿挫 |
 | 3 | AI 只需「读文本 → 出文本」 | 内核没有图片输入、TTS / STT、embedding |
-| 4 | 界面能装进「左列表 + 右详情」 | `ListDetailPage` / `MarkdownPreviewEditor`（含 `MarkdownView` 与内建 AI 文本面，APP-R16）是既有骨架；撑不进去就要新写一套交互，等于绕开平台。`AIPanel` 已于 v3.51 删除，不再作为骨架 |
+| 4 | 界面能装进「左列表 + 右详情」 | `ListDetailPage` / `MarkdownPreviewEditor`（含同屏实时预览与内建 AI 文本面，APP-R16 / APP-R18）是既有骨架；撑不进去就要新写一套交互，等于绕开平台。`AIPanel` 已于 v3.51 删除，不再作为骨架 |
 
 任何一条不成立，正确的动作是**补内核能力**（并把能力写进 §18.2），而不是先在应用层绕过它。
 
@@ -1902,6 +1926,9 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | TA-16 | **采纳率可见且只读**：日志是唯一数据源，聚合在内核 `TextAssistant.stats()`（总量 / 采纳率 / 按动作 / 按应用 / 平均耗时），UI 只渲染返回值；放弃计入分母；设置页只放度量，不注册 `TextSurface`、不放任何能发起加工的入口（TA-9 边界不变）；日志缺失或畸形按空表；清空须二次确认并走 `atomic_write`，展示层不出现任何正文片段、不上传 | 统计卡数字与 `data/text_ai_log.json` 逐条对得上；清空后统计归零；设置页不出现浮条或 ✨ 按钮 |
 | TA-22 | **预览态的文本面仍然可用**（v3.64）：组件应用正文默认 Markdown 只读预览后，`TextSurface.widget()` 必须返回**当前可见控件**（编辑态 = `MediaTextEdit`，预览态 = `MarkdownView`），否则 `AssistHost.visible_surfaces()` 会因 `QStackedWidget` 非当前页 `isVisible()==False` 把整个 surface 判为不可见，命令面板 / 浮条 / AI 动作全部消失。预览态 `selection()` / `block()` 返回空串，按 TA-21「无选中即整篇」走整篇动作，**不做渲染文档 → 源码的位置映射**；`text()` 始终读 `editor.toPlainText()`（正文唯一真源，预览只是它的一种呈现）；`apply()` 写回 editor 后由 `_flush()` 触发 `set_markdown()` 刷新预览，不切换模式、不弹到编辑态。就地建议因 `widget()` 不再是带 `set_ghost` 的编辑器而自动跳过（TA-15 四道门之一），不新增开关 |
 | TA-23 | **文本面由控件声明，应用只给元数据**（v3.66）：notes / memo / `_template` 三份 `TextSurface` 子类收进 `app/ui/md_editor.py::MarkdownSurface`，成为唯一真源；控件经 `AppContext` 的 `text_ai` / `text_menu_for` 窄接口自注册与取菜单，不新开 AI 请求链路（TA-1 / APP-R1 / APP-R10 不变）；`widget()` 仍按 TA-22 返回当前可见控件；`revision()` 由控件的 `<条目 key>:<_rev>` 提供，`set_text` / `set_document_key` / 编辑器改动都递增；`apply()` 写回用 `QTextCursor` 保留撤销栈，末尾只发 `aiApplied` 信号，落盘仍归页面；`page._surface` 是控件 surface 的别名，宿主、命令面板、统计卡与既有验收不受影响 | 三应用源码里搜不到 `class .*BodySurface` 与 `_show_ai_menu`；控件构造后注册表里有对应 surface；预览态菜单、采纳回写、防误写与迁移前逐条等价 |
+| TA-24 | **同屏预览不惊动文本面**（v3.67）：编辑态由 `QSplitter` 分成源码与只读渲染两栏后，`TextSurface.widget()` 仍返回**可见的 `MediaTextEdit`**（不是只读渲染、也不是隐藏控件），因此 `AssistHost.visible_surfaces()`、浮条、命令面板与就地建议的四道门（`set_ghost`）逐条不变（TA-22 / TA-15）；同屏预览只读、不注册 surface、不吞选区；AI 采纳写回 editor 后，编辑态刷新同屏预览、预览态刷新只读预览，**两处都不切换模式**；`revision()` / 撤销栈 / `aiApplied` 落盘信号保持 TA-23 语义 | 编辑态与预览态各执行一次整篇动作，两处视图都刷新且不切态、能撤销；同屏预览里选中文字不会多出一个 surface；`Ctrl+Shift+G` 在编辑态仍可用 |
+| TA-25 | **AI 工具栏复用菜单，不新开执行链**（v3.67）：控件首屏经 `AppContext.text_actions_for(surface)`（宿主装配为 `AssistHost.actions_for`）**只查询**动作列表，为每个动作建一枚只存 `id` 的按钮，不造菜单、不发起请求；按钮点击时才向 `ctx.text_menu_for()` 取一张新菜单，按 `QAction.data()` 里的 id 找到对应项并 `emit` 菜单的 `triggered(QAction)`，由菜单自己的 `on_pick → AssistHost.run(surface, aid)` 执行。菜单用完即回收，按钮不持有 `QAction`；`build_menu()` 的取文发生在 `plan()` 那一刻，所以工具条按钮拿到的是**当前**选区而非建栏时的快照。切视图 / 改设置 / 首次显示时按查询接口重建，反映自建动作增删；非 `QAction` 条目与空菜单安全跳过并给提示，不留死按钮（TA-4 / TA-13） | 首屏就有 AI 工具栏；一次点击只发起一个任务；选区动作从工具条点仍能只改选中部分；用户新增自建动作后工具栏自动多一枚按钮 |
+| TA-26 | **模板参数是运行时数据，不是提示词资产**（v3.67）：变量由应用声明 / 注入，经 `TextSurface.variables()` 进 `plan()`，只影响本次 `messages`；不写 `prompts.json`、不进 `templates.json`、不记进采纳日志（DT-12 不记原文）；保留字由宿主注入，应用变量不得覆盖 `input` / `label` / `app_id` / `action`；`PromptStore.prompt()` 第三参可选，旧调用逐字兼容 | 改参数后不产生任何落盘；日志里搜不到参数值；旧 surface 无需改动即可执行动作 |
 
 ### 19.6 交互与阶段
 

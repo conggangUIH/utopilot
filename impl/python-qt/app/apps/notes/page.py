@@ -64,6 +64,10 @@ class NotesPage(ListDetailPage):
         st = self.ctx.settings
         ms = int(st.get("autosave_ms", 800) or 800)
         self._save_timer.setInterval(max(300, ms))
+        # 同屏预览与「构造期定态」无关，必须在下面的 early return 之前应用，
+        # 否则打开过条目的页面改设置不会生效（APP-R18 / AS-2）。
+        self.body.set_live_preview(bool(st.get("live_preview", True)))
+        self.body.refresh_ai_actions()
         # 构造期必须定一次态：refresh() 可能已经选中第一条笔记（_cur_id 非空），
         # 只用 _cur_id 当哨兵会让「默认预览」被整段跳过。之后用户手动切过模式，
         # 保存设置时就不该再把它抢回去（NS-15 / APP-R15）。
@@ -151,6 +155,7 @@ class NotesPage(ListDetailPage):
                 surface_id="notes.body",
                 label="笔记正文",
                 ghost_action="continue",
+                variables={"tone": "保持作者原有语气", "language": "与原文同语言"},
                 constraints={
                     "format": "Markdown（标题层级、列表、代码块按原文保留）",
                     "must_keep": ["原文的 Markdown 结构",
@@ -159,8 +164,10 @@ class NotesPage(ListDetailPage):
                 },
             ),
         )
-        self.body.modeChanged.connect(self._on_mode_changed)
-        self.body.aiApplied.connect(self._flush)
+        # 一行接入（APP-R17）：工具条 / AI 文本面 / 图片回落 / 采纳落盘全在控件里，
+        # 页面只把「改了之后怎么办」四个回调交给它。
+        self.body.bind(self._flush, self._touch, self.insert_image,
+                       self._on_mode_changed)
 
         self.btn_export = QPushButton("导出", editor, objectName="GhostMini")
         self.btn_export.clicked.connect(self.export_current)
@@ -172,19 +179,15 @@ class NotesPage(ListDetailPage):
         self.btn_del = QPushButton("删除", editor, objectName="Danger")
         self.btn_del.clicked.connect(self.delete_current)
 
-        bar.addWidget(self.body.ai_button())
-        bar.addWidget(self.body.mode_button())
         bar.addStretch(1)
         bar.addWidget(self.btn_copy)
         bar.addWidget(self.btn_export)
         bar.addWidget(self.btn_del)
         v.addLayout(bar)
 
-        self.body.set_image_sink(self.insert_image)
         self.body.editor.setPlaceholderText(
             "支持 Markdown：# 标题　- 列表　**粗体**　| 表格 |　``` 代码块 ```\n"
             "截图可直接 Ctrl+V 粘贴，图片文件可拖进来（右键也能插入）")
-        self.body.editor.textChanged.connect(self._touch)
         # 别名：保存 / 导出 / 复制仍按老名字取正文，
         # 换成平台控件不该逼着整页改写（APP-R15）。
         self.editor = self.body.editor
@@ -272,13 +275,14 @@ class NotesPage(ListDetailPage):
         self._save_timer.stop()
         self._dirty = False
         self._cur_id = note["id"] if note else ""
-        self.body.set_document_key(self._cur_id)   # revision 的条目部分（TA-11 / TA-23）
         if note is None:
             self.stack.setCurrentWidget(self.empty_page)
+            self.body.set_text("", key=self._cur_id)
         else:
             self.stack.setCurrentWidget(self.editor_page)
             self.title_edit.setText(note.get("title") or "")
-            self.body.set_text(note.get("body") or "")
+            # key 一并完成「换条目 + 递增 revision」（APP-R17 / TA-11）
+            self.body.set_text(note.get("body") or "", key=self._cur_id)
             self._update_meta(note)
         self._loading = False
 

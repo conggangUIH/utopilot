@@ -91,7 +91,7 @@ def cmd_new(args) -> int:
 
     print(f"✓ 已生成 {dest}")
     print("  下一步：")
-    print(f"   1) 编辑 {dest / 'page.py'}（数据 / 列表 / MarkdownAI 元数据三处）")
+    print(f"   1) 编辑 {dest / 'page.py'}（数据 / 列表 / MarkdownAI 元数据三处；工具带与 AI 由控件自带）")
     print(f"   2) 重启 uTopilot，导航「应用」区会出现「{name}」")
     print("   3) 自检：python tests/check_apps.py")
     return 0
