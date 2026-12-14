@@ -238,7 +238,7 @@ class Controller:
         """
         hk = store.get_settings().get("hotkeys") or config.DEFAULT_HOTKEYS
         m = QMenu(parent)
-        m.addAction(f"💬 快速提问 ({hk.get('quick', 'Alt+Space')})").triggered.connect(self.show_quick)
+        m.addAction(f"💬 快速输入 ({hk.get('quick', 'Alt+Space')})").triggered.connect(self.show_quick)
         m.addAction(f"✂ 划词提问 ({hk.get('selection', 'Alt+Q')})").triggered.connect(self.capture_and_quick)
         m.addAction("🗂 打开主窗口").triggered.connect(self.show_main)
         sub = self.app_menu(m)
@@ -284,7 +284,7 @@ class Controller:
         """返回 (成功映射, 失败的热键动作名)。"""
         self.hotkeys.register(hk)
         failed = getattr(self.hotkeys, "failed", None)
-        name = {"quick": "快速提问", "selection": "划词提问", "main": "主窗口"}
+        name = {"quick": "快速输入", "selection": "划词提问", "main": "主窗口"}
         return hk, (name.get(failed, "") if failed else "")
 
     def hotkeys_map(self):

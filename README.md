@@ -1,6 +1,6 @@
 # uTopilot · 桌面 AI 智能助手
 
-> 五个无边框窗口（主窗 / 快速条 / 会话窗 / 悬浮球 / 托盘）+ 统一错误提示窗 · 快速提问秒转会话 · 智能探测与自动选型 · 失败换模型重试 · 结构化答案 · 记录与收藏支持关键字检索。
+> 五个无边框窗口（主窗 / 快速条 / 会话窗 / 悬浮球 / 托盘）+ 统一错误提示窗 · 统一输入秒转会话 · 智能探测与自动选型 · 失败换模型重试 · 结构化答案 · 记录与收藏支持关键字检索。
 >
 > v3.28 起改造为**组件化应用平台**：大模型访问收敛到内核 `app/core/ai.py`，**一个目录 = 一个应用**（笔记 / 备忘录已接入），新增应用不需要改宿主代码。详见 [平台契约](docs/APP-PLATFORM.md) 与 [PRD §18](docs/PRD-uTopilot.md)。
 >
@@ -47,7 +47,7 @@ uTopilot/
 
 - **Python-Qt 版（源码跑）**：进入 `impl/python-qt`，双击 `run.bat`（首次自动装依赖）。
 - **装成桌面程序**：`impl/python-qt` 下执行 `python tools\build_exe.py`，产出免安装目录 `dist\uih.topilot\`（主程序 `uih.topilot.exe`）与安装包 `dist\uih.topilot-<版本>-setup.exe`；安装包按用户装到 `%LOCALAPPDATA%\Programs\uTopilot`，自带图标、开始菜单快捷方式，卸载默认保留笔记与密钥（PRD §15.1）。
-- 常用入口：`Alt+Space` 快速提问 → Enter 转入会话窗；`Alt+Shift+U` 主窗口；`Ctrl+K` 搜索记录 / 收藏。
+- 常用入口：`Alt+Space` 统一输入 → Enter 转入会话窗；`Alt+Shift+U` 主窗口；`Ctrl+K` 搜索记录 / 收藏。
 
 运行、构建与排错见 `impl/python-qt/README.md`。
 

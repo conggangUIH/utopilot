@@ -1,7 +1,8 @@
 """品牌标识渲染（PRD v3.18 / TH-16、v3.60 / TH-27）。
 
-Logo 唯一真源：`design/logo/uTopilot-logo.svg`（主标）、`uTopilot-logo-outline.svg`（白色线稿）；
-运行时副本：`app/assets/logo.svg` / `logo-outline.svg`，并由 `tools/build_rc.py`
+Logo 唯一真源：`design/logo/uTopilot-logo.svg`（蓝色犬形主标）、`uTopilot-logo-outline.svg`
+（白色犬形，深色界面用）与 `uTopilot-logo-tile.svg`（蓝底白犬方形图标，供托盘 / 任务栏 / exe）；
+运行时副本：`app/assets/logo.svg` / `logo-outline.svg` / `logo-tile.svg`，并由 `tools/build_rc.py`
 编译进 `app/rc_assets.py`（Qt 资源系统，`:/assets/logo.svg`）。
 
 所有徽标（导航 / 标题栏 / 快速条）、悬浮球、托盘与任务栏图标都必须从这里取图：
@@ -25,11 +26,10 @@ from . import rc_assets  # noqa: F401  注册 :/assets/*（TH-27），必须早�
 ASSETS = Path(__file__).resolve().parent / "assets"
 LOGO = ASSETS / "logo.svg"
 LOGO_OUTLINE = ASSETS / "logo-outline.svg"
+LOGO_TILE = ASSETS / "logo-tile.svg"
 
-# 悬浮球取样区（512 画布坐标）：完整内容包围盒（方底 32~480、尾巴到 ~509）
-# 四周再留 10~24 呼吸边距的方形窗口。悬浮球直接铺这一块，
-# 即得「圆角方底 + 尾巴 + U + 红点」的完整品牌剪影。
-BALL_BOX = QRectF(10.0, 8.0, 502.0, 502.0)
+# 悬浮球取样区（800 画布坐标）：犬形是透明底整幅图形，整枚铺满方形即可
+BALL_BOX = QRectF(0.0, 0.0, 800.0, 800.0)
 
 # 交给系统按 DPI 取用的尺寸集（PRD W5-R1）
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
@@ -82,7 +82,7 @@ def _render(path, size, dpr=1.0, box=None):
 
 
 def pixmap(size, outline=False, dpr=None):
-    """整枚 Logo（气泡 + U + 红点）。outline=True 取白色线稿版（深色界面用）。"""
+    """整枚 Logo（犬形）。outline=True 取白色犬形（深色界面用）。"""
     d = _dpr(dpr)
     key = (int(size), bool(outline), round(d, 2), "full")
     if key not in _cache:
@@ -91,7 +91,7 @@ def pixmap(size, outline=False, dpr=None):
 
 
 def ball_pixmap(size, dpr=None):
-    """悬浮球用：整枚 Logo 气泡剪影（含尾巴），按内容包围盒铺满方形。"""
+    """悬浮球用：透明底犬形整幅铺满方形（不再裁气泡主体）。"""
     d = _dpr(dpr)
     key = (int(size), round(d, 2), "ball")
     if key not in _cache:
@@ -111,7 +111,7 @@ def _blank(pm):
 
 
 def icon():
-    """托盘 / 任务栏 / 窗口图标：同一 SVG 的多尺寸集合。
+    """托盘 / 任务栏 / 窗口图标：方形蓝底白犬的多尺寸集合（16px 也认得出）。
 
     qrc 正常时这一步就够；万一 qrc 也没编进去（构建漏跑 build_rc），
     退到同源派生的 `uTopilot.ico` —— 图标变空是那种「装完了才发现」的静默失败，
@@ -119,7 +119,7 @@ def icon():
     """
     ic = QIcon()
     for s in ICON_SIZES:
-        ic.addPixmap(_render(LOGO, s, 1.0))
+        ic.addPixmap(_render(LOGO_TILE, s, 1.0))
     if _blank(ic.pixmap(32, 32)):
         ico = ASSETS / "uTopilot.ico"
         if ico.exists():
@@ -128,7 +128,7 @@ def icon():
 
 
 def badge(size, parent=None, object_name="LogoBadge"):
-    """带 Logo 的 QLabel，替代原来的「渐变方块 + 文字 U」。"""
+    """带犬形 Logo 的 QLabel，替代原来的「渐变方块 + 文字 U」。"""
     lb = QLabel(parent)
     lb.setObjectName(object_name)
     lb.setFixedSize(size, size)

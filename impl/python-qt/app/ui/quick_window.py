@@ -26,7 +26,8 @@ class QuickWindow(QWidget):
         self._drag = None
         self._win_pos = QPoint()
         self._state = "hidden"
-        self._fade = None
+        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade.finished.connect(self._after_fade_out)
         self._shake = None
         self._source = "quick"
         self._placeholder = "输入问题或要记的事，Enter 开始…"
@@ -207,12 +208,12 @@ class QuickWindow(QWidget):
         if not keep_text:
             self.input.clear()
         self._state = "hidden"
-        self._fade_to(0.0, 90, then_hide=True)
+        self._fade_to(0.0, 90)
 
     def finish_handoff(self):
         """交接：淡出并隐藏，输入已在派发时清空。"""
         self._state = "streaming"
-        self._fade_to(0.0, 90, then_hide=True)
+        self._fade_to(0.0, 90)
 
     def rollback(self, question):
         """派发异常回滚：重新显示并回填问题（3.8.5）。"""
@@ -225,20 +226,16 @@ class QuickWindow(QWidget):
         self.input.setFocus()
         self.input.selectAll()
 
-    def _fade_to(self, end, ms, then_hide=False):
-        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
+    def _fade_to(self, end, ms):
+        """复用同一只动画：连续呼出 / 隐藏时不会两只动画抢 windowOpacity。"""
+        self._fade.stop()
         self._fade.setDuration(ms)
         self._fade.setStartValue(self.windowOpacity())
         self._fade.setEndValue(end)
-        if then_hide:
-            self._fade.finished.connect(self._after_fade_out)
         self._fade.start()
 
     def _after_fade_out(self):
-        try:
-            self._fade.finished.disconnect()
-        except TypeError:
-            pass
+        # 淡入结束时 state=shown，不隐藏；隐藏由调用方先把 state 置 hidden/streaming
         if self._state in ("hidden", "streaming"):
             self.hide()
 
@@ -300,7 +297,9 @@ class QuickWindow(QWidget):
         self.input.clear()
         self.end_routing()                  # 先清空再恢复可编辑：发送键按空文本禁用
         label = "已存为笔记" if kind == "note" else "已存为备忘"
-        self.receipt_label.setText(f"{label}《{title}》")
+        shown = title if len(title) <= 18 else title[:18] + "…"
+        self.receipt_label.setText(f"{label}《{shown}》")
+        self.receipt_label.setToolTip(f"{label}《{title}》")
         self.receipt.show()
         self.setFixedHeight(H + 34)
         self.bar.setFixedHeight(H)

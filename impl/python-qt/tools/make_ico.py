@@ -4,6 +4,9 @@
 - 打包 exe 时 `PyInstaller --icon`，资源管理器 / 任务栏里显示我们的 Logo 而不是 Python 的；
 - 运行时 `brand.icon()` 兜底（Qt 读 SVG 优先，ICO 只服务外部工具与系统外壳）。
 
+源图用 `logo-tile.svg`（蓝底白犬方形图标）：小尺寸下比透明底犬形更清楚，
+与界面里的透明犬形徽标是同一犬形路径的两种呈现。
+
 用法（普通环境，直接写盘）：
 
     python tools\\make_ico.py
@@ -14,7 +17,7 @@
     python tools\\make_ico.py --stdout > app\\assets\\uTopilot.ico
 
 帧格式：≤64px 用 32bpp BMP（带 alpha 与 AND mask，小尺寸缩放不糊），
-128/256 用 PNG（Vista+ 支持，体积小）。全部来自 `app/assets/logo.svg`。
+128/256 用 PNG（Vista+ 支持，体积小）。全部来自 `app/assets/logo-tile.svg`。
 """
 import argparse
 import os
@@ -31,7 +34,7 @@ from PyQt5.QtGui import QImage, QPainter                         # noqa: E402
 from PyQt5.QtSvg import QSvgRenderer                             # noqa: E402
 
 SIZES = (16, 24, 32, 48, 64, 128, 256)
-SVG = ROOT / "app" / "assets" / "logo.svg"
+SVG = ROOT / "app" / "assets" / "logo-tile.svg"
 OUT = ROOT / "app" / "assets" / "uTopilot.ico"
 
 

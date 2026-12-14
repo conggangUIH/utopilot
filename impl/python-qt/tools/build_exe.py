@@ -228,6 +228,7 @@ def check_frozen_layout():
     internal = EXE_DIR / "_internal"
     base = internal if internal.exists() else EXE_DIR
     need = [base / "app" / "assets" / "logo.svg",
+            base / "app" / "assets" / "logo-tile.svg",
             base / "app" / "assets" / "assets.qrc",
             base / "app" / "assets" / "qss" / "check.png"]
     apps = ROOT / "app" / "apps"
@@ -240,7 +241,7 @@ def check_frozen_layout():
     # 本机构建机上它偶尔会被安全软件从 dist 清掉，缺了不该拦住构建，但要吱一声。
     if not (base / "app" / "assets" / "uTopilot.ico").exists():
         _say("      提示：dist 里没有 uTopilot.ico（不影响运行，图标走 qrc 资源）")
-    _say(f"      资源自检通过：assets 与 {len(need) - 3} 个应用 manifest 都在包里")
+    _say(f"      资源自检通过：assets 与 {len(need) - 4} 个应用 manifest 都在包里")
 
 
 def main():

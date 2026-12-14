@@ -197,7 +197,7 @@ impl/python-qt/
 ├─ main.py                      # 宿主：Controller（Boot / 托盘 / 热键 / 窗口编排 / 交接）
 ├─ tools/
 │  ├─ scaffold_app.py           # 应用脚手架：一键生成新组件应用（APP-R9）
-│  ├─ make_ico.py               # 从 logo.svg 生成多尺寸 uTopilot.ico（W5-R7：打包与外壳用）
+│  ├─ make_ico.py               # 从 logo-tile.svg 生成多尺寸 uTopilot.ico（W5-R7：打包与外壳用）
 │  ├─ make_qss_icons.py         # 从 SVG 预渲染 QSS 用的 PNG（TH-27：磁盘 SVG 打包后是密文）
 │  ├─ build_rc.py               # assets.qrc → app/rc_assets.py（TH-27：图形编进包）
 │  └─ build_exe.py              # 一条命令打包：刷新 qrc/PNG → PyInstaller → uih.topilot.exe（带图标/版本），再出安装包（PK-1 / PK-9 / PK-10）
@@ -496,7 +496,7 @@ impl/python-qt/
 | W2-R2 | **无自绘标题栏**；整条即输入区。窗口可拖动：按住除输入框与下拉以外的区域拖动，拖动阈值 3px |
 | W2-R3 | 双击条体空白处 = 位置复位到默认居中位置 |
 | W2-R4 | 窗口位置记入 `settings.quickBarPos`，下次呼出恢复 |
-| W2-R5 | 左侧 30×30 Logo 徽标（会话气泡 + 字母 U + 红色亮点，由 SVG 渲染，非文字），不可点击 |
+| W2-R5 | 左侧 30×30 犬形 Logo 徽标（单一犬形剪影，由 SVG 渲染，非文字），不可点击 |
 | W2-R6 | 模板下拉 150px，显示「图标 + 名称」，切换后本次提问使用该模板 |
 | W2-R7 | 输入框为单行，占位「输入问题或要记的事，Enter 开始…」（v4.1）；呼出时自动聚焦并**全选已有文本** |
 | W2-R8 | 右侧 `↵` 按钮 40×40，与 Enter 等效；输入为空时按钮禁用（灰色） |
@@ -592,15 +592,15 @@ impl/python-qt/
 
 | 编号 | 需求 |
 |---|---|
-| W4-R1 | 60×60 异形窗（`WA_TranslucentBackground`），绘制**整枚 Logo 气泡剪影**（`brand.ball_pixmap(60)`，圆角方底 + 尾巴 + 白 U + 红点，与托盘/徽标同一 SVG 真源）；无边框、无标题栏，命中区为 60×60 方窗 |
+| W4-R1 | 60×60 异形窗（`WA_TranslucentBackground`），绘制**整枚透明犬形 Logo**（`brand.ball_pixmap(60)`，与托盘/徽标同一犬形 SVG 真源）；无边框、无标题栏，命中区为 60×60 方窗 |
 | W4-R2 | 置顶，不占任务栏，不出现在 Alt+Tab；**可由用户隐藏**（W4-R11），隐藏期间不响应任何点击 / 拖动 / 右键 |
 | W4-R3 | **单击**（按下到抬起位移 < 3px）= 呼出 W2 快速条，220ms 内等待是否双击 |
 | W4-R4 | **双击** = 打开 W1 主窗口，并抑制单击触发 |
 | W4-R5 | **拖动** = 移动位置；松手后吸附到屏幕边缘：距左右边缘 < 24px 时贴边（横向靠齐），纵向保持 |
 | W4-R6 | 位置记入 `settings.ballPos`，重启恢复；若该点不在任何屏幕可用区，则回到默认（右侧 80px、纵向 38%） |
-| W4-R7 | **右键**弹原生菜单：`💬 快速提问 (Alt+Space)` / `✂ 划词提问 (Alt+Q)` / `🗂 打开主窗口` / **`🧩 应用` 子菜单** / 分隔线 / `隐藏悬浮球` 或 `显示悬浮球`（W4-R11）/ `⏻ 退出 uTopilot`；整份菜单与托盘菜单由 `Controller.quick_menu()` 一次生成，不许两处各写一遍（APP-R8 / W5-R8） |
+| W4-R7 | **右键**弹原生菜单：`💬 快速输入 (Alt+Space)` / `✂ 划词提问 (Alt+Q)` / `🗂 打开主窗口` / **`🧩 应用` 子菜单** / 分隔线 / `隐藏悬浮球` 或 `显示悬浮球`（W4-R11）/ `⏻ 退出 uTopilot`；整份菜单与托盘菜单由 `Controller.quick_menu()` 一次生成，不许两处各写一遍（APP-R8 / W5-R8） |
 | W4-R8 | 菜单项显示当前实际热键值，改键后菜单文案同步更新 |
-| W4-R9 | 拖动过程中不显示 tooltip；静止时 tooltip 为「uTopilot · 单击快速提问，双击主窗口」 |
+| W4-R9 | 拖动过程中不显示 tooltip；静止时 tooltip 为「uTopilot · 单击快速输入，双击主窗口」 |
 | W4-R10 | 悬浮球不响应滚轮、不响应 hover 变形（P1 可选呼吸光环） |
 | W4-R11 | **显隐是状态，不是一次性动作**（v3.62）：`settings.showBall`（bool，默认 `true`）是唯一状态真源，启动时按它 `setVisible()`、每次切换即落盘、重启保持；隐藏走 `hide()`，**不销毁、不重建窗口**，`ballPos` 原样保留；重新显示时须按 W4-R6 再校验一次位置仍在任一屏幕可用区，否则回默认位。显隐项文案随状态在「隐藏悬浮球 / 显示悬浮球」间切换，且**以构造菜单那一刻的状态为准**（菜单写着隐藏就只做隐藏，不用 `toggle` 猜） |
 | W4-R12 | **恢复入口必须在球之外且至少两条**（v3.62）：① 托盘右键菜单（隐藏后的首要入口，W5-R8）；② 设置页「通用」›「显示悬浮球」勾选框。球右键菜单的显隐项在球隐藏后不可达，**不算恢复路径**；托盘不可用时主窗口仍按启动流程显示、`Alt+Shift+U` 仍可召回，不制造「窗口消失且无法找回」（W5-R6）。隐藏当次须给确定性反馈并写明恢复路径：主窗可见时 toast、托盘可见时气泡、设置页勾选框常驻说明；③ 设置页勾选框要在**状态切换与每次进「设置」页时**重新对齐 `settings.showBall`（页面只构造一次，只在构造时回填就会出现「球已经从托盘藏了、设置页还勾着」两套事实），同步须 `blockSignals`，否则 `setChecked` 会反向触发 `_change_ball` 再写一次盘；**不自动重新显示** |
@@ -612,7 +612,7 @@ impl/python-qt/
 | W5-R1 | 托盘图标为 Logo 徽标（同一 SVG 渲染多尺寸 16 / 24 / 32 / 48 / 64 / 128 / 256，交给系统按 DPI 取用）；tooltip「uTopilot · 桌面 AI 助手」；任务栏/窗口图标使用同一图标；打包用的 `app/assets/uTopilot.ico` 由 `tools/make_ico.py` 从同一 SVG 生成（7 档尺寸，≤64px 用 32bpp BMP、128/256 用 PNG），**禁止手工编辑 ico** |
 | W5-R2 | **单击** = 打开快速条 W2 |
 | W5-R3 | **双击** = 打开主窗口 W1 |
-| W5-R4 | 右键菜单：`💬 快速提问` / `✂ 划词提问` / `🗂 打开主窗口` / `🧩 应用` / 分隔线 / `隐藏或显示悬浮球`（W5-R8）/ `⏻ 退出`；整份与悬浮球右键菜单同源（APP-R8） |
+| W5-R4 | 右键菜单：`💬 快速输入` / `✂ 划词提问` / `🗂 打开主窗口` / `🧩 应用` / 分隔线 / `隐藏或显示悬浮球`（W5-R8）/ `⏻ 退出`；整份与悬浮球右键菜单同源（APP-R8） |
 | W5-R5 | 「退出」必须彻底结束进程：注销热键、关闭所有窗口、停止工作线程 |
 | W5-R6 | 关闭主窗口时若托盘不可用（极端环境），改为最小化而非隐藏，避免「窗口消失且无法找回」 |
 | W5-R7 | **应用身份**：启动时调用 `SetCurrentProcessExplicitAppUserModelID`（`config.APP_ID` = `UIH.uTopilot`），任务栏按钮才按自己的 AppID 归组、采用窗口图标；不声明时从 `python.exe` 启动，任务栏显示的是 Python 的 Logo 与名称，`setWindowIcon` 只改得了窗口标题栏。打包 exe 必须带 `--icon app\assets\uTopilot.ico`，且 `--add-data "app/assets;app/assets"`（漏了 add-data，运行期找不到 SVG，图标变空且不报错）。声明失败静默降级，不阻断启动。**光声明不够**（v3.60）：还要在 `HKCU\Software\Classes\AppUserModelId\UIH.uTopilot` 登记 `DisplayName` 与 `IconUri`（安装包负责），否则 Windows 找不到这个 AppID 的显示名与图标资源，任务栏按钮退成一块空白/黑块——很容易被误判成「图标没打包」（PK-9）。**源码启动不跑安装包**：该键由运行期自注册补齐，见 W5-R9 |
@@ -842,8 +842,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 
 | 动作 | 悬浮球 | 托盘 | 全局热键 | 主窗口 |
 |---|---|---|---|---|
-| 快速提问 | 单击 | 单击 | `Alt+Space` | — |
-| 统一输入（问答 / 笔记 / 备忘，v4.1） | 单击 | 单击 | `Alt+Space` | 首页输入框 |
+| 统一输入（问答 / 笔记 / 备忘） | 单击 | 单击 | `Alt+Space` | 首页输入框 |
 | 划词提问 | 右键菜单 | 右键菜单 | `Alt+Q` | — |
 | 主窗口 | 双击 / 右键菜单 | 双击 / 右键菜单 | `Alt+Shift+U` | — |
 | 应用直达 | 右键菜单 › 应用 | 右键菜单 › 应用 | — | 侧栏导航 |
@@ -853,8 +852,8 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 > 显隐这一行的不对称是**故意的**（v3.62）：球右键里的「隐藏」点了之后自己就不可达了，
 > 恢复只能靠托盘或设置页这两条球之外的路径（W4-R12 / W5-R8）。
 >
-> **v4.1**：「快速提问」一行指已属于某次会话的输入（追问 / 生成中入队，一律按问答处理）；
-> 划词只认显式前缀，未命中即问答；「统一输入」一行指未经会话绑定的冷启动输入，由 §20 分流。
+> **v4.1**：冷启动输入（快速条 / 首页）由 §20 分流；已属于某次会话的追问与生成中入队一律按问答；
+> 划词只认显式前缀，未命中即问答。
 
 ### 4.2 热键规则
 
@@ -1211,7 +1210,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | TH-13 | **行高下限**：菜单项 ≥ 40px、下拉弹出项 37±2px、单行列表项 ≥ 38px、表格数据行 ≥ 36px、两行列表项 ≥ 58px。行高 = 字号 + 上下内边距，任何「文字几乎顶满整行」的密排都视为缺陷。`QComboBox` 弹出项的行高**必须由 item delegate 给下限**（QSS `::item` 的 `padding`/`min-height` 不参与 `sizeHint`，只写 QSS 仍会挤成 27px） |
 | TH-14 | **控件不得因尺寸策略截断内容**：设置项表单行里，输入框/下拉必须占满可用宽度（`fill`），不能只按 sizeHint 收缩成固定宽度；窗口变窄时应靠下拉折叠文案 + tooltip 兜底，而不是让文字被箭头压住或出现半截省略号 |
 | TH-15 | **列表项与卡片统一「图标 + 标题 + 描述」三段式**：图标块 24×24、圆角 7px、`activebg` 底 + 主色字（选中态改 `card` 底），内容取名称首个字母（大写）或首个汉字，中文自动跳过标点；模板卡片主图标可放大至 40×40。**缺图标时不得留空或用系统图标占位**，一律用色块 + 首字表达；图标字体缺字形（新 emoji 等）时同样回退首字，绝不允许出现方框。会话 / 收藏列表（W1-C2 / W1-F9）同样适用（v3.20 的例外自 v3.23 起取消：实际使用发现去掉图标后条目辨识度明显下降，识别价值大于减层收益） |
-| TH-16 | **品牌标识单一真源**：`design/logo/uTopilot-logo.svg`（主标）与 `design/logo/uTopilot-logo-outline.svg`（白色线稿）为唯一真源，运行时副本为 `app/assets/logo.svg` / `logo-outline.svg`；所有徽标（导航 24×24、标题栏 22×22、快速条 30×30）、悬浮球、托盘与任务栏图标一律由 `app/brand.py` 渲染 SVG 得到。**禁止**再用「渐变方块 + 文字 `U`」或程序绘制的近似图形，**禁止** 用 PNG 近似（界面图标一律现渲染 SVG；`uTopilot.ico` 只是给系统外壳与打包的派生物，不参与界面绘制）。深色界面用线稿版，≤32px 允许只取 U 主体（悬浮球即为此例）。 另：打包与桌面外壳用的 `app/assets/uTopilot.ico` 是由同一 SVG 派生的产物，由 `tools/make_ico.py` 生成（7 档尺寸），**禁止手工编辑 ico、也禁止把 ico 当成新的真源**——改 Logo 只改 `design/logo/*.svg` 与其运行期副本，再重新生成一次。 |
+| TH-16 | **品牌标识单一真源**：`design/logo/uTopilot-logo.svg`（蓝色犬形主标）、`design/logo/uTopilot-logo-outline.svg`（白色犬形，深色界面用）与 `design/logo/uTopilot-logo-tile.svg`（蓝底白犬方形图标）为唯一真源，运行时副本为 `app/assets/logo.svg` / `logo-outline.svg` / `logo-tile.svg`；所有徽标（导航 24×24、标题栏 22×22、快速条 30×30）与悬浮球用透明犬形，托盘 / 任务栏 / exe 用方形 tile；一律由 `app/brand.py` 渲染 SVG 得到。**禁止**再用「渐变方块 + 文字 `U`」或程序绘制的近似图形，**禁止** 用 PNG 近似（界面图标一律现渲染 SVG；`uTopilot.ico` 只是给系统外壳与打包的派生物，不参与界面绘制）。深色界面用白色犬形。另：打包与桌面外壳用的 `app/assets/uTopilot.ico` 由 `logo-tile.svg` 派生（`tools/make_ico.py`，7 档尺寸），**禁止手工编辑 ico、也禁止把 ico 当成新的真源**——改 Logo 只改 `design/logo/*.svg` 与其运行期副本，再重新生成一次。 |
 | TH-17 | **行数型固定高度文本必须按字体度量计算**：凡是「限 N 行 + 固定像素高」的文本（卡片描述、副标题等），高度一律由真实字体度量推出（`N × fontMetrics().lineSpacing() + 余量`），**禁止**凭感觉写死像素——12.5px 字体一行实际占约 19px（含行距），写死 34px 装两行必然裁掉第二行下缘。验收手段：离屏遍历所有可见 QLabel，`heightForWidth(width)` 不得超过实际分配高度（v3.26） |
 | TH-18 | **文字不得被硬切**（v3.32）：任何展示用户文本的控件，宽度不够时必须**省略（…）**或折行，绝不允许把文字裁掉半个字。各控件落点：`QLabel` 单行走 `ElideLabel`（标题 `ElideRight`；路径 `ElideMiddle`，保留盘符与末级目录）；`QListView/QListWidget` 关闭横向滚动条并设 `ElideRight`（**开着 AsNeeded 横滚时条目按全文宽度排版，文字在视口边缘被切且没有省略号**），条目另给全文 tooltip；`QComboBox` **必须自绘省略**——Qt 非可编辑下拉用 `drawItemText` 画当前项、本身不省略，长文本会在文本框右缘断掉半截（`widgets.ComboBox.paintEvent`）；`QPushButton` 同样不省略，写死宽度的按钮（如侧栏 220px 的 `#NavItem`）必须实测文案宽度并有自检断言。**按钮的可用文字区不能看 `contentsRect()`**——QSS 的 `padding` 不改变它，必须问样式要 `SE_PushButtonContents`（实测备忘录 `⚙` 写死 28px，扣掉 `GhostMini` 左右各 9px 后只剩 10px，而字形要 13px，齿轮左右两排齿被切掉只剩中间一坨；改成 `setFixedSize(sizeHint())` 即 36px）。窗口控制按钮这类纯符号按钮一律显式 `padding: 0`，否则默认按钮边距会把 13px 的符号挤进 8px 文字区。省略后全文一律进 tooltip |
 | TH-19 | **标签列宽按声明实测，不写死**（v3.32）：设置项文案由各应用自己声明，宿主不能用固定像素列宽硬套——实测 `FIELD_LABEL_W = 76` 与「自动保存延迟」的 78px 差 2px，末字被切。列宽 = 最宽 label 实测宽度 + 6px，夹在 `[FIELD_LABEL_W, 132]`；超出上限的长文案**折行**并给 tooltip，既不裁字也不把控件挤到右边。自检须断言每条声明的 label 都装得下 |
@@ -1371,7 +1370,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | 编号 | 需求 |
 |---|---|
 | PK-1 | **一条命令出两个产物**：`tools/build_exe.py` 先调 PyInstaller（`packaging/uTopilot.spec`，onedir + `--windowed`，不带控制台黑框）产出 `dist/uih.topilot/uih.topilot.exe`，再调 Inno Setup（`packaging/uTopilot.iss`）产出 `dist/uih.topilot-<版本>-setup.exe`。脚本支持 `--exe-only`（只出目录）/ `--setup-only`（复用已构建目录）/ `--clean`；**任一环节失败必须非零退出并打印失败阶段**，不做「跳过继续、最后报成功」 |
-| PK-2 | **图标体现在可执行程序上**：`uih.topilot.exe` 的图标必须是 `app/assets/uTopilot.ico`（唯一真源仍是 `app/assets/logo.svg`，由 `tools/make_ico.py` 派生，**禁止手工编辑 ico**）；资源管理器、任务栏、Alt+Tab、开始菜单快捷方式、卸载程序列表里显示的必须是我们的 Logo，不能是 Python 的图标。运行期窗口/托盘/悬浮球图标走 `brand.icon()`，取图**优先走 qrc**（TH-27 / PK-9）：随包文件在本机构建机上是密文，`add-data` 带出去也读不了；`add-data` 仍要带 `app/assets`（开发期兜底与 ico）与 `app/apps`（manifest.json），漏带时图标会**静默变空**（W5-R7） |
+| PK-2 | **图标体现在可执行程序上**：`uih.topilot.exe` 的图标必须是 `app/assets/uTopilot.ico`（唯一真源是 `app/assets/logo-tile.svg` 的犬形方形版，由 `tools/make_ico.py` 派生，**禁止手工编辑 ico**）；资源管理器、任务栏、Alt+Tab、开始菜单快捷方式、卸载程序列表里显示的必须是我们的 Logo，不能是 Python 的图标。运行期窗口/托盘/悬浮球图标走 `brand.icon()`，取图**优先走 qrc**（TH-27 / PK-9）：随包文件在本机构建机上是密文，`add-data` 带出去也读不了；`add-data` 仍要带 `app/assets`（开发期兜底与 ico）与 `app/apps`（manifest.json），漏带时图标会**静默变空**（W5-R7） |
 | PK-3 | **版本资源与代码同源**：exe 属性页的 `ProductName` = `uTopilot`、`CompanyName` = `UIH`、`FileDescription` = `uTopilot 桌面 AI 助手`、`FileVersion` / `ProductVersion` 取自 `app/config.py::VERSION`（由构建脚本渲染进 `packaging/version_info.txt`），**不允许在 spec / iss 里再手写一份版本号**；界面左下角的 `v{config.VERSION}` 与安装包文件名三处必须一致 |
 | PK-4 | **安装包按用户安装**：`PrivilegesRequired=lowest`，默认装到 `%LOCALAPPDATA%\Programs\uTopilot`，全程不弹 UAC；向导为简体中文；`SetupIconFile` = `uTopilot.ico`，`UninstallDisplayIcon` = `{app}\uih.topilot.exe`；开始菜单快捷方式必装，桌面快捷方式为可选任务；支持 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` 静默安装（自动化用） |
 | PK-5 | **卸载默认保留用户数据**：程序文件与 `%APPDATA%\uih.topilot`（`UTOPILOT_DATA_DIR` 覆盖时以环境为准）严格分离，安装 / 升级 / 卸载都**不触碰**数据目录；卸载时二次确认「是否同时删除笔记、备忘与已保存的 API Key」，默认「否」，删才删 |
@@ -1465,7 +1464,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 - [ ] 收藏列表项与模型列表项或卡片，左侧均有 24×24 图标块（字母或首汉字），无图标时不出现空白或方框；主窗口会话列表同样画图标块（v3.23 恢复，TH-15 例外已取消）
 - [ ] 模板可设为默认（卡片带「★ 默认」徽标，同时最多一个）：新会话的模板下拉自动选中默认模板，历史会话仍恢复自己的模板；取消默认后新会话回到下拉首项（v3.24）
 - [ ] 收藏页为左右分栏：单击收藏项右栏立即显示内容（有会话显示完整问答轮次、无会话显示收藏正文），双击/「在问答中打开」跳回问答页并载入该会话；原会话已删除时按钮禁用且有说明（v3.22）
-- [ ] 主窗口品牌（Logo 徽标 + uTopilot）只出现一次；徽标为「会话气泡 + U + 红点」的 SVG 渲染，不得用文字 `U` 或渐变方块代替；顶栏右侧有最小化/最大化/关闭，顶栏空白处可拖动窗口、双击最大化
+- [ ] 主窗口品牌（Logo 徽标 + uTopilot）只出现一次；徽标为犬形剪影的 SVG 渲染，不得用文字 `U` 或渐变方块代替；顶栏右侧有最小化/最大化/关闭，顶栏空白处可拖动窗口、双击最大化
 - [ ] 设置页内容超出窗口时可纵向滚动，卡片不被压扁、底部控件不被裁切；窗口缩到最小尺寸（960×620）时无横向裁切
 - [ ] 设置页所有控件（含数值输入、下拉、勾选框）与主题一致，无系统原生外观残留；数值上下箭头与下拉箭头为矢量图标，亮暗主题各自取色
 - [ ] 设置页所有设置项标签列宽一致（含数据目录与错误策略卡片）、控件等高且左缘对齐；错误策略卡底部三个按钮与右侧控件列共线
@@ -1624,14 +1623,14 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 ### 16.10 打包与安装（§15.1）
 
 - [ ] `python tools/build_exe.py` 一条命令走完：`dist/uih.topilot/uih.topilot.exe` 与 `dist/uih.topilot-<版本>-setup.exe` 都存在，任一阶段失败时脚本非零退出并指明失败阶段（PK-1）
-- [ ] 双击 `uih.topilot.exe`：**没有控制台黑框**、悬浮球与托盘出现、窗口标题栏与任务栏图标是 uTopilot 的 Logo（不是 Python 的）；详细标签页 / 资源管理器里图标是「气泡 + U + 红点」（PK-2）
+- [ ] 双击 `uih.topilot.exe`：**没有控制台黑框**、悬浮球与托盘出现、窗口标题栏与任务栏图标是 uTopilot 的 Logo（不是 Python 的）；详细标签页 / 资源管理器里图标是蓝底白犬方形（PK-2）
 - [ ] 资源管理器看 `uih.topilot.exe` 属性：`文件说明`/`公司` 有值，`原始文件名` 是 `uih.topilot.exe`，`产品名称`/`文件说明`/`公司` 有值，`文件版本` 与界面左下角 `v3.x` 一致；开始菜单快捷方式与卸载列表里也是这个图标；快捷方式目标指向 `uih.topilot.exe`、显示名是 `uTopilot`（PK-3 / PK-10）
 - [ ] 安装包双击：中文向导、不弹 UAC、默认目录在 `%LOCALAPPDATA%\Programs\uih.topilot`；装完开始菜单能搜到「uTopilot」，桌面快捷方式按勾选出现（PK-4）
 - [ ] 卸载后 `Programs\uih.topilot` 被清空，但 `%APPDATA%\uih.topilot` 里的笔记 / 备忘 / 密钥仍在；选择「同时删除数据」后目录才消失（PK-5）
 - [ ] 同版本再装一次：`应用和功能` 里仍只有一条 uTopilot；运行中安装会提示先关闭程序，不静默失败（PK-6）
 - [ ] 装完后打开笔记、备忘录两个应用：manifest 正常发现、图标与提示词都在，不是「应用列表空一截」（PK-7）
 - [ ] `du -sh dist/uih.topilot` ≤ 120MB、setup.exe ≤ 60MB；`git status` 里没有 `build/`、`dist/`（PK-8）
-- [ ] 装完启动：任务栏按钮、系统托盘、悬浮球、窗口标题栏**四处图标都是「气泡 + U + 红点」**，不是空白/黑块、不是 Python 图标；桌面右键「属性 → 图标」也是（PK-9 / TH-27）
+- [ ] 装完启动：任务栏按钮、系统托盘、悬浮球、窗口标题栏**四处图标都是犬形 Logo**（界面为透明犬形，托盘 / 任务栏为蓝底白犬方形），不是空白/黑块、不是 Python 图标；桌面右键「属性 → 图标」也是（PK-9 / TH-27）
 - [ ] 断网、把 `%LOCALAPPDATA%\Programs\uih.topilot\_internal\app\assets` 整个删掉再启动：图标仍然正常（图形走 qrc，不依赖随包文件）
 - [ ] 下拉框展开、勾选一个复选框、给数值框点上下箭头：箭头与对勾都正常显示（QSS 图标来自 `:/assets/qss/*.png`）
 - [ ] 任务栏按钮右键 → 属性，显示名是 `uTopilot`（`AppUserModelID` 已注册）；从开始菜单快捷方式启动时与直接双击 exe **归到同一个按钮**（PK-9）

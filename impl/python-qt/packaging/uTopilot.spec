@@ -31,7 +31,7 @@ ICON = str(APP / "assets" / "uTopilot.ico")
 VERSION_FILE = str(Path(SPECPATH).resolve() / "version_info.txt")
 
 # ---- 随包资源（PK-7）----
-# assets：logo.svg / logo-outline.svg（托盘、悬浮球、窗口图标）与 uTopilot.ico（兜底）。
+# assets：logo.svg / logo-outline.svg / logo-tile.svg（界面徽标 / 深色 / 托盘任务栏）与 uTopilot.ico（兜底）。
 # apps：*每应用只带 manifest.json* —— 代码走 collect_submodules 进 PYZ，
 #       把 .py 当数据再带一份只会让包里有两份事实来源。
 datas = [(str(APP / "assets"), "app/assets")]

@@ -48,7 +48,7 @@ python-qt/
 ├─ run.bat                 启动
 ├─ tools/
 │  ├─ scaffold_app.py      应用脚手架（list / new）
-│  ├─ make_ico.py          从 logo.svg 生成多尺寸 uTopilot.ico（打包与系统外壳用）
+│  ├─ make_ico.py          从 logo-tile.svg 生成多尺寸 uTopilot.ico（打包与系统外壳用）
 │  └─ build_exe.py         一条命令打包：exe（带图标 / 版本资源）+ 安装包
 ├─ packaging/
 │  ├─ uTopilot.spec        PyInstaller 配置（onedir、icon、add-data、版本资源）
@@ -246,7 +246,7 @@ DEFAULTS = [
 
 | 功能 | 热键 |
 |---|---|
-| 快速提问 | `Alt+Space` |
+| 统一输入 | `Alt+Space` |
 | 划词提问 | `Alt+Q` |
 | 主窗口 | `Alt+Shift+U` |
 | 主窗口内 | `Ctrl+N` 新会话 · `Ctrl+K` 搜索 · `Ctrl+W` 隐藏到托盘 |
@@ -309,7 +309,15 @@ dist\uih.topilot-<版本>-setup.exe     ← 安装包（中文向导、不弹 UA
 
 依赖 Inno Setup 6（[下载](https://jrsoftware.org/isdl.php)）：脚本会按 `INNO_SETUP_DIR` → 常见安装路径 → PATH → 注册表 的顺序找 `ISCC.exe`；找不到时只出 exe 并提示，不会假装成功。安装向导的简体中文语言文件随仓库走（`packaging/languages/ChineseSimplified.isl`，官方安装包不自带）。
 
-图标本身只有一个真源：`design/logo/uTopilot-logo.svg` → `app/assets/logo.svg`。改了 Logo 要重新生成 ICO：
+图标是同一犬形的三种呈现，真源在 `design/logo/`，运行期副本在 `app/assets/`：
+
+| 真源 | 运行期副本 | 用途 |
+|---|---|---|
+| `uTopilot-logo.svg`（蓝犬，透明底） | `logo.svg` | 界面徽标、悬浮球、深色界面外的一切 SVG 渲染 |
+| `uTopilot-logo-outline.svg`（白犬，透明底） | `logo-outline.svg` | 深色界面 / 水印 |
+| `uTopilot-logo-tile.svg`（蓝底白犬，方形） | `logo-tile.svg` | 托盘 / 任务栏 / exe / 安装包图标 |
+
+改了任一 SVG 后要做两件事：重跑 `tools/build_rc.py`（编进 qrc），以及从 **tile 版** 重新生成 ICO：
 
 ```bat
 .venv\Scripts\python.exe tools\make_ico.py
