@@ -742,10 +742,11 @@ class MainWindow(FramelessWindow):
         visible = self.isVisible() and not self.isMinimized()
         if visible:
             self.toast(f"已存为{label}《{title}》", "ok")
-        on_home = (getattr(self, "chat_stack", None) is not None
+        on_home = (self._page == "chat"
+                   and getattr(self, "chat_stack", None) is not None
                    and self.chat_stack.currentWidget() is self.home_page)
-        # 离屏 / 无窗口管理器的环境没有 active window：按“前台”处理，行为与真机一致
-        foreground = self.isActiveWindow() or QApplication.activeWindow() is None
+        foreground = (self.isActiveWindow()
+                      and QApplication.applicationState() == Qt.ApplicationActive)
         if visible and on_home and foreground:
             return self.open_capture(kind, item_id)
         return False

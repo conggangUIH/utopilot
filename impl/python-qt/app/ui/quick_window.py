@@ -291,6 +291,7 @@ class QuickWindow(QWidget):
 
     def show_capture_receipt(self, kind, title, on_open, on_undo, text=""):
         """笔记 / 备忘落库回执：不转场，就在条下方给结果（W2-R18）。"""
+        self._force_text = ""               # 走到回执说明这次就是落库，改判标志到此为止
         self._receipt_open_cb = on_open
         self._receipt_undo_cb = on_undo
         self._receipt_text = text or ""

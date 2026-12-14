@@ -120,7 +120,7 @@ UI 层
 |---|---|---|---|
 | `quick_route(text) -> Route \| None` | `app/core/dispatch.py` | 规则 + 启发式，纯函数 | 命中即返回，未命中返回 `None` |
 | `Classifier` | `app/core/dispatch.py` | `classify(text)` / `cancel()` / `routed(Route)` 信号 | 一次 `AIGateway.run_once`，3s 本地兜底，低置信回退 |
-| `Route` | `app/core/dispatch.py` | `kind, confidence, title, body, decision` | `decision ∈ rule / heuristic / llm / fallback` |
+| `Route` | `app/core/dispatch.py` | `kind, confidence, title, body, decision` | `decision ∈ rule / heuristic / llm / fallback / forced` |
 | `CaptureLog` | `app/core/dispatch.py` | `append(**record)` / `entries()` / `limit=200` | 原子写，append-only |
 | `NotesPage.ingest(text, title="") -> (id, 标题)` | `app/apps/notes/page.py` | 返回 id 与展示标题 | `_flush()` → `repo.create` → `refresh(select=id, keep=id)` |
 | `MemoPage.ingest(text, title="") -> (id, 标题)` | `app/apps/memo/page.py` | 返回 id 与展示标题 | `_flush()` → `repo.create` → `_reveal()` → `refresh(select=id, keep=id)` |
@@ -208,7 +208,7 @@ UI 层
 
 - `title` = 首行截 40 字。
 - `body` = 首行之后的其余内容（原文，去掉开头一个空行）；单行输入且标题与首行一致时 `body=""`，与 MM-5 快速新增一致。
-- **不丢字**：标题被截断、或用分类给的短标题（与首行不一致）时，`body` 保留整段原文，首行尾部不会消失。
+- **不丢字**：标题是首行前缀（截断 / 分类给短标题）时，只把首行余下部分放进正文；标题不是首行前缀时正文保留整段原文；`title + body` 必须还原原文。
 - `priority="normal"`，`done=false`；若当前筛选看不到它，由 `_reveal` 切到「未完成」。
 
 ### 7.3 可见性

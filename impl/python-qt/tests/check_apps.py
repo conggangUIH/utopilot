@@ -5190,6 +5190,22 @@ def test_dispatch_classifier():
     mgw2.tasks[0].done.emit("", {"aborted": True})
     assert got2 and got2[0].kind == "ask" and got2[0].decision == "fallback", got2
 
+    # 网关同步抛异常：classify() 返回时不得已同步 settle，回退走下一拍
+    class _RaisingGateway:
+        def available(self):
+            return True
+
+        def run_once(self, *_a, **_k):
+            raise RuntimeError("boom")
+
+    got2.clear()
+    clf8 = dispatch_mod.Classifier(_RaisingGateway())
+    clf8.routed.connect(got2.append)
+    clf8.classify("第四段")
+    assert got2 == [], "异常回退不得在 classify 调用栈内同步发出"
+    _dispatch_wait(40)
+    assert got2 and got2[0].kind == "ask" and got2[0].decision == "fallback", got2
+
 
 def test_dispatch_ingest_notes():
     from PyQt5.QtCore import Qt
@@ -5498,6 +5514,15 @@ def test_dispatch_home_and_confidence():
         assert len(memo.repo.all()) == before3 + 1
         assert ctl.main_win._page == "chat", "已离开首页时不得强制切页"
         assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：隐藏时捕获")[0] is True
+
+        # 用户已切到别的页：chat_stack 里 home_page 仍是 currentWidget，但不得切页
+        ctl.main_win.show()
+        ctl.main_win.goto("notes")
+        before4 = len(memo.repo.all())
+        ctl.submit_home("备忘：切页后捕获")
+        assert ctl.main_win._page == "notes", "已切页时不得强制跳回备忘"
+        assert len(memo.repo.all()) == before4 + 1
+        assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：切页后捕获")[0] is True
 
         # 首页问句直达：启发式命中，不发起分类（CD-4 + CD-1）
         asked = []

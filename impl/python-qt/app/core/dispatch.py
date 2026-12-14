@@ -70,7 +70,7 @@ class Route:
     confidence: float = 0.0
     title: str = ""
     body: str = ""
-    decision: str = "fallback"          # rule | heuristic | llm | fallback
+    decision: str = "fallback"          # rule | heuristic | llm | fallback | forced
 
 
 def fallback_route(text: str = "") -> Route:
