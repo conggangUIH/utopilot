@@ -496,7 +496,7 @@ impl/python-qt/
 | W2-R2 | **无自绘标题栏**；整条即输入区。窗口可拖动：按住除输入框与下拉以外的区域拖动，拖动阈值 3px |
 | W2-R3 | 双击条体空白处 = 位置复位到默认居中位置 |
 | W2-R4 | 窗口位置记入 `settings.quickBarPos`，下次呼出恢复 |
-| W2-R5 | 左侧 30×30 犬形 Logo 徽标（单一犬形剪影，由 SVG 渲染，非文字），不可点击 |
+| W2-R5 | 左侧 30×30 方形 Logo 徽标（蓝底白犬，由 SVG 渲染，非文字），不可点击 |
 | W2-R6 | 模板下拉 150px，显示「图标 + 名称」，切换后本次提问使用该模板 |
 | W2-R7 | 输入框为单行，占位「输入问题或要记的事，Enter 开始…」（v4.1）；呼出时自动聚焦并**全选已有文本** |
 | W2-R8 | 右侧 `↵` 按钮 40×40，与 Enter 等效；输入为空时按钮禁用（灰色） |
@@ -592,7 +592,7 @@ impl/python-qt/
 
 | 编号 | 需求 |
 |---|---|
-| W4-R1 | 60×60 异形窗（`WA_TranslucentBackground`），绘制**整枚透明犬形 Logo**（`brand.ball_pixmap(60)`，与托盘/徽标同一犬形 SVG 真源）；无边框、无标题栏，命中区为 60×60 方窗 |
+| W4-R1 | 60×60 异形窗（`WA_TranslucentBackground`），绘制**整枚方形犬形 Logo**（`brand.ball_pixmap(60)`，蓝底白犬，与托盘/徽标同一 SVG 真源）；无边框、无标题栏，命中区为 60×60 方窗 |
 | W4-R2 | 置顶，不占任务栏，不出现在 Alt+Tab；**可由用户隐藏**（W4-R11），隐藏期间不响应任何点击 / 拖动 / 右键 |
 | W4-R3 | **单击**（按下到抬起位移 < 3px）= 呼出 W2 快速条，220ms 内等待是否双击 |
 | W4-R4 | **双击** = 打开 W1 主窗口，并抑制单击触发 |
@@ -1210,7 +1210,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 | TH-13 | **行高下限**：菜单项 ≥ 40px、下拉弹出项 37±2px、单行列表项 ≥ 38px、表格数据行 ≥ 36px、两行列表项 ≥ 58px。行高 = 字号 + 上下内边距，任何「文字几乎顶满整行」的密排都视为缺陷。`QComboBox` 弹出项的行高**必须由 item delegate 给下限**（QSS `::item` 的 `padding`/`min-height` 不参与 `sizeHint`，只写 QSS 仍会挤成 27px） |
 | TH-14 | **控件不得因尺寸策略截断内容**：设置项表单行里，输入框/下拉必须占满可用宽度（`fill`），不能只按 sizeHint 收缩成固定宽度；窗口变窄时应靠下拉折叠文案 + tooltip 兜底，而不是让文字被箭头压住或出现半截省略号 |
 | TH-15 | **列表项与卡片统一「图标 + 标题 + 描述」三段式**：图标块 24×24、圆角 7px、`activebg` 底 + 主色字（选中态改 `card` 底），内容取名称首个字母（大写）或首个汉字，中文自动跳过标点；模板卡片主图标可放大至 40×40。**缺图标时不得留空或用系统图标占位**，一律用色块 + 首字表达；图标字体缺字形（新 emoji 等）时同样回退首字，绝不允许出现方框。会话 / 收藏列表（W1-C2 / W1-F9）同样适用（v3.20 的例外自 v3.23 起取消：实际使用发现去掉图标后条目辨识度明显下降，识别价值大于减层收益） |
-| TH-16 | **品牌标识单一真源**：`design/logo/uTopilot-logo.svg`（蓝色犬形主标）、`design/logo/uTopilot-logo-outline.svg`（白色犬形，深色界面用）与 `design/logo/uTopilot-logo-tile.svg`（蓝底白犬方形图标）为唯一真源，运行时副本为 `app/assets/logo.svg` / `logo-outline.svg` / `logo-tile.svg`；所有徽标（导航 24×24、标题栏 22×22、快速条 30×30）与悬浮球用透明犬形，托盘 / 任务栏 / exe 用方形 tile；一律由 `app/brand.py` 渲染 SVG 得到。**禁止**再用「渐变方块 + 文字 `U`」或程序绘制的近似图形，**禁止** 用 PNG 近似（界面图标一律现渲染 SVG；`uTopilot.ico` 只是给系统外壳与打包的派生物，不参与界面绘制）。深色界面用白色犬形。另：打包与桌面外壳用的 `app/assets/uTopilot.ico` 由 `logo-tile.svg` 派生（`tools/make_ico.py`，7 档尺寸），**禁止手工编辑 ico、也禁止把 ico 当成新的真源**——改 Logo 只改 `design/logo/*.svg` 与其运行期副本，再重新生成一次。 |
+| TH-16 | **品牌标识单一真源**：`design/logo/uTopilot-logo.svg`（方形主标：蓝底白犬）、`design/logo/uTopilot-logo-outline.svg`（白色犬形，深色界面 / 水印用）与 `design/logo/uTopilot-logo-tile.svg`（与主标同源的方形图标）为唯一真源，运行时副本为 `app/assets/logo.svg` / `logo-outline.svg` / `logo-tile.svg`；所有徽标（导航 24×24、标题栏 22×22、快速条 30×30）与悬浮球用方形主标，托盘 / 任务栏 / exe 用同源 tile；一律由 `app/brand.py` 渲染 SVG 得到。**禁止**再用「渐变方块 + 文字 `U`」或程序绘制的近似图形，**禁止** 用 PNG 近似（界面图标一律现渲染 SVG；`uTopilot.ico` 只是给系统外壳与打包的派生物，不参与界面绘制）。深色界面 / 水印可用白色犬形。另：打包与桌面外壳用的 `app/assets/uTopilot.ico` 由 `logo-tile.svg` 派生（`tools/make_ico.py`，7 档尺寸），**禁止手工编辑 ico、也禁止把 ico 当成新的真源**——改 Logo 只改 `design/logo/*.svg` 与其运行期副本，再重新生成一次。 |
 | TH-17 | **行数型固定高度文本必须按字体度量计算**：凡是「限 N 行 + 固定像素高」的文本（卡片描述、副标题等），高度一律由真实字体度量推出（`N × fontMetrics().lineSpacing() + 余量`），**禁止**凭感觉写死像素——12.5px 字体一行实际占约 19px（含行距），写死 34px 装两行必然裁掉第二行下缘。验收手段：离屏遍历所有可见 QLabel，`heightForWidth(width)` 不得超过实际分配高度（v3.26） |
 | TH-18 | **文字不得被硬切**（v3.32）：任何展示用户文本的控件，宽度不够时必须**省略（…）**或折行，绝不允许把文字裁掉半个字。各控件落点：`QLabel` 单行走 `ElideLabel`（标题 `ElideRight`；路径 `ElideMiddle`，保留盘符与末级目录）；`QListView/QListWidget` 关闭横向滚动条并设 `ElideRight`（**开着 AsNeeded 横滚时条目按全文宽度排版，文字在视口边缘被切且没有省略号**），条目另给全文 tooltip；`QComboBox` **必须自绘省略**——Qt 非可编辑下拉用 `drawItemText` 画当前项、本身不省略，长文本会在文本框右缘断掉半截（`widgets.ComboBox.paintEvent`）；`QPushButton` 同样不省略，写死宽度的按钮（如侧栏 220px 的 `#NavItem`）必须实测文案宽度并有自检断言。**按钮的可用文字区不能看 `contentsRect()`**——QSS 的 `padding` 不改变它，必须问样式要 `SE_PushButtonContents`（实测备忘录 `⚙` 写死 28px，扣掉 `GhostMini` 左右各 9px 后只剩 10px，而字形要 13px，齿轮左右两排齿被切掉只剩中间一坨；改成 `setFixedSize(sizeHint())` 即 36px）。窗口控制按钮这类纯符号按钮一律显式 `padding: 0`，否则默认按钮边距会把 13px 的符号挤进 8px 文字区。省略后全文一律进 tooltip |
 | TH-19 | **标签列宽按声明实测，不写死**（v3.32）：设置项文案由各应用自己声明，宿主不能用固定像素列宽硬套——实测 `FIELD_LABEL_W = 76` 与「自动保存延迟」的 78px 差 2px，末字被切。列宽 = 最宽 label 实测宽度 + 6px，夹在 `[FIELD_LABEL_W, 132]`；超出上限的长文案**折行**并给 tooltip，既不裁字也不把控件挤到右边。自检须断言每条声明的 label 都装得下 |
@@ -1630,7 +1630,7 @@ Enter → 校验失败 ──► 内联条（不弹窗）
 - [ ] 同版本再装一次：`应用和功能` 里仍只有一条 uTopilot；运行中安装会提示先关闭程序，不静默失败（PK-6）
 - [ ] 装完后打开笔记、备忘录两个应用：manifest 正常发现、图标与提示词都在，不是「应用列表空一截」（PK-7）
 - [ ] `du -sh dist/uih.topilot` ≤ 120MB、setup.exe ≤ 60MB；`git status` 里没有 `build/`、`dist/`（PK-8）
-- [ ] 装完启动：任务栏按钮、系统托盘、悬浮球、窗口标题栏**四处图标都是犬形 Logo**（界面为透明犬形，托盘 / 任务栏为蓝底白犬方形），不是空白/黑块、不是 Python 图标；桌面右键「属性 → 图标」也是（PK-9 / TH-27）
+- [ ] 装完启动：任务栏按钮、系统托盘、悬浮球、窗口标题栏**四处图标都是方形犬形 Logo**（蓝底白犬），不是空白/黑块、不是 Python 图标；桌面右键「属性 → 图标」也是（PK-9 / TH-27）
 - [ ] 断网、把 `%LOCALAPPDATA%\Programs\uih.topilot\_internal\app\assets` 整个删掉再启动：图标仍然正常（图形走 qrc，不依赖随包文件）
 - [ ] 下拉框展开、勾选一个复选框、给数值框点上下箭头：箭头与对勾都正常显示（QSS 图标来自 `:/assets/qss/*.png`）
 - [ ] 任务栏按钮右键 → 属性，显示名是 `uTopilot`（`AppUserModelID` 已注册）；从开始菜单快捷方式启动时与直接双击 exe **归到同一个按钮**（PK-9）

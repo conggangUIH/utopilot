@@ -313,9 +313,9 @@ dist\uih.topilot-<版本>-setup.exe     ← 安装包（中文向导、不弹 UA
 
 | 真源 | 运行期副本 | 用途 |
 |---|---|---|
-| `uTopilot-logo.svg`（蓝犬，透明底） | `logo.svg` | 界面徽标、悬浮球、深色界面外的一切 SVG 渲染 |
+| `uTopilot-logo.svg`（方形主标：蓝底白犬） | `logo.svg` | 界面徽标、悬浮球、窗口 |
 | `uTopilot-logo-outline.svg`（白犬，透明底） | `logo-outline.svg` | 深色界面 / 水印 |
-| `uTopilot-logo-tile.svg`（蓝底白犬，方形） | `logo-tile.svg` | 托盘 / 任务栏 / exe / 安装包图标 |
+| `uTopilot-logo-tile.svg`（与主标同源的方形图标） | `logo-tile.svg` | 托盘 / 任务栏 / exe / 安装包图标 |
 
 改了任一 SVG 后要做两件事：重跑 `tools/build_rc.py`（编进 qrc），以及从 **tile 版** 重新生成 ICO：
 

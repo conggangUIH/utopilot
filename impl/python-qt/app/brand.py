@@ -1,7 +1,7 @@
 """品牌标识渲染（PRD v3.18 / TH-16、v3.60 / TH-27）。
 
-Logo 唯一真源：`design/logo/uTopilot-logo.svg`（蓝色犬形主标）、`uTopilot-logo-outline.svg`
-（白色犬形，深色界面用）与 `uTopilot-logo-tile.svg`（蓝底白犬方形图标，供托盘 / 任务栏 / exe）；
+Logo 唯一真源：`design/logo/uTopilot-logo.svg`（蓝底白犬方形主标）、`uTopilot-logo-outline.svg`
+（白色犬形，深色界面 / 水印用）与 `uTopilot-logo-tile.svg`（与主标同源的方形图标）；
 运行时副本：`app/assets/logo.svg` / `logo-outline.svg` / `logo-tile.svg`，并由 `tools/build_rc.py`
 编译进 `app/rc_assets.py`（Qt 资源系统，`:/assets/logo.svg`）。
 
@@ -28,7 +28,7 @@ LOGO = ASSETS / "logo.svg"
 LOGO_OUTLINE = ASSETS / "logo-outline.svg"
 LOGO_TILE = ASSETS / "logo-tile.svg"
 
-# 悬浮球取样区（800 画布坐标）：犬形是透明底整幅图形，整枚铺满方形即可
+# 悬浮球取样区（800 画布坐标）：主标是整幅方形 tile，整枚铺满即可
 BALL_BOX = QRectF(0.0, 0.0, 800.0, 800.0)
 
 # 交给系统按 DPI 取用的尺寸集（PRD W5-R1）
@@ -82,7 +82,7 @@ def _render(path, size, dpr=1.0, box=None):
 
 
 def pixmap(size, outline=False, dpr=None):
-    """整枚 Logo（犬形）。outline=True 取白色犬形（深色界面用）。"""
+    """整枚 Logo（蓝底白犬方形）。outline=True 取白色犬形（深色界面 / 水印用）。"""
     d = _dpr(dpr)
     key = (int(size), bool(outline), round(d, 2), "full")
     if key not in _cache:
@@ -91,7 +91,7 @@ def pixmap(size, outline=False, dpr=None):
 
 
 def ball_pixmap(size, dpr=None):
-    """悬浮球用：透明底犬形整幅铺满方形（不再裁气泡主体）。"""
+    """悬浮球用：方形犬形 tile 整幅铺满（与徽标 / 托盘同一方块）。"""
     d = _dpr(dpr)
     key = (int(size), round(d, 2), "ball")
     if key not in _cache:
