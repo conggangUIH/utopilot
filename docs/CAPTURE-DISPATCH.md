@@ -1,8 +1,8 @@
 # 统一输入分流（Capture Dispatch）设计
 
-> 状态：设计提案 v0.1（2026-12-14），待评审。
-> 通过后**先回写** [`PRD-uTopilot.md`](PRD-uTopilot.md) 新增 §20 与 §3.4 / §3.8 / §4.1 / §18.3 / §18.4 的相应条目，再进入实现（仓库约定：实现与 PRD 冲突时先改 PRD）。
-> 关联：PRD §3.4（W2 快速条）、§3.8（快速条 → 会话窗交接）、§4.1（入口矩阵）、§18.3 / §18.4（笔记 / 备忘录）、§19（AI 文字助手）。
+> 状态：**已落地（v4.1 / 2026-12-14）**，设计 v1.0。
+> 落地顺序：先回写 [`PRD-uTopilot.md`](PRD-uTopilot.md) 的 §20 与 §3.4 / §3.8 / §4.1 / §14.5 / §16.12 / §18.3 / §18.4，再实现（仓库约定：实现与 PRD 冲突时先改 PRD）。
+> 关联：PRD §3.4（W2 快速条）、§3.8（快速条 → 会话窗交接）、§4.1（入口矩阵）、§14.5（分流日志）、§18.3 / §18.4（笔记 / 备忘录）、§19（AI 文字助手）。
 
 ## 1. 问题
 
@@ -185,6 +185,8 @@ UI 层
 
 `note` / `memo` 要求 `confidence ≥ 0.60`；不足按 `ask` 处理。`ask` 不受置信度影响（答错的代价最小）。
 
+划词来源**不走第 3 步**：规则没命中就直接 `ask`，避免「划词提问」被小模型改判成笔记。
+
 ### 6.5 解析校验
 
 - 去代码围栏 → `json.loads` → 必须是对象。
@@ -203,7 +205,8 @@ UI 层
 ### 7.2 备忘
 
 - `title` = 首行截 40 字。
-- `body` = 首行之后的其余内容（原文，去掉开头一个空行）；单行输入时 `body=""`，与 MM-5 快速新增一致。
+- `body` = 首行之后的其余内容（原文，去掉开头一个空行）；单行输入且标题与首行一致时 `body=""`，与 MM-5 快速新增一致。
+- **不丢字**：标题被截断、或用分类给的短标题（与首行不一致）时，`body` 保留整段原文，首行尾部不会消失。
 - `priority="normal"`，`done=false`；若当前筛选看不到它，由 `_reveal` 切到「未完成」。
 
 ### 7.3 可见性
@@ -260,6 +263,7 @@ hidden ──open_with──► shown ──submit──► routing
 | 文件 | 改动 | 预估行数 |
 |---|---|---|
 | `impl/python-qt/app/core/dispatch.py` | 新增：规则、启发式、Classifier、Route、CaptureLog | ~260 |
+| `impl/python-qt/app/core/textutil.py` | 新增：`derive_title`（分流与两个页面共用） | ~25 |
 | `impl/python-qt/app/ui/quick_window.py` | `routing` 态、回执条、两个按钮、取消 | ~80 |
 | `impl/python-qt/main.py` | `submit_input` 编排、回执/撤销/打开、日志 | ~70 |
 | `impl/python-qt/app/ui/main_window.py` | `capture / open_capture / delete_capture`，`show_main(select=…)` | ~35 |
