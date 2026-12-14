@@ -39,6 +39,9 @@ from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 from app import brand, config, llm, probe, router, store, theme
 from app.capture import capture_selection
 from app.core.ai import AIGateway
+from app.core.dispatch import (
+    CAPTURE_PAGES, CaptureLog, Classifier, fallback_route, quick_route,
+)
 from app.hotkeys import HotkeyManager
 from app.templates import DEFAULT_PROVIDER
 from app.ui.error_window import ErrorCenter
@@ -52,6 +55,15 @@ from app.ui.session_window import SessionWindow
 BALL_HIDE_TEXT = "隐藏悬浮球"
 BALL_SHOW_TEXT = "显示悬浮球"
 BALL_HIDE_TIP = "悬浮球已隐藏，可在托盘菜单或设置页重新显示"
+
+
+def _log_line(text):
+    try:
+        config.APP_DIR.mkdir(parents=True, exist_ok=True)
+        with open(config.APP_DIR / "app.log", "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + f"  {text}\n")
+    except Exception:
+        pass
 
 
 def _log_exception(t, v, tb):
@@ -83,6 +95,12 @@ class Controller:
 
         # AI 网关全局唯一：所有窗口与应用共用同一条路由/重试管线（APP-R1）
         self.ai = AIGateway()
+        # 统一输入分流（§20）：分类器与决策日志由控制器持有，窗口只报状态。
+        self.dispatch_log = CaptureLog()
+        self.classifier = Classifier(self.ai)
+        self.classifier.routed.connect(self._on_dispatched)
+        self._pending_input = None
+        self._last_capture = None
         self.error_center = ErrorCenter(self)
         self.main_win = MainWindow(self)
         self.quick_win = QuickWindow(self)
@@ -336,6 +354,133 @@ class Controller:
                 self.error_center.show(err, self.quick_win)))
             return "error"
         return "ok"
+
+    # ================= 统一输入分流（§20） =================
+    def submit_input(self, snapshot):
+        """快速条 / 划词的冷启动输入：规则 → 启发式 → 小模型（CD-1~CD-6）。"""
+        text = (snapshot.get("question") or "").strip()
+        if not text:
+            return "empty"
+        route = quick_route(text)
+        if route is None:
+            if not self.ai.available():
+                route = fallback_route(text)
+            else:
+                self._pending_input = {
+                    "origin": "quick", "text": text,
+                    "snapshot": snapshot, "started": time.monotonic(),
+                }
+                self.classifier.classify(text)
+                return "routing"
+        return self._resolve_quick(route, snapshot)
+
+    def submit_home(self, text):
+        """主窗首页输入：同一套分流，ask 回到主窗会话态（CD-1）。"""
+        text = (text or "").strip()
+        if not text:
+            return
+        route = quick_route(text)
+        if route is None:
+            if not self.ai.available():
+                route = fallback_route(text)
+            else:
+                self._pending_input = {
+                    "origin": "home", "text": text,
+                    "snapshot": None, "started": time.monotonic(),
+                }
+                self.main_win.set_home_routing(True)
+                self.classifier.classify(text)
+                return
+        self._resolve_home(route, text)
+
+    def cancel_capture(self):
+        """用户 Esc / 重新呼出：停掉分类，不再回调。"""
+        self.classifier.cancel()
+        self._pending_input = None
+
+    def _on_dispatched(self, route):
+        pending = self._pending_input
+        self._pending_input = None
+        if pending is None:
+            return
+        if pending["origin"] == "quick":
+            snapshot = dict(pending["snapshot"])
+            snapshot["question"] = pending["text"]
+            status = self._resolve_quick(route, snapshot, started=pending["started"])
+            if status == "ok":
+                self.quick_win.finish_after_routing()
+            elif status != "captured":
+                self.quick_win.routing_failed(status, pending["text"])
+        else:
+            self._resolve_home(route, pending["text"], started=pending["started"])
+
+    def _resolve_quick(self, route, snapshot, started=None):
+        if route.kind == "ask":
+            return self.request_dispatch(snapshot)
+        ok = self._capture(route, snapshot.get("question") or "", "quick", started)
+        return "captured" if ok else "error"
+
+    def _resolve_home(self, route, text, started=None):
+        self.main_win.set_home_routing(False)
+        if route.kind == "ask":
+            self.main_win.ask_from_home_now(text)
+            return
+        self._capture(route, text, "home", started)
+
+    def _capture(self, route, text, origin, started=None):
+        """把分流结论交给对应应用落库，并给回执 / 日志（CD-8~CD-13）。"""
+        elapsed = int((time.monotonic() - started) * 1000) if started else 0
+        try:
+            item_id, title = self.main_win.capture(route.kind, route.body or text, route.title)
+        except Exception as e:                      # noqa: BLE001 - 落库失败不得吞输入
+            _log_line(f"[dispatch] capture failed: {type(e).__name__}: {e}")
+            if origin == "quick":
+                self.quick_win.show_inline("保存失败，原文已保留", None, None)
+            else:
+                self.main_win.toast("保存失败，原文已保留", "warn")
+            return False
+        try:
+            self.dispatch_log.append(
+                source=origin, kind=route.kind, confidence=route.confidence,
+                decision=route.decision, latency_ms=elapsed, text=text)
+        except Exception as e:                      # noqa: BLE001 - 日志失败不得影响已完成的落库
+            _log_line(f"[dispatch] log failed: {type(e).__name__}: {e}")
+        self._last_capture = {
+            "kind": route.kind, "id": item_id, "text": text, "source": origin,
+            "confidence": route.confidence, "decision": route.decision,
+        }
+        if origin == "quick":
+            self.quick_win.show_capture_receipt(
+                route.kind, title,
+                on_open=lambda: self.open_capture(route.kind, item_id),
+                on_undo=self.undo_capture,
+                text=text)
+        else:
+            self.main_win.home_captured(route.kind, title, item_id)
+        return True
+
+    def open_capture(self, kind, item_id):
+        page = CAPTURE_PAGES.get(kind)
+        if not page:
+            return
+        self.show_main(page=page)
+        self.main_win.open_capture(kind, item_id)
+
+    def undo_capture(self):
+        """撤销回执：删条目、记 undo、把原文还给快速条回填（CD-10）。"""
+        cap = self._last_capture
+        if not cap:
+            return False, ""
+        ok = self.main_win.delete_capture(cap["kind"], cap["id"])
+        if ok:
+            try:
+                self.dispatch_log.append(
+                    source=cap["source"], kind=cap["kind"], confidence=cap["confidence"],
+                    decision=cap["decision"], text=cap["text"], event="undo")
+            except Exception as e:                  # noqa: BLE001
+                _log_line(f"[dispatch] undo log failed: {type(e).__name__}: {e}")
+        self._last_capture = None
+        return ok, cap["text"]
 
     def retry_last(self):
         if self.session_win.isVisible():

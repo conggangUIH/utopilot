@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ... import media
+from ...core.dispatch import derive_title
 from ...core.storage import now_ms
 from ...core.text_ai import (
     MODE_APPEND, MODE_REPORT, MODE_REPLACE, SCOPE_DOCUMENT,
@@ -539,6 +540,42 @@ class MemoPage(ListDetailPage):
             btn.setChecked(True)          # setChecked 不发 clicked，不会递归回 set_filter
         self._filter = key
         return dict(FILTERS)[key]
+
+    # ================= 统一输入（§20 / MM-14） =================
+    def ingest(self, text, title=""):
+        """宿主统一输入的落库入口（MM-14 / CD-7 / CD-8）。
+
+        标题优先用分类给的，否则取首行；其余行进正文（单行输入时正文为空，同 MM-5）。
+        """
+        raw = text or ""
+        if not raw.strip():
+            raise ValueError("待办内容为空")
+        self._flush()
+        lines = raw.splitlines()
+        first = next((i for i, line in enumerate(lines) if line.strip()), 0)
+        title = title or derive_title("\n".join(lines[first:]))
+        body = "\n".join(lines[first + 1:]).strip("\n")
+        memo = self.repo.create(title=title, body=body)
+        self._reveal(memo)
+        self.refresh(select=memo["id"], keep=memo["id"])
+        return memo["id"], display_title(memo)
+
+    def reveal(self, mid):
+        """定位已有条目（回执「打开」用）。"""
+        memo = self.repo.get(mid)
+        if memo is not None:
+            self._reveal(memo)
+        self.refresh(select=mid, keep=mid)
+
+    def discard(self, mid):
+        """撤销统一输入：删除刚创建的条目，幂等；不发二次确认（CD-10）。"""
+        self._flush()
+        if self._cur_id == mid:
+            self._cur_id = ""
+            self._dirty = False
+        ok = self.repo.delete(mid)
+        self.refresh()
+        return ok
 
     def _toggle_from_row(self, mid, done):
         self._loading = True                 # 刷新会重建行，避免触发选中回调

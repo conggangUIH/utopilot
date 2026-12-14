@@ -109,7 +109,7 @@ UI 层
 
 依赖方向：
 
-- `app/core/capture.py` 只依赖 `core.ai`、`core.storage`，**不 import ui、不 import apps**。
+- `app/core/dispatch.py` 只依赖 `core.ai`、`core.storage`，**不 import ui、不 import apps**。
 - 落库在应用页内完成，平台只调用页面暴露的 `ingest`；应用仍然只经自己的 repo 写自己的数据。
 - 撤销 / 打开由 Controller 调用 `MainWindow`，不反过来让页面找 Controller（APP-R10）。
 
@@ -117,13 +117,15 @@ UI 层
 
 | 单元 | 位置 | 接口 | 说明 |
 |---|---|---|---|
-| `quick_route(text) -> Route \| None` | `app/core/capture.py` | 规则 + 启发式，纯函数 | 命中即返回，未命中返回 `None` |
-| `Classifier` | `app/core/capture.py` | `start(text)` / `cancel()` / `routed(Route)` 信号 | 一次 `AIGateway.run_once`，3s 本地兜底 |
-| `Route` | `app/core/capture.py` | `kind, confidence, title, body, decision, latency_ms` | `decision ∈ rule / heuristic / llm / fallback` |
-| `CaptureLog` | `app/core/capture.py` | `append(record)` / `stats()` / `cap=200` | 原子写，append-only |
-| `NotesPage.ingest(text) -> str` | `app/apps/notes/page.py` | 返回 note id | `_flush()` → `repo.create` → `refresh(select=id, keep=id)` |
-| `MemoPage.ingest(text) -> str` | `app/apps/memo/page.py` | 返回 memo id | `_flush()` → `repo.create` → `_reveal()` → `refresh(select=id, keep=id)` |
-| `MainWindow.capture(kind, text)` | `app/ui/main_window.py` | `(id, title)` | 懒构造页面后调用 ingest；不切页 |
+| `quick_route(text) -> Route \| None` | `app/core/dispatch.py` | 规则 + 启发式，纯函数 | 命中即返回，未命中返回 `None` |
+| `Classifier` | `app/core/dispatch.py` | `classify(text)` / `cancel()` / `routed(Route)` 信号 | 一次 `AIGateway.run_once`，3s 本地兜底，低置信回退 |
+| `Route` | `app/core/dispatch.py` | `kind, confidence, title, body, decision` | `decision ∈ rule / heuristic / llm / fallback` |
+| `CaptureLog` | `app/core/dispatch.py` | `append(**record)` / `entries()` / `limit=200` | 原子写，append-only |
+| `NotesPage.ingest(text, title="") -> (id, 标题)` | `app/apps/notes/page.py` | 返回 id 与展示标题 | `_flush()` → `repo.create` → `refresh(select=id, keep=id)` |
+| `MemoPage.ingest(text, title="") -> (id, 标题)` | `app/apps/memo/page.py` | 返回 id 与展示标题 | `_flush()` → `repo.create` → `_reveal()` → `refresh(select=id, keep=id)` |
+| `NotesPage / MemoPage.reveal(id)` | 同上 | — | 回执「打开」定位并选中 |
+| `NotesPage / MemoPage.discard(id)` | 同上 | `bool` | 回执「撤销」删除，幂等、不发二次确认 |
+| `MainWindow.capture(kind, text, title="")` | `app/ui/main_window.py` | `(id, title)` | 懒构造页面后调用 ingest；不切页 |
 | `MainWindow.open_capture(kind, id)` | `app/ui/main_window.py` | — | `goto` 对应页 + 选中该条 |
 | `MainWindow.delete_capture(kind, id)` | `app/ui/main_window.py` | `bool` | 撤销用；不发二次确认（刚创建，可恢复） |
 | `Controller.submit_input(snapshot)` | `main.py` | `ok / no_model / queue_full / error / routing` | 取代 `request_dispatch` 的前半段 |
@@ -256,7 +258,7 @@ hidden ──open_with──► shown ──submit──► routing
 
 | 文件 | 改动 | 预估行数 |
 |---|---|---|
-| `impl/python-qt/app/core/capture.py` | 新增：规则、启发式、Classifier、Route、CaptureLog | ~260 |
+| `impl/python-qt/app/core/dispatch.py` | 新增：规则、启发式、Classifier、Route、CaptureLog | ~260 |
 | `impl/python-qt/app/ui/quick_window.py` | `routing` 态、回执条、两个按钮、取消 | ~80 |
 | `impl/python-qt/main.py` | `submit_input` 编排、回执/撤销/打开、日志 | ~70 |
 | `impl/python-qt/app/ui/main_window.py` | `capture / open_capture / delete_capture`，`show_main(select=…)` | ~35 |
@@ -265,26 +267,26 @@ hidden ──open_with──► shown ──submit──► routing
 | `impl/python-qt/tests/check_apps.py` | 新增第 [31] 组断言 | ~180 |
 | `docs/PRD-uTopilot.md`、`docs/README.md`、本文件 | 契约与索引 | — |
 
-合计约 **700 行**（含自检）。不改 `core/ai.py`、`core/plugin.py`、`registry`、笔记/备忘数据模型。
+合计约 **900 行**（含自检 293 行）。不改 `core/ai.py`、`core/plugin.py`、`registry`、笔记/备忘数据模型。
 
 ## 13. 验收（CD-1 ~ CD-14）
 
 | 编号 | 验收 | 可测方式 |
 |---|---|---|
-| CD-1 | 快速条与主窗首页接受任意文本，走同一 `submit_input` | 离屏断言两条路径都调用同一入口 |
-| CD-2 | 规则前缀命中 note / memo / ask，无需网络 | 假网关计数 = 0 |
-| CD-3 | 以 `?`/`？` 结尾与请求词开头的输入不发起分类请求 | 假网关计数 = 0，直接进 `ask` |
-| CD-4 | 分类结果为 note / memo 时，条目落库且列表选中可见 | 假网关返回固定 JSON，读 repo 断言 |
-| CD-5 | 搜索态下新条目不被检索词踢出（keep 豁免） | 设 query 后 ingest，断言列表含新 id |
-| CD-6 | 备忘在「已完成」筛选下新增，自动切到「未完成」 | `_reveal` 断言 |
-| CD-7 | 置信度 < 0.60 回退 ask，不落库 | 假网关返回 0.3 → repo 数量不变 |
-| CD-8 | 坏 JSON / 超时 / 无模型均回退 ask，原文不丢 | 三种伪造 + 断言输入框内容 |
-| CD-9 | 撤销删除条目、日志记 undo、原文回到快速条 | 离屏调用撤销，断言 repo 与日志 |
-| CD-10 | 会话态追问不进入分类 | `source="followup"` 时假网关计数 = 0 |
-| CD-11 | 决策日志不含正文与标题 | 读 `dispatch.json` 断言字段集 |
-| CD-12 | 落库不改写正文（除规则前缀） | `记一下：X` 的正文等于 `X` |
-| CD-13 | 既有 143 条自检全部保持通过 | `tests/check_apps.py` 全量 |
-| CD-14 | 分类前后快速条状态正确：routing → 回执 / 回滚 | `QTest` 驱动离屏窗口，断言状态与控件可见性 |
+| CD-1 | 快速条与主窗首页走同一入口 | `test_dispatch_controller_wiring` 走 `Controller.submit_input` |
+| CD-2 | 闭集之外的 kind 视为非法、回退 | `test_dispatch_parse_contract`（`kind="other"`） |
+| CD-3 | 规则前缀 0 网络、正文剥前缀 | `test_dispatch_rules` |
+| CD-4 | 问句直达、不发起分类请求 | `test_dispatch_rules` + 接线用例断言假网关 0 调用 |
+| CD-5 | 分类只发一次 / 3s 超时回退 | `test_dispatch_classifier` |
+| CD-6 | 置信 < 0.60 不落库、回退 ask | 同上（0.3 → ask） |
+| CD-7 | 正文逐字保留（除规则前缀） | `test_dispatch_ingest_notes` / `test_dispatch_ingest_memo` |
+| CD-8 | 落库可见 / 搜索态豁免 / 筛选切换 | 两个 ingest 用例断言列表与筛选 |
+| CD-9 | 回执出现、文案正确 | `test_dispatch_receipt_and_routing` |
+| CD-10 | 撤销删除 + 原文回填 + undo 日志 | 同上 + `test_dispatch_controller_wiring` |
+| CD-11 | 会话追问不进入分流（结构约束：只有 `submit_input` / `submit_home` 会分类，追问走 `chat.ask`） | 问句路径断言 0 分类；追问路径无分流调用点 |
+| CD-12 | 坏 JSON / 失败 / 超时回退、原文不丢 | `test_dispatch_classifier` + 回执回填 |
+| CD-13 | 日志不含正文与标题 | `test_dispatch_log_no_body` |
+| CD-14 | 既有 143 条断言不回退；新增第 [31] 组 8 条（合计 151 条） | `tests/check_apps.py` 全量 |
 
 ## 14. 风险与对策
 

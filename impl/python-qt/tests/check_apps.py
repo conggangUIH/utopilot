@@ -3354,6 +3354,16 @@ def main():
     check("正文清除格式 / 开关语义 / Setext 读入", test_md_clear_and_setext)
     check("嵌套列表序列化 / 图片占位 / AI 写回渲染", test_md_nested_and_ai_render)
 
+    print("[31] 统一输入分流（§20 / v4.1）")
+    check("规则与问句启发式（0 网络）", test_dispatch_rules)
+    check("分类 JSON 契约与非法回退", test_dispatch_parse_contract)
+    check("分类只发一次 / 失败与超时回退", test_dispatch_classifier)
+    check("笔记 ingest：正文不改写 / 搜索态可见 / 撤销", test_dispatch_ingest_notes)
+    check("备忘 ingest：标题拆分 / 筛选可见 / 撤销", test_dispatch_ingest_memo)
+    check("决策日志不含正文与标题", test_dispatch_log_no_body)
+    check("快速条回执与撤销回填", test_dispatch_receipt_and_routing)
+    check("控制器接线：问句零分类 / 笔记落库", test_dispatch_controller_wiring)
+
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
     for _, name, err in failed:
@@ -4986,6 +4996,289 @@ def test_md_auto_apply_off_for_report_and_legacy():
     finally:
         host.detach()
         page.hide()
+
+# ---------------------------------------------------------------- [31] 统一输入分流（§20 / v4.1）
+def _dispatch_task_cls():
+    from PyQt5.QtCore import QObject, pyqtSignal
+
+    class FakeTask(QObject):
+        done = pyqtSignal(str, dict)
+        failed = pyqtSignal(dict)
+
+        def __init__(self, reply="", fail=False, emit=True):
+            super().__init__()
+            self.reply = reply
+            self.fail = fail
+            self.emit = emit
+
+        def start(self):
+            if not self.emit:
+                return
+            if self.fail:
+                self.failed.emit({"code": "fake"})
+            else:
+                self.done.emit(self.reply, {})
+
+        def stop(self):
+            pass
+
+    return FakeTask
+
+
+class _DispatchGateway:
+    def __init__(self, reply="", fail=False, emit=True):
+        self.reply, self.fail, self.emit = reply, fail, emit
+        self.calls = []
+        self.tasks = []
+        self._task_cls = _dispatch_task_cls()
+
+    def available(self):
+        return True
+
+    def run_once(self, messages, app_id="", timeout=None, **_kw):
+        self.calls.append(messages)
+        task = self._task_cls(self.reply, self.fail, self.emit)
+        self.tasks.append(task)
+        return task
+
+
+def _dispatch_wait(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec_()
+
+
+def test_dispatch_rules():
+    from app.core.dispatch import quick_route
+
+    cases = [
+        ("记一下：FFR 的分歧点在指标口径", "note", "FFR 的分歧点在指标口径"),
+        ("备忘：周五前把文档发给张总", "memo", "周五前把文档发给张总"),
+        ("#笔记 今天和张总聊了", "note", "今天和张总聊了"),
+        ("- [ ] 回邮件", "memo", "- [ ] 回邮件"),
+        ("问一下：FFR 现在什么状态", "ask", "FFR 现在什么状态"),
+        ("FFR 现在什么状态？", "ask", None),
+        ("帮我解释一下这个报错", "ask", None),
+    ]
+    for text, kind, body in cases:
+        route = quick_route(text)
+        assert route is not None, text
+        assert route.kind == kind, (text, route.kind)
+        assert route.decision in ("rule", "heuristic"), route
+        if body is not None:
+            assert route.body == body, (route.body, body)
+    assert quick_route("今天和张总聊了 FFR 的分歧点") is None
+    assert quick_route("   ") is None
+
+
+def test_dispatch_parse_contract():
+    from app.core.dispatch import parse_reply
+
+    route = parse_reply('{"kind":"note","confidence":0.82,"title":"  FFR   分歧  "}')
+    assert route is not None and route.kind == "note"
+    assert abs(route.confidence - 0.82) < 1e-6 and route.title == "FFR 分歧"
+    fenced = parse_reply('```json\n{"kind":"memo","confidence":1.7,"title":""}\n```')
+    assert fenced is not None and fenced.confidence == 1.0, fenced
+    assert parse_reply('{"kind":"ask","confidence":0.4,"title":"x"}').title == ""
+    for bad in ("not json", '{"kind":"other","confidence":0.9}',
+                '{"kind":"note"}', '{"kind":"note","confidence":true,"title":""}', "[]"):
+        assert parse_reply(bad) is None, bad
+
+
+def test_dispatch_classifier():
+    from app.core import dispatch as dispatch_mod
+
+    got = []
+    gw = _DispatchGateway('{"kind":"note","confidence":0.8,"title":"FFR"}')
+    clf = dispatch_mod.Classifier(gw)
+    clf.routed.connect(got.append)
+    clf.classify("今天和张总聊了 FFR")
+    assert got and got[0].kind == "note" and got[0].decision == "llm", got
+    assert len(gw.calls) == 1, "分类只允许一次请求"
+
+    for reply, fail in (("不是 JSON", False), ("", True)):
+        got.clear()
+        gw2 = _DispatchGateway(reply, fail=fail)
+        clf2 = dispatch_mod.Classifier(gw2)
+        clf2.routed.connect(got.append)
+        clf2.classify("今天和张总聊了 FFR")
+        assert got and got[0].kind == "ask" and got[0].decision == "fallback", (reply, fail, got)
+
+    # 低置信（CD-6）：note 0.3 必须回退问答
+    got.clear()
+    gw3 = _DispatchGateway('{"kind":"note","confidence":0.3,"title":"x"}')
+    clf3 = dispatch_mod.Classifier(gw3)
+    clf3.routed.connect(got.append)
+    clf3.classify("今天和张总聊了 FFR")
+    assert got and got[0].kind == "ask" and got[0].confidence == 0.0, got
+
+    # 超时（CD-5）：30ms 内没有终态 → 回退
+    old = dispatch_mod.CLASSIFY_TIMEOUT_MS
+    dispatch_mod.CLASSIFY_TIMEOUT_MS = 30
+    try:
+        got.clear()
+        gw4 = _DispatchGateway(emit=False)
+        clf4 = dispatch_mod.Classifier(gw4)
+        clf4.routed.connect(got.append)
+        clf4.classify("今天和张总聊了 FFR")
+        _dispatch_wait(150)
+        assert got and got[0].kind == "ask" and got[0].decision == "fallback", got
+    finally:
+        dispatch_mod.CLASSIFY_TIMEOUT_MS = old
+
+
+def test_dispatch_ingest_notes():
+    from PyQt5.QtCore import Qt
+    from app.apps.notes.page import NotesPage
+
+    page = NotesPage(make_ctx("notes"))
+    try:
+        nid, title = page.ingest("FFR 的分歧点在指标口径")
+        note = page.repo.get(nid)
+        assert note is not None and note["body"] == "FFR 的分歧点在指标口径", note
+        assert note["title"] == "FFR 的分歧点在指标口径"
+
+        # 搜索态下新增必须可见（NS-13），否则「存了却消失」
+        page.on_search("不存在的词")
+        nid2, _ = page.ingest("第二条")
+        ids = [page.list.item(i).data(Qt.UserRole + 2) for i in range(page.list.count())]
+        assert nid2 in ids, (ids, nid2)
+        page.on_search("")
+
+        assert page.discard(nid2) is True
+        assert page.repo.get(nid2) is None
+    finally:
+        page.hide()
+
+
+def test_dispatch_ingest_memo():
+    from app.apps.memo.page import MemoPage
+
+    page = MemoPage(make_ctx("memo"))
+    try:
+        mid, title = page.ingest("周五前把文档发给张总")
+        memo = page.repo.get(mid)
+        assert memo["title"] == "周五前把文档发给张总" and memo["body"] == "", memo
+
+        mid2, _ = page.ingest("买牛奶\n顺便买鸡蛋")
+        memo2 = page.repo.get(mid2)
+        assert memo2["title"] == "买牛奶" and memo2["body"] == "顺便买鸡蛋", memo2
+
+        # 「已完成」筛选下新增未完成条目：必须切到能看见的一档（MM-10）
+        page.set_filter("done")
+        mid3, _ = page.ingest("回邮件")
+        assert page._filter == "open", page._filter
+        assert page.repo.get(mid3)["done"] is False
+
+        assert page.discard(mid3) is True
+        assert page.repo.get(mid3) is None
+    finally:
+        page.hide()
+
+
+def test_dispatch_log_no_body():
+    from app.core.dispatch import CaptureLog
+
+    path = Path(tempfile.mkdtemp(prefix="ut-dispatch-")) / "dispatch.json"
+    log = CaptureLog(path, limit=5)
+    for i in range(7):
+        log.append(source="quick", kind="note", confidence=0.8, decision="llm",
+                   latency_ms=12, text=f"秘密正文 {i}")
+    rows = log.entries()
+    assert len(rows) == 5, rows
+    assert set(rows[0]) == {"ts", "event", "source", "kind", "confidence",
+                            "decision", "latency_ms", "text_sha1_12"}, set(rows[0])
+    raw = path.read_text("utf-8")
+    assert "秘密正文" not in raw and "title" not in raw, "日志不得含正文或标题"
+
+
+def test_dispatch_receipt_and_routing():
+    from app.ui.quick_window import QuickWindow
+
+    class _Ctl:
+        def __init__(self):
+            self.undone = 0
+            self.opened = 0
+
+        def undo_capture(self):
+            self.undone += 1
+            return True, "记一下：FFR 分歧 "
+
+        def open_capture(self, *_a):
+            self.opened += 1
+
+        def show_main(self, **_k):
+            pass
+
+        def open_queue(self):
+            pass
+
+        def cancel_capture(self):
+            pass
+
+        def submit_input(self, _snap):
+            return "ok"
+
+    ctl = _Ctl()
+    w = QuickWindow(ctl)
+    try:
+        w.show()
+        w.show_capture_receipt("note", "FFR 分歧", on_open=ctl.open_capture,
+                               on_undo=ctl.undo_capture, text="记一下：FFR 分歧 ")
+        assert w._state == "receipt" and w.receipt.isVisible()
+        assert "已存为笔记" in w.receipt_label.text()
+        w._on_receipt_undo()
+        assert ctl.undone == 1 and w.input.text() == "记一下：FFR 分歧 ", w.input.text()
+
+        w.enter_routing()
+        assert w._state == "routing" and w.input.isReadOnly()
+        w.end_routing()
+        assert not w.input.isReadOnly()
+    finally:
+        w.hide()
+
+
+def test_dispatch_controller_wiring():
+    from main import Controller
+    from app.core.dispatch import CaptureLog, Classifier
+    from app.ui.main_window import MainWindow
+    from app.ui.quick_window import QuickWindow
+
+    ctl = object.__new__(Controller)
+    ctl.ai = _DispatchGateway('{"kind":"note","confidence":0.85,"title":"FFR 分歧"}')
+    ctl.dispatch_log = CaptureLog(Path(tempfile.mkdtemp(prefix="ut-dispatch-")) / "dispatch.json")
+    ctl.classifier = Classifier(ctl.ai)
+    ctl.classifier.routed.connect(ctl._on_dispatched)
+    ctl._pending_input = None
+    ctl._last_capture = None
+    ctl.main_win = MainWindow(_Ctl())
+    ctl.quick_win = QuickWindow(ctl)
+    try:
+        page = ctl.main_win._ensure_page("notes")
+        before = len(page.repo.all())
+        status = ctl.submit_input({"question": "今天和张总聊了 FFR 的分歧点", "source": "quick"})
+        assert status == "routing", status
+        assert len(ctl.ai.calls) == 1
+        notes = page.repo.all()
+        assert len(notes) == before + 1, (before, len(notes))
+        assert any(n["title"] == "FFR 分歧" for n in notes), "分类给的标题要采用"
+        assert ctl.quick_win._state == "receipt"
+        assert "已存为笔记" in ctl.quick_win.receipt_label.text()
+
+        ok, text = ctl.undo_capture()
+        assert ok and text == "今天和张总聊了 FFR 的分歧点"
+        assert len(page.repo.all()) == before
+
+        # 问句直达（CD-4）：不发起分类请求
+        ctl.request_dispatch = lambda _snapshot: "ok"
+        ctl.ai.calls.clear()
+        assert ctl.submit_input({"question": "FFR 现在什么状态？", "source": "quick"}) == "ok"
+        assert ctl.ai.calls == [], "问句不得发起分类请求"
+    finally:
+        ctl.classifier.cancel()
+        ctl.quick_win.hide()
+        ctl.main_win.hide()
+
 
 if __name__ == "__main__":
     sys.exit(main())

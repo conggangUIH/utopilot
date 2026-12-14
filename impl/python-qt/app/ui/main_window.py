@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (
 
 from .. import brand, config, errors, probe, router, search, store, theme
 from ..core import registry, uikit
+from ..core.dispatch import CAPTURE_PAGES
 from ..core.ai import AIGateway
 from ..core.plugin import AppContext
 from ..core.prompts import PromptHub
@@ -219,6 +220,36 @@ class MainWindow(FramelessWindow):
             placeholder.deleteLater()
         self._pages[page_id] = page
         return page
+
+    # ================= 统一输入（§20） =================
+    def capture(self, kind, text, title=""):
+        """把一段文本交给对应应用落库，返回 `(id, 展示标题)`。"""
+        page_id = CAPTURE_PAGES.get(kind)
+        if not page_id:
+            raise ValueError(f"未知的落点：{kind}")
+        page = self._ensure_page(page_id)
+        if page is None or not hasattr(page, "ingest"):
+            raise RuntimeError(f"{page_id} 页面不可用")
+        return page.ingest(text, title=title)
+
+    def open_capture(self, kind, item_id):
+        """回执「打开」：切到对应应用并选中该条。"""
+        page_id = CAPTURE_PAGES.get(kind) or ""
+        page = self._ensure_page(page_id)
+        if page is None:
+            return
+        self.goto(page_id)
+        page.reveal(item_id)
+
+    def delete_capture(self, kind, item_id):
+        """回执「撤销」：删掉刚创建的条目（幂等）。"""
+        page_id = CAPTURE_PAGES.get(kind) or ""
+        if not page_id:
+            return False
+        page = self._pages.get(page_id) or self._ensure_page(page_id)
+        if page is None or not hasattr(page, "discard"):
+            return False
+        return bool(page.discard(item_id))
 
     def _activate_page(self, page_id):
         entry = self._entry(page_id)
@@ -654,11 +685,22 @@ class MainWindow(FramelessWindow):
             self.chat.tpl.blockSignals(False)
 
     def _ask_from_home(self):
-        """首页态提交：切到会话态，按新会话提问；被拦截（无模型/无密钥）则留在首页。"""
+        """首页态提交：交给统一分流（§20）；宿主没有分流能力时退回直接问答。"""
         q = self.home_input.text().strip()
         if not q:
             self.home_input.setFocus()
             return
+        submit = getattr(self.c, "submit_home", None)
+        if callable(submit):
+            submit(q)
+        else:
+            self.ask_from_home_now(q)
+
+    def ask_from_home_now(self, q):
+        """按问答处理：切到会话态，按新会话提问；被拦截（无模型/无密钥）则留在首页。"""
+        q = (q or "").strip()
+        if not q:
+            return False
         # new_session 会先 detach（发 sid=""），别因此被弹回首页态
         self._expect_conv = True
         try:
@@ -670,6 +712,27 @@ class MainWindow(FramelessWindow):
             self.home_input.clear()
         else:
             self._show_chat_home()      # 输入保留，便于按建议处理后重发
+        return ok
+
+    def set_home_routing(self, on):
+        """分类期间锁住首页输入（CD-1）：只读 + 发送键禁用 + 占位说明。"""
+        on = bool(on)
+        if on and not getattr(self, "_home_placeholder", ""):
+            self._home_placeholder = self.home_input.placeholderText()
+        self.home_input.setReadOnly(on)
+        self.home_send.setEnabled(not on)
+        self.home_send.setText("…" if on else "提问")
+        if on:
+            self.home_input.setPlaceholderText("正在判断去向…")
+        elif getattr(self, "_home_placeholder", ""):
+            self.home_input.setPlaceholderText(self._home_placeholder)
+
+    def home_captured(self, kind, title, item_id):
+        """首页输入被判为笔记 / 备忘：清空输入、提示并切到对应页（CD-9）。"""
+        self.home_input.clear()
+        label = "笔记" if kind == "note" else "备忘"
+        self.toast(f"已存为{label}《{title}》", "ok")
+        self.open_capture(kind, item_id)
 
     def load_sessions(self):
         self._sessions = store.get_sessions()

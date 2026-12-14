@@ -3,6 +3,8 @@
 > 五个无边框窗口（主窗 / 快速条 / 会话窗 / 悬浮球 / 托盘）+ 统一错误提示窗 · 快速提问秒转会话 · 智能探测与自动选型 · 失败换模型重试 · 结构化答案 · 记录与收藏支持关键字检索。
 >
 > v3.28 起改造为**组件化应用平台**：大模型访问收敛到内核 `app/core/ai.py`，**一个目录 = 一个应用**（笔记 / 备忘录已接入），新增应用不需要改宿主代码。详见 [平台契约](docs/APP-PLATFORM.md) 与 [PRD §18](docs/PRD-uTopilot.md)。
+>
+> v4.1 起快速条升级为**统一输入口**：输入任意文本，由 AI 判定这次是**问答 / 笔记 / 备忘**再派发；问句走零延迟直通，笔记 / 备忘就地落库并给「打开 / 撤销」回执。详见 [PRD §20](docs/PRD-uTopilot.md) 与 [设计详版](docs/CAPTURE-DISPATCH.md)。
 
 本项目采用「**一套规格、一套实现**」组织：产品规格与契约集中在 `docs/` 与 `shared/`，实现只有 `impl/python-qt` 一份（PRD §2.1 IM-1）。
 
@@ -52,7 +54,7 @@ uTopilot/
 ## 文档
 
 - [文档索引](docs/README.md)
-- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v4.0）
+- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v4.1，含 §20 统一输入分流）
 - [组件化应用平台契约](docs/APP-PLATFORM.md)
 - [AI 文字助手设计](docs/AI-TEXT-ASSISTANT.md)（PRD §19 详版，P0~P3 全部落地，v3.58 把取文默认反转为「无选中即整篇」）
 - [工程架构](docs/ARCHITECTURE.md)

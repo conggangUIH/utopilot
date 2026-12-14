@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ... import media
+from ...core.dispatch import derive_title
 from ...core.storage import now_ms
 from ...core.uikit import ListDetailPage
 from ...ui.dialogs import ConfirmDialog, InputDialog
@@ -437,6 +438,35 @@ class NotesPage(ListDetailPage):
         self.title_edit.setFocus()
         self.title_edit.selectAll()
         self.ctx.toast("已新建笔记", "ok")
+
+    # ================= 统一输入（§20 / NS-17） =================
+    def ingest(self, text, title=""):
+        """宿主统一输入的落库入口（NS-17 / CD-7 / CD-8）。
+
+        标题优先用分类给的，否则从原文首行抽取；正文逐字保留，不改写、不润色。
+        """
+        body = text or ""
+        if not body.strip():
+            raise ValueError("记录内容为空")
+        self._flush()
+        note = self.repo.create(title=title or derive_title(body), body=body)
+        # 同 NS-13：搜索态下新条目也要看得见，否则「存了却消失」
+        self.refresh(select=note["id"], keep=note["id"])
+        return note["id"], display_title(note)
+
+    def reveal(self, nid):
+        """定位已有条目（回执「打开」用）。"""
+        self.refresh(select=nid, keep=nid)
+
+    def discard(self, nid):
+        """撤销统一输入：删除刚创建的条目，幂等；不发二次确认（CD-10）。"""
+        self._flush()
+        if self._cur_id == nid:
+            self._cur_id = ""
+            self._dirty = False
+        ok = self.repo.delete(nid)
+        self.refresh()
+        return ok
 
     def delete_current(self):
         if not self._cur_id:

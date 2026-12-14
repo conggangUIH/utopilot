@@ -29,7 +29,7 @@ class QuickWindow(QWidget):
         self._fade = None
         self._shake = None
         self._source = "quick"
-        self._placeholder = "输入问题，Enter 开始…"
+        self._placeholder = "输入问题或要记的事，Enter 开始…"
 
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedSize(*config.QUICK_SIZE)
@@ -84,6 +84,29 @@ class QuickWindow(QWidget):
         outer.addWidget(self.inline)
         self._inline_target = None
 
+        # 分流回执（§20 W2-R18）：note / memo 落库后就地给结果，不转会话窗。
+        self.receipt = QFrame(self)
+        self.receipt.setObjectName("QuickReceipt")
+        rh = QHBoxLayout(self.receipt)
+        rh.setContentsMargins(14, 6, 12, 6)
+        rh.setSpacing(8)
+        self.receipt_label = QLabel("", self.receipt, objectName="QuickReceiptText")
+        rh.addWidget(self.receipt_label, 1)
+        self.receipt_open = QPushButton("打开", self.receipt, objectName="Link")
+        self.receipt_open.clicked.connect(self._on_receipt_open)
+        rh.addWidget(self.receipt_open)
+        self.receipt_undo = QPushButton("撤销", self.receipt, objectName="Link")
+        self.receipt_undo.clicked.connect(self._on_receipt_undo)
+        rh.addWidget(self.receipt_undo)
+        self.receipt.hide()
+        outer.addWidget(self.receipt)
+        self._receipt_open_cb = None
+        self._receipt_undo_cb = None
+        self._receipt_text = ""
+        self._receipt_timer = QTimer(self)
+        self._receipt_timer.setSingleShot(True)
+        self._receipt_timer.timeout.connect(self._on_receipt_timeout)
+
         self.reload_templates()
         self.apply_default_template()   # W1-T5：快速条新会话采用默认模板
         self._sync_send()
@@ -104,6 +127,10 @@ class QuickWindow(QWidget):
             f"border-top-left-radius:0px;border-top-right-radius:0px;"
             f"border-bottom-left-radius:{RADIUS}px;border-bottom-right-radius:{RADIUS}px;}}"
             f"#QuickInlineText{{color:{t['warn']};font-size:12px;}}"
+            f"#QuickReceipt{{background:{t['okbg']};border:none;"
+            f"border-top-left-radius:0px;border-top-right-radius:0px;"
+            f"border-bottom-left-radius:{RADIUS}px;border-bottom-right-radius:{RADIUS}px;}}"
+            f"#QuickReceiptText{{color:{t['ok']};font-size:12px;}}"
         )
 
     def paintEvent(self, _):
@@ -138,7 +165,12 @@ class QuickWindow(QWidget):
     # ---------- 显示 / 隐藏 ----------
     def open_with(self, text=None, source="quick"):
         self._source = source
+        if self._state == "routing":
+            if hasattr(self.c, "cancel_capture"):
+                self.c.cancel_capture()
+            self.end_routing()
         self._state = "shown"
+        self._clear_receipt()
         self.hide_inline()
         if text:
             self.input.setText(text)
@@ -170,6 +202,7 @@ class QuickWindow(QWidget):
         return False
 
     def hide_bar(self, keep_text=True):
+        self._clear_receipt()
         if not keep_text:
             self.input.clear()
         self._state = "hidden"
@@ -223,6 +256,102 @@ class QuickWindow(QWidget):
         self.inline.hide()
         self.setFixedHeight(H)
 
+    # ---------- 分流态与回执（§20 / W2-R17~W2-R20） ----------
+    def enter_routing(self):
+        """等待小模型判去向：条保持可见，输入只读（W2-R17）。"""
+        self._state = "routing"
+        self.input.setReadOnly(True)
+        self.send.setEnabled(False)
+        self.input.setPlaceholderText("正在判断去向…")
+
+    def end_routing(self):
+        self.input.setReadOnly(False)
+        self.input.setPlaceholderText(self._placeholder)
+        self._sync_send()
+
+    def finish_after_routing(self):
+        """判定为问答：清空输入并按既有交接流程转 W3。"""
+        self._state = "dispatching"
+        self.input.clear()
+        self.finish_handoff()
+
+    def routing_failed(self, status, text):
+        """分类期间问答派发被拦截（无模型 / 队列满 / 异常）。"""
+        self.end_routing()
+        self._state = "shown"
+        self.input.setText(text)
+        if status == "no_model":
+            self.show_inline("未探测到可用模型", "去配置 →",
+                             lambda: self.c.show_main(page="models"))
+        elif status == "queue_full":
+            self.shake()
+            self.show_inline("队列已满，请等当前回答完成", "查看队列 →",
+                             lambda: self.c.open_queue())
+
+    def show_capture_receipt(self, kind, title, on_open, on_undo, text=""):
+        """笔记 / 备忘落库回执：不转场，就在条下方给结果（W2-R18）。"""
+        self._receipt_open_cb = on_open
+        self._receipt_undo_cb = on_undo
+        self._receipt_text = text or ""
+        self.end_routing()
+        self.hide_inline()
+        self._state = "receipt"
+        self.input.clear()
+        label = "已存为笔记" if kind == "note" else "已存为备忘"
+        self.receipt_label.setText(f"{label}《{title}》")
+        self.receipt.show()
+        self.setFixedHeight(H + 34)
+        self.bar.setFixedHeight(H)
+        self._receipt_timer.start(6000)
+        self.raise_()
+
+    def hide_receipt(self):
+        self._receipt_timer.stop()
+        if self.receipt.isVisible():
+            self.receipt.hide()
+        if not self.inline.isVisible():
+            self.setFixedHeight(H)
+
+    def _clear_receipt(self):
+        self._receipt_open_cb = None
+        self._receipt_undo_cb = None
+        self._receipt_text = ""
+        self.hide_receipt()
+
+    def _on_receipt_open(self):
+        cb = self._receipt_open_cb
+        self._clear_receipt()
+        self.hide_bar(keep_text=False)
+        if cb:
+            cb()
+
+    def _on_receipt_undo(self):
+        cb = self._receipt_undo_cb
+        text = self._receipt_text
+        self._clear_receipt()
+        ok = True
+        if cb:
+            res = cb()
+            if isinstance(res, tuple):
+                ok = bool(res[0])
+                text = res[1] or text
+        self._state = "shown"
+        self.input.setText(text)
+        self.setWindowOpacity(1.0)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.input.setFocus()
+        self.input.selectAll()
+        if not ok:
+            self.show_inline("这条已经不存在", None, None)
+
+    def _on_receipt_timeout(self):
+        if self._state != "receipt":
+            return
+        self._clear_receipt()
+        self.hide_bar(keep_text=False)
+
     def _on_inline_link(self):
         target = self._inline_target
         self.hide_bar(keep_text=True)
@@ -234,8 +363,10 @@ class QuickWindow(QWidget):
         self.send.setEnabled(bool(self.input.text().strip()))
 
     def _do_submit(self):
-        if self._state == "dispatching":
+        if self._state in ("dispatching", "routing"):
             return
+        if self._state == "receipt":
+            self._clear_receipt()
         text = self.input.text().strip()
         if not text:
             self.shake()
@@ -249,10 +380,20 @@ class QuickWindow(QWidget):
             "bar_rect": [self.x(), self.y(), self.width(), self.height()],
         }
         self._state = "dispatching"
-        self.input.clear()
-        status = self.c.request_dispatch(snapshot) if hasattr(self.c, "request_dispatch") else "ok"
+        submit = getattr(self.c, "submit_input", None)
+        if callable(submit):
+            status = submit(snapshot)
+        elif hasattr(self.c, "request_dispatch"):
+            status = self.c.request_dispatch(snapshot)
+        else:
+            status = "ok"
         if status == "ok":
+            self.input.clear()
             self.finish_handoff()
+        elif status == "routing":
+            self.enter_routing()
+        elif status == "captured":
+            pass                       # 控制器已在原地给出回执（W2-R18）
         elif status == "no_model":
             self._state = "shown"
             self.input.setText(text)
@@ -282,6 +423,16 @@ class QuickWindow(QWidget):
         if e.key() == Qt.Key_Escape:
             if self.inline.isVisible():
                 self.hide_inline()
+                return
+            if self._state == "routing":
+                if hasattr(self.c, "cancel_capture"):
+                    self.c.cancel_capture()
+                self.end_routing()
+                self._state = "shown"      # 保留原文，便于改发问答（W2-R17）
+                return
+            if self._state == "receipt":
+                self._clear_receipt()
+                self.hide_bar(keep_text=False)
                 return
             self.hide_bar(keep_text=True)     # W2-R11：内容保留
             if getattr(self.c, "last_focus", None):
