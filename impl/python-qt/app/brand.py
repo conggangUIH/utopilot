@@ -17,7 +17,7 @@ Logo 唯一真源：`design/logo/uTopilot-logo.svg`（蓝底白犬方形主标�
 from pathlib import Path
 
 from PyQt5.QtCore import QRectF, Qt
-from PyQt5.QtGui import QIcon, QPainter, QPixmap
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import QApplication, QLabel
 
@@ -27,9 +27,6 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 LOGO = ASSETS / "logo.svg"
 LOGO_OUTLINE = ASSETS / "logo-outline.svg"
 LOGO_TILE = ASSETS / "logo-tile.svg"
-
-# 悬浮球取样区（800 画布坐标）：主标是整幅方形 tile，整枚铺满即可
-BALL_BOX = QRectF(0.0, 0.0, 800.0, 800.0)
 
 # 交给系统按 DPI 取用的尺寸集（PRD W5-R1）
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
@@ -61,7 +58,7 @@ def renderer(path):
     return QSvgRenderer()            # 调用方按 isValid() 决定退回透明图
 
 
-def _render(path, size, dpr=1.0, box=None):
+def _render(path, size, dpr=1.0):
     """把 SVG 渲染成 size 逻辑像素的 QPixmap（内部按 dpr 放大，避免高 DPI 发糊）。"""
     px = max(1, int(round(size * dpr)))
     pm = QPixmap(px, px)
@@ -73,8 +70,6 @@ def _render(path, size, dpr=1.0, box=None):
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
     p.setRenderHint(QPainter.SmoothPixmapTransform)
-    if box is not None:
-        r.setViewBox(box)            # 只渲染指定区域（裁出 U 主体）
     r.render(p, QRectF(0, 0, px, px))
     p.end()
     pm.setDevicePixelRatio(dpr)
@@ -91,12 +86,42 @@ def pixmap(size, outline=False, dpr=None):
 
 
 def ball_pixmap(size, dpr=None):
-    """悬浮球用：方形犬形 tile 整幅铺满（与徽标 / 托盘同一方块）。"""
+    """悬浮球用：蓝底圆形 + 白色犬形 + 2px 白边（方形主标裁成球形）。
+
+    方形 tile 直接铺进 60px 方窗会是「蓝方块」，所以这里做圆形裁切：
+    先铺满品牌蓝的圆，再把主标缩进 10% 画进圆内——犬形四角不会碰到圆边，
+    窗口四角保持透明，叠在桌面上就是一颗球。最外圈再压 2px 白描边（按 dpr
+    换算成物理像素），深色桌面上也能看清球体边界。
+    """
     d = _dpr(dpr)
     key = (int(size), round(d, 2), "ball")
-    if key not in _cache:
-        _cache[key] = _render(LOGO, size, d, box=BALL_BOX)
-    return _cache[key]
+    if key in _cache:
+        return _cache[key]
+    px = max(1, int(round(size * d)))
+    pm = QPixmap(px, px)
+    pm.fill(Qt.transparent)
+    r = renderer(LOGO)
+    if not r.isValid():
+        pm.setDevicePixelRatio(d)
+        _cache[key] = pm
+        return pm
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    circle = QPainterPath()
+    circle.addEllipse(QRectF(0, 0, px, px))
+    p.setClipPath(circle)
+    p.fillRect(QRectF(0, 0, px, px), QColor("#4D6BFE"))
+    inset = px * 0.10
+    r.render(p, QRectF(inset, inset, px - 2 * inset, px - 2 * inset))
+    pen_w = max(1.0, 2.0 * d)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor("#FFFFFF"), pen_w))
+    p.drawEllipse(QRectF(pen_w / 2, pen_w / 2, px - pen_w, px - pen_w))
+    p.end()
+    pm.setDevicePixelRatio(d)
+    _cache[key] = pm
+    return pm
 
 
 def _blank(pm):

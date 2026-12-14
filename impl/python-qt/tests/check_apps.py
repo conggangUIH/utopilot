@@ -669,6 +669,13 @@ def test_app_icon_assets():
     assert config.APP_ID, "任务栏身份 AppID 不能为空"
     assert entry._claim_taskbar_identity() in (True, False)   # 平台不支持时 False，不许抛
 
+    # 悬浮球必须是圆形：四角透明、圆心有内容、外圈 2px 白边（方形 tile 直接铺会变蓝方块）
+    ball = brand.ball_pixmap(64).toImage()
+    assert ball.pixelColor(1, 1).alpha() <= 8, "悬浮球四角必须透明（圆形裁切）"
+    assert ball.pixelColor(32, 32).alpha() > 200, "悬浮球圆心必须有内容"
+    edge = ball.pixelColor(32, 1)
+    assert edge.lightness() > 200 and edge.alpha() > 200, "悬浮球外圈必须是白色描边"
+
 
 def test_apps_do_not_depend_on_host():
     banned = ("main_window", "app.worker", "app.llm", "app.router",

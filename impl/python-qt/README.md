@@ -313,7 +313,7 @@ dist\uih.topilot-<版本>-setup.exe     ← 安装包（中文向导、不弹 UA
 
 | 真源 | 运行期副本 | 用途 |
 |---|---|---|
-| `uTopilot-logo.svg`（方形主标：蓝底白犬） | `logo.svg` | 界面徽标、悬浮球、窗口 |
+| `uTopilot-logo.svg`（方形主标：蓝底白犬） | `logo.svg` | 界面徽标 / 窗口（方形）；悬浮球为圆形裁切 |
 | `uTopilot-logo-outline.svg`（白犬，透明底） | `logo-outline.svg` | 深色界面 / 水印 |
 | `uTopilot-logo-tile.svg`（与主标同源的方形图标） | `logo-tile.svg` | 托盘 / 任务栏 / exe / 安装包图标 |
 
