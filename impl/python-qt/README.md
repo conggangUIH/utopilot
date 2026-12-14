@@ -270,10 +270,14 @@ DEFAULTS = [
 
 失败会逐条打印原因并以非 0 退出码结束，可直接接 CI。
 
-> 已知环境问题：在 `QT_QPA_PLATFORM=offscreen` 下，个别机器会在第 [11] 组之后出现 Qt 层
-> access violation（PyQt5 5.15 + Python 3.14 的离屏插件问题，与断言结果无关）。
-> 表现为进程中途退出、已打印的断言仍然有效；重跑即可，必要时设
-> `QT_QPA_PLATFORM=minimal` 再跑。
+> 已知环境问题：本机 Python 3.14 + PyQt5 5.15 下，离屏运行会在第 [11] 组之后偶发 Qt 层
+> access violation（循环 GC 回收 QWidget 时触发，与断言结果无关）。稳定跑法（关闭 GC）：
+>
+> ```bat
+> .venv\Scripts\python.exe -c "import gc, runpy, sys; gc.disable(); sys.argv=['tests/check_apps.py']; runpy.run_path('tests/check_apps.py', run_name='__main__')"
+> ```
+>
+> 直接跑偶尔中途退出时，已打印的断言仍然有效；重跑或换上面这条即可。
 
 ## 打包与安装包（PRD §15.1 / PK-1~PK-8）
 
