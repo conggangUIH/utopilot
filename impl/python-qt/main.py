@@ -432,6 +432,15 @@ class Controller:
         self._pending_input = None
         self.classifier.cancel()
 
+    def cancel_home(self):
+        """首页分类期间按 Esc：取消分类、保留原文并解锁（不落库）。"""
+        pending = self._pending_input
+        if pending is None or pending["origin"] != "home":
+            return
+        self._pending_input = None
+        self.classifier.cancel()
+        self.main_win.set_home_routing(False)
+
     def _on_dispatched(self, route):
         pending = self._pending_input
         self._pending_input = None
@@ -518,8 +527,8 @@ class Controller:
         self.show_main(page=page)
         return self.main_win.open_capture(kind, item_id)
 
-    def undo_capture(self, kind, item_id, text="", confidence=0.0,
-                     decision="rule", source="quick"):
+    def undo_capture(self, kind, item_id, text="", *, confidence=0.0,
+                     decision="rule", source):
         """撤销指定条目（按 id，不按“最后一次捕获”）：删库、记 undo、回填原文（CD-10）。"""
         if not kind or not item_id:
             return False, text

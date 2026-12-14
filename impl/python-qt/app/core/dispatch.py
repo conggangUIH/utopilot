@@ -263,8 +263,12 @@ class CaptureLog:
         rows = self.doc.load()
         if not isinstance(rows, list):
             # DT-16：结构非法也要留证，不能静默覆盖（JsonDoc 只处理 JSON 解析失败）
+            target = self.path.with_name(self.path.name + ".corrupt")
+            if target.exists():
+                target = self.path.with_name(
+                    f"{self.path.name}.corrupt-{int(time.time() * 1000)}")
             try:
-                self.path.replace(self.path.with_name(self.path.name + ".corrupt"))
+                self.path.replace(target)
             except Exception:       # noqa: BLE001 - 备份失败仍继续，至少不丢后续记录
                 pass
             rows = []

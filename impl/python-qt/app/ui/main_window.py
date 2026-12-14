@@ -11,7 +11,7 @@ import os
 import sys
 import time
 
-from PyQt5.QtCore import QSize, Qt, QTimer
+from PyQt5.QtCore import QEvent, QSize, Qt, QTimer
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
@@ -565,6 +565,7 @@ class MainWindow(FramelessWindow):
         # 外部调用点（含自检）不必跟着改名字。
         self.home_input = self.home_field.line
         self.home_tpl = self.home_field.combo
+        self.home_input.installEventFilter(self)   # 分类期间 Esc 取消（CD-1）
         self.home_tpl.currentIndexChanged.connect(self._on_home_tpl)
 
         # 进列表的显式入口（W1-C13 / v3.36）：从前首页态只能靠「在搜索框敲字」才
@@ -730,6 +731,16 @@ class MainWindow(FramelessWindow):
             self.home_input.setPlaceholderText("正在判断去向…")
         elif getattr(self, "_home_placeholder", ""):
             self.home_input.setPlaceholderText(self._home_placeholder)
+
+    def eventFilter(self, obj, ev):
+        """首页分类期间按 Esc = 取消分类、保留原文、解锁（CD-1）。"""
+        if (obj is self.home_input and ev.type() == QEvent.KeyPress
+                and ev.key() == Qt.Key_Escape and self.home_input.isReadOnly()):
+            cancel = getattr(self.c, "cancel_home", None)
+            if callable(cancel):
+                cancel()
+            return True
+        return super().eventFilter(obj, ev)
 
     def home_captured(self, kind, title, item_id):
         """首页输入被判为笔记 / 备忘：清空输入、提示并按需切页（CD-9）。

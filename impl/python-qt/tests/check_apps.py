@@ -5294,6 +5294,10 @@ def test_dispatch_log_no_body():
     log2.append(source="quick", kind="ask", confidence=0.0, decision="fallback", text="x")
     assert broken.with_name(broken.name + ".corrupt").exists(), "畸形文件必须留证"
     assert isinstance(_json.loads(broken.read_text(encoding="utf-8")), list)
+    broken.write_text('{"b": 2}', encoding="utf-8")
+    log2.append(source="quick", kind="ask", confidence=0.0, decision="fallback", text="y")
+    assert any(p.name.startswith(broken.name + ".corrupt-") for p in broken.parent.iterdir()), \
+        "第二次损坏不得覆盖上一次证据"
 
 
 def test_dispatch_receipt_and_routing():
@@ -5438,7 +5442,7 @@ def test_dispatch_controller_wiring():
         assert ctl.main_win._page == "notes"
 
         ok, text = ctl.undo_capture("note", nid, "今天和张总聊了 FFR 的分歧点",
-                                    confidence=0.85, decision="llm")
+                                    confidence=0.85, decision="llm", source="quick")
         assert ok and text == "今天和张总聊了 FFR 的分歧点"
         assert ctl.dispatch_log.entries()[-1]["event"] == "undo"
         assert len(page.repo.all()) == before
@@ -5496,6 +5500,19 @@ def test_dispatch_home_and_confidence():
         assert len(notes.repo.all()) == before, "低置信不得落库"
         assert ctl.quick_win._state != "receipt"
 
+        # 首页分类期间 Esc：取消分类、保留原文、解锁、不落库、不写日志
+        logs_before = len(ctl.dispatch_log.entries())
+        ctl.ai.calls.clear()
+        ctl.main_win.home_input.setText("今天和张总聊了 FFR")
+        ctl.submit_home("今天和张总聊了 FFR")
+        assert ctl.main_win.home_input.isReadOnly()
+        ctl.cancel_home()
+        assert not ctl.main_win.home_input.isReadOnly(), "Esc 必须解锁首页"
+        _dispatch_wait(60)
+        assert ctl.main_win.home_input.text() == "今天和张总聊了 FFR"
+        assert len(notes.repo.all()) == before
+        assert len(ctl.dispatch_log.entries()) == logs_before, "取消掉的输入不记决策"
+
         memo = ctl.main_win._ensure_page("memo")
         memo_before = len(memo.repo.all())
         ctl.submit_home("备忘：周五把报告发出去")
@@ -5503,7 +5520,7 @@ def test_dispatch_home_and_confidence():
         assert len(rows) == memo_before + 1, (memo_before, len(rows))
         assert any(m["title"] == "周五把报告发出去" for m in rows)
         assert ctl.main_win._page == "memo", "首页捕获后应切到备忘录页"
-        assert ctl.undo_capture("memo", rows[0]["id"], "备忘：周五把报告发出去")[0] is True
+        assert ctl.undo_capture("memo", rows[0]["id"], "备忘：周五把报告发出去", source="home")[0] is True
         assert len(memo.repo.all()) == memo_before
 
         # 用户已离开首页：只落库、不抢焦点不切页
@@ -5513,7 +5530,7 @@ def test_dispatch_home_and_confidence():
         ctl.submit_home("备忘：隐藏时捕获")
         assert len(memo.repo.all()) == before3 + 1
         assert ctl.main_win._page == "chat", "已离开首页时不得强制切页"
-        assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：隐藏时捕获")[0] is True
+        assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：隐藏时捕获", source="home")[0] is True
 
         # 用户已切到别的页：chat_stack 里 home_page 仍是 currentWidget，但不得切页
         ctl.main_win.show()
@@ -5522,7 +5539,7 @@ def test_dispatch_home_and_confidence():
         ctl.submit_home("备忘：切页后捕获")
         assert ctl.main_win._page == "notes", "已切页时不得强制跳回备忘"
         assert len(memo.repo.all()) == before4 + 1
-        assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：切页后捕获")[0] is True
+        assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：切页后捕获", source="home")[0] is True
 
         # 首页问句直达：启发式命中，不发起分类（CD-4 + CD-1）
         asked = []
@@ -5568,7 +5585,7 @@ def test_dispatch_pending_isolation():
         assert rows[0]["title"] == "快速条新输入"
         assert len(ctl.ai.calls) == 1
         assert [e["kind"] for e in ctl.dispatch_log.entries()] == ["note"]
-        assert ctl.undo_capture("note", rows[0]["id"], "记一下：快速条新输入")[0] is True
+        assert ctl.undo_capture("note", rows[0]["id"], "记一下：快速条新输入", source="quick")[0] is True
     finally:
         ctl.classifier.cancel()
         ctl.quick_win.hide()
