@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ... import media
-from ...core.dispatch import derive_title
+from ...core.textutil import derive_title
 from ...core.storage import now_ms
 from ...core.text_ai import (
     MODE_APPEND, MODE_REPORT, MODE_REPLACE, SCOPE_DOCUMENT,
@@ -553,15 +553,21 @@ class MemoPage(ListDetailPage):
         self._flush()
         lines = raw.splitlines()
         first = next((i for i, line in enumerate(lines) if line.strip()), 0)
+        first_line = lines[first].strip()
         title = title or derive_title("\n".join(lines[first:]))
-        body = "\n".join(lines[first + 1:]).strip("\n")
+        # 标题若与首行不一致（被截断，或用了分类给的短标题），首行尾部不能在正文里丢掉
+        if title == first_line:
+            body = "\n".join(lines[first + 1:]).strip("\n")
+        else:
+            body = "\n".join(lines[first:]).strip("\n")
         memo = self.repo.create(title=title, body=body)
         self._reveal(memo)
         self.refresh(select=memo["id"], keep=memo["id"])
         return memo["id"], display_title(memo)
 
     def reveal(self, mid):
-        """定位已有条目（回执「打开」用）。"""
+        """定位已有条目（回执「打开」用）；先落盘正在编辑的那条。"""
+        self._flush()
         memo = self.repo.get(mid)
         if memo is not None:
             self._reveal(memo)

@@ -103,6 +103,7 @@ class QuickWindow(QWidget):
         self._receipt_open_cb = None
         self._receipt_undo_cb = None
         self._receipt_text = ""
+        self._force_text = ""              # 撤销回填的原文：下一次提交按问答改判（CD-10）
         self._receipt_timer = QTimer(self)
         self._receipt_timer.setSingleShot(True)
         self._receipt_timer.timeout.connect(self._on_receipt_timeout)
@@ -165,6 +166,7 @@ class QuickWindow(QWidget):
     # ---------- 显示 / 隐藏 ----------
     def open_with(self, text=None, source="quick"):
         self._source = source
+        self._force_text = ""
         if self._state == "routing":
             if hasattr(self.c, "cancel_capture"):
                 self.c.cancel_capture()
@@ -293,10 +295,10 @@ class QuickWindow(QWidget):
         self._receipt_open_cb = on_open
         self._receipt_undo_cb = on_undo
         self._receipt_text = text or ""
-        self.end_routing()
         self.hide_inline()
         self._state = "receipt"
         self.input.clear()
+        self.end_routing()                  # 先清空再恢复可编辑：发送键按空文本禁用
         label = "已存为笔记" if kind == "note" else "已存为备忘"
         self.receipt_label.setText(f"{label}《{title}》")
         self.receipt.show()
@@ -337,6 +339,7 @@ class QuickWindow(QWidget):
                 text = res[1] or text
         self._state = "shown"
         self.input.setText(text)
+        self._force_text = (text or "").strip()
         self.setWindowOpacity(1.0)
         self.show()
         self.raise_()
@@ -349,8 +352,20 @@ class QuickWindow(QWidget):
     def _on_receipt_timeout(self):
         if self._state != "receipt":
             return
+        if self.input.text().strip():
+            # 用户已经在打下一句：只收回报执，条与文字都留下（W2-R18 / §3.8 不丢输入）
+            self._clear_receipt()
+            self._state = "shown"
+            self._sync_send()
+            return
         self._clear_receipt()
         self.hide_bar(keep_text=False)
+
+    def abandon_routing(self):
+        """控制器取消分类后调用：解锁输入、保留原文，不隐藏条。"""
+        if self._state == "routing":
+            self.end_routing()
+            self._state = "shown"
 
     def _on_inline_link(self):
         target = self._inline_target
@@ -377,8 +392,10 @@ class QuickWindow(QWidget):
             "question": text,
             "template_id": self.tpl.currentData(),
             "source": self._source,
+            "force_ask": bool(self._force_text) and text == self._force_text,
             "bar_rect": [self.x(), self.y(), self.width(), self.height()],
         }
+        self._force_text = ""
         self._state = "dispatching"
         submit = getattr(self.c, "submit_input", None)
         if callable(submit):
@@ -391,7 +408,9 @@ class QuickWindow(QWidget):
             self.input.clear()
             self.finish_handoff()
         elif status == "routing":
-            self.enter_routing()
+            if self._state == "dispatching":
+                # 分类若同步给出回执，控制器已把状态置为 receipt，不能再覆盖成 routing
+                self.enter_routing()
         elif status == "captured":
             pass                       # 控制器已在原地给出回执（W2-R18）
         elif status == "no_model":
@@ -431,8 +450,9 @@ class QuickWindow(QWidget):
                 self._state = "shown"      # 保留原文，便于改发问答（W2-R17）
                 return
             if self._state == "receipt":
+                has_text = bool(self.input.text().strip())
                 self._clear_receipt()
-                self.hide_bar(keep_text=False)
+                self.hide_bar(keep_text=has_text)
                 return
             self.hide_bar(keep_text=True)     # W2-R11：内容保留
             if getattr(self.c, "last_focus", None):

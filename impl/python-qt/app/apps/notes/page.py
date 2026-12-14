@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ... import media
-from ...core.dispatch import derive_title
+from ...core.textutil import derive_title
 from ...core.storage import now_ms
 from ...core.uikit import ListDetailPage
 from ...ui.dialogs import ConfirmDialog, InputDialog
@@ -455,7 +455,8 @@ class NotesPage(ListDetailPage):
         return note["id"], display_title(note)
 
     def reveal(self, nid):
-        """定位已有条目（回执「打开」用）。"""
+        """定位已有条目（回执「打开」用）；先落盘正在编辑的那条，别让切条吞掉改动。"""
+        self._flush()
         self.refresh(select=nid, keep=nid)
 
     def discard(self, nid):

@@ -22,7 +22,7 @@
 uTopilot/
 ├─ README.md                # 项目总览（本文件）
 ├─ docs/                    # 【共享】需求 / 契约 / 架构
-│  ├─ PRD-uTopilot.md       #   产品需求文档 v4.0（唯一有效需求源）
+│  ├─ PRD-uTopilot.md       #   产品需求文档 v4.1（唯一有效需求源）
 │  ├─ APP-PLATFORM.md       #   组件化应用平台契约（manifest / 内核 / 应用资产）
 │  ├─ AI-TEXT-ASSISTANT.md  #   AI 文字助手设计（PRD §19 详版，P0~P3-5 全部落地）
 │  ├─ SDD-MARKDOWN-EDITOR.md#   Markdown 通用编辑器规格驱动设计（PRD v3.67~v4.0 实现依据）

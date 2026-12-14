@@ -22,7 +22,6 @@ from PyQt5.QtWidgets import (
 
 from .. import brand, config, errors, probe, router, search, store, theme
 from ..core import registry, uikit
-from ..core.dispatch import CAPTURE_PAGES
 from ..core.ai import AIGateway
 from ..core.plugin import AppContext
 from ..core.prompts import PromptHub
@@ -36,6 +35,9 @@ from .widgets import (
     CardGrid, ComboBox, ElideLabel, EmptyState, ModelCard, ProgressLine, SearchField,
     Spinner, StarListWidget, TranscriptView, TwoLineDelegate,
 )
+
+# 分流落点：kind → 应用 id。属于宿主认知（应用由注册表发现），不放进 core。
+CAPTURE_PAGES = {"note": "notes", "memo": "memo"}
 
 
 class SystemPage:
@@ -233,13 +235,15 @@ class MainWindow(FramelessWindow):
         return page.ingest(text, title=title)
 
     def open_capture(self, kind, item_id):
-        """回执「打开」：切到对应应用并选中该条。"""
+        """回执「打开」：切到对应应用并选中该条。返回是否真的打开了。"""
         page_id = CAPTURE_PAGES.get(kind) or ""
         page = self._ensure_page(page_id)
-        if page is None:
-            return
+        if page is None or not hasattr(page, "reveal"):
+            self.toast("这个应用暂时打不开", "warn")
+            return False
         self.goto(page_id)
         page.reveal(item_id)
+        return True
 
     def delete_capture(self, kind, item_id):
         """回执「撤销」：删掉刚创建的条目（幂等）。"""
@@ -540,10 +544,10 @@ class MainWindow(FramelessWindow):
         row.addStretch(1)
         self.home_field = SearchField(
             home, mode="double",
-            placeholder="输入问题，Enter 发送…",
+            placeholder="输入问题或要记的事，Enter 发送…",
             # 提示只留两条最常用的：三件事挤一行时，窗口一窄就先省掉最后一条，
             # 被省掉的那条等于没写（划词入口在空态说明与设置页里都有）。
-            hint="Enter 发送 · Alt+Space 快速提问")
+            hint="Enter 发送 · Alt+Space 统一输入")
         self.home_field.setMinimumWidth(420)
         self.home_field.setMaximumWidth(760)
         self.home_field.setFocusPolicy(Qt.StrongFocus)
@@ -728,11 +732,18 @@ class MainWindow(FramelessWindow):
             self.home_input.setPlaceholderText(self._home_placeholder)
 
     def home_captured(self, kind, title, item_id):
-        """首页输入被判为笔记 / 备忘：清空输入、提示并切到对应页（CD-9）。"""
+        """首页输入被判为笔记 / 备忘：清空输入、提示并按需切页（CD-9）。
+
+        只有用户此刻仍停在首页（主窗可见、未最小化、当前页是 chat）才切页；
+        分类结果晚到时用户可能已经走开，这时只落库 + 托盘提醒，不抢焦点。
+        """
         self.home_input.clear()
         label = "笔记" if kind == "note" else "备忘"
         self.toast(f"已存为{label}《{title}》", "ok")
-        self.open_capture(kind, item_id)
+        if self.isVisible() and not self.isMinimized() and self._page == "chat":
+            self.open_capture(kind, item_id)
+            return True
+        return False
 
     def load_sessions(self):
         self._sessions = store.get_sessions()

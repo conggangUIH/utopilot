@@ -3363,6 +3363,8 @@ def main():
     check("决策日志不含正文与标题", test_dispatch_log_no_body)
     check("快速条回执与撤销回填", test_dispatch_receipt_and_routing)
     check("控制器接线：问句零分类 / 笔记落库", test_dispatch_controller_wiring)
+    check("首页分流 / 低置信不落库", test_dispatch_home_and_confidence)
+    check("双入口重叠：旧分类作废且解锁", test_dispatch_pending_isolation)
 
     failed = [r for r in RESULTS if not r[0]]
     print(f"\n结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过")
@@ -5014,6 +5016,11 @@ def _dispatch_task_cls():
         def start(self):
             if not self.emit:
                 return
+            # 走一次事件循环再 emit：贴近真实 AIGateway（queued 信号），
+            # 不再让「分类在 submit_input 调用栈内同步完成」掩盖状态机问题
+            QTimer.singleShot(0, self._fire)
+
+        def _fire(self):
             if self.fail:
                 self.failed.emit({"code": "fake"})
             else:
@@ -5055,7 +5062,7 @@ def test_dispatch_rules():
         ("记一下：FFR 的分歧点在指标口径", "note", "FFR 的分歧点在指标口径"),
         ("备忘：周五前把文档发给张总", "memo", "周五前把文档发给张总"),
         ("#笔记 今天和张总聊了", "note", "今天和张总聊了"),
-        ("- [ ] 回邮件", "memo", "- [ ] 回邮件"),
+        ("- [ ] 回邮件", "memo", "回邮件"),
         ("问一下：FFR 现在什么状态", "ask", "FFR 现在什么状态"),
         ("FFR 现在什么状态？", "ask", None),
         ("帮我解释一下这个报错", "ask", None),
@@ -5068,6 +5075,7 @@ def test_dispatch_rules():
         if body is not None:
             assert route.body == body, (route.body, body)
     assert quick_route("今天和张总聊了 FFR 的分歧点") is None
+    assert quick_route("记一下：") is None, "只有前缀不构成捕获"
     assert quick_route("   ") is None
 
 
@@ -5086,6 +5094,7 @@ def test_dispatch_parse_contract():
 
 
 def test_dispatch_classifier():
+    from PyQt5.QtCore import QObject, pyqtSignal
     from app.core import dispatch as dispatch_mod
 
     got = []
@@ -5093,8 +5102,11 @@ def test_dispatch_classifier():
     clf = dispatch_mod.Classifier(gw)
     clf.routed.connect(got.append)
     clf.classify("今天和张总聊了 FFR")
+    _dispatch_wait(40)
     assert got and got[0].kind == "note" and got[0].decision == "llm", got
     assert len(gw.calls) == 1, "分类只允许一次请求"
+    assert gw.calls[0][0]["role"] == "system" and "分诊器" in gw.calls[0][0]["content"]
+    assert len(gw.calls[0][1]["content"]) <= dispatch_mod.MAX_INPUT_CHARS
 
     for reply, fail in (("不是 JSON", False), ("", True)):
         got.clear()
@@ -5102,6 +5114,7 @@ def test_dispatch_classifier():
         clf2 = dispatch_mod.Classifier(gw2)
         clf2.routed.connect(got.append)
         clf2.classify("今天和张总聊了 FFR")
+        _dispatch_wait(40)
         assert got and got[0].kind == "ask" and got[0].decision == "fallback", (reply, fail, got)
 
     # 低置信（CD-6）：note 0.3 必须回退问答
@@ -5110,6 +5123,7 @@ def test_dispatch_classifier():
     clf3 = dispatch_mod.Classifier(gw3)
     clf3.routed.connect(got.append)
     clf3.classify("今天和张总聊了 FFR")
+    _dispatch_wait(40)
     assert got and got[0].kind == "ask" and got[0].confidence == 0.0, got
 
     # 超时（CD-5）：30ms 内没有终态 → 回退
@@ -5125,6 +5139,56 @@ def test_dispatch_classifier():
         assert got and got[0].kind == "ask" and got[0].decision == "fallback", got
     finally:
         dispatch_mod.CLASSIFY_TIMEOUT_MS = old
+
+    # 输入截断：只把前 600 字送进分类
+    gw5 = _DispatchGateway(emit=False)
+    clf5 = dispatch_mod.Classifier(gw5)
+    clf5.classify("长" * 1000)
+    assert len(gw5.calls[0][1]["content"]) == dispatch_mod.MAX_INPUT_CHARS
+    clf5.cancel()
+
+    # 旧 attempt 的终态必须作废（cancel/被新输入顶掉后再迟到）
+    class _ManualTask(QObject):
+        done = pyqtSignal(str, dict)
+        failed = pyqtSignal(dict)
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    class _ManualGateway:
+        def __init__(self):
+            self.tasks = []
+
+        def available(self):
+            return True
+
+        def run_once(self, *_a, **_k):
+            task = _ManualTask()
+            self.tasks.append(task)
+            return task
+
+    mgw = _ManualGateway()
+    got2 = []
+    clf6 = dispatch_mod.Classifier(mgw)
+    clf6.routed.connect(got2.append)
+    clf6.classify("第一段")
+    clf6.classify("第二段")
+    mgw.tasks[0].done.emit('{"kind":"note","confidence":0.9,"title":"A"}', {})
+    assert got2 == [], "旧 attempt 的终态必须作废"
+    mgw.tasks[1].done.emit('{"kind":"memo","confidence":0.9,"title":"B"}', {})
+    assert got2 and got2[0].kind == "memo", got2
+
+    # aborted（用户停止 / 超时停表）→ 回退问答
+    got2.clear()
+    mgw2 = _ManualGateway()
+    clf7 = dispatch_mod.Classifier(mgw2)
+    clf7.routed.connect(got2.append)
+    clf7.classify("第三段")
+    mgw2.tasks[0].done.emit("", {"aborted": True})
+    assert got2 and got2[0].kind == "ask" and got2[0].decision == "fallback", got2
 
 
 def test_dispatch_ingest_notes():
@@ -5170,6 +5234,14 @@ def test_dispatch_ingest_memo():
         assert page._filter == "open", page._filter
         assert page.repo.get(mid3)["done"] is False
 
+        # 单行超 40 字：标题截断，但正文必须保住原文（CD-7 不能丢字）
+        long_text = "长" * 100
+        mid4, _ = page.ingest(long_text)
+        memo4 = page.repo.get(mid4)
+        assert len(memo4["title"]) == 40, memo4["title"]
+        assert memo4["body"] == long_text, "超长单行不得丢正文"
+        assert page.discard(mid4) is True
+
         assert page.discard(mid3) is True
         assert page.repo.get(mid3) is None
     finally:
@@ -5191,6 +5263,15 @@ def test_dispatch_log_no_body():
     raw = path.read_text("utf-8")
     assert "秘密正文" not in raw and "title" not in raw, "日志不得含正文或标题"
 
+    # 结构合法但不是数组：先备份 .corrupt，再按空数组重建（DT-16）
+    import json as _json
+    broken = Path(tempfile.mkdtemp(prefix="ut-dispatch-")) / "dispatch.json"
+    broken.write_text('{"a": 1}', encoding="utf-8")
+    log2 = CaptureLog(broken)
+    log2.append(source="quick", kind="ask", confidence=0.0, decision="fallback", text="x")
+    assert broken.with_name(broken.name + ".corrupt").exists(), "畸形文件必须留证"
+    assert isinstance(_json.loads(broken.read_text(encoding="utf-8")), list)
+
 
 def test_dispatch_receipt_and_routing():
     from app.ui.quick_window import QuickWindow
@@ -5199,8 +5280,9 @@ def test_dispatch_receipt_and_routing():
         def __init__(self):
             self.undone = 0
             self.opened = 0
+            self.snapshots = []
 
-        def undo_capture(self):
+        def undo_capture(self, *_a):
             self.undone += 1
             return True, "记一下：FFR 分歧 "
 
@@ -5216,7 +5298,8 @@ def test_dispatch_receipt_and_routing():
         def cancel_capture(self):
             pass
 
-        def submit_input(self, _snap):
+        def submit_input(self, snap):
+            self.snapshots.append(dict(snap))
             return "ok"
 
     ctl = _Ctl()
@@ -5227,9 +5310,23 @@ def test_dispatch_receipt_and_routing():
                                on_undo=ctl.undo_capture, text="记一下：FFR 分歧 ")
         assert w._state == "receipt" and w.receipt.isVisible()
         assert "已存为笔记" in w.receipt_label.text()
+        assert not w.send.isEnabled(), "回执态输入框已清空，发送键应禁用"
+
+        # 回执期间用户已经在打下一句：6s 超时只能收回报执，不能清掉新输入（W2-R18）
+        w.input.setText("下一句")
+        w._on_receipt_timeout()
+        assert w.input.text() == "下一句" and w._state == "shown", w.input.text()
+        assert not w.receipt.isVisible()
+
+        # 撤销：原文回填，并置一次性 force_ask
+        w.show_capture_receipt("note", "FFR 分歧", on_open=ctl.open_capture,
+                               on_undo=ctl.undo_capture, text="记一下：FFR 分歧 ")
         w._on_receipt_undo()
         assert ctl.undone == 1 and w.input.text() == "记一下：FFR 分歧 ", w.input.text()
+        w._do_submit()
+        assert ctl.snapshots and ctl.snapshots[-1]["force_ask"] is True, ctl.snapshots
 
+        w.input.setText("随便一句")
         w.enter_routing()
         assert w._state == "routing" and w.input.isReadOnly()
         w.end_routing()
@@ -5237,43 +5334,179 @@ def test_dispatch_receipt_and_routing():
     finally:
         w.hide()
 
+    # 同步给出回执时（假网关同栈完成），routing 不得覆盖 receipt
+    class _SyncCtl:
+        win = None
 
-def test_dispatch_controller_wiring():
+        def submit_input(self, snap):
+            self.win.show_capture_receipt("note", "同步回执", on_open=lambda: None,
+                                          on_undo=lambda: (True, snap["question"]),
+                                          text=snap["question"])
+            return "routing"
+
+    sync_ctl = _SyncCtl()
+    w2 = QuickWindow(sync_ctl)
+    sync_ctl.win = w2
+    try:
+        w2.show()
+        w2.input.setText("记一下：同步完成")
+        w2._do_submit()
+        assert w2._state == "receipt", w2._state
+        assert w2.receipt.isVisible()
+    finally:
+        w2.hide()
+
+
+def _dispatch_controller(reply=""):
+    """装一个只差 `Controller.__init__` 的控制器：真窗口 + 假网关（只假网络）。"""
     from main import Controller
     from app.core.dispatch import CaptureLog, Classifier
     from app.ui.main_window import MainWindow
     from app.ui.quick_window import QuickWindow
 
     ctl = object.__new__(Controller)
-    ctl.ai = _DispatchGateway('{"kind":"note","confidence":0.85,"title":"FFR 分歧"}')
+    ctl.ai = _DispatchGateway(reply)
     ctl.dispatch_log = CaptureLog(Path(tempfile.mkdtemp(prefix="ut-dispatch-")) / "dispatch.json")
     ctl.classifier = Classifier(ctl.ai)
     ctl.classifier.routed.connect(ctl._on_dispatched)
     ctl._pending_input = None
-    ctl._last_capture = None
     ctl.main_win = MainWindow(_Ctl())
     ctl.quick_win = QuickWindow(ctl)
+    return ctl
+
+
+def test_dispatch_controller_wiring():
+    ctl = _dispatch_controller('{"kind":"note","confidence":0.85,"title":"FFR 分歧"}')
     try:
         page = ctl.main_win._ensure_page("notes")
         before = len(page.repo.all())
         status = ctl.submit_input({"question": "今天和张总聊了 FFR 的分歧点", "source": "quick"})
         assert status == "routing", status
         assert len(ctl.ai.calls) == 1
+        _dispatch_wait(60)
         notes = page.repo.all()
         assert len(notes) == before + 1, (before, len(notes))
         assert any(n["title"] == "FFR 分歧" for n in notes), "分类给的标题要采用"
         assert ctl.quick_win._state == "receipt"
         assert "已存为笔记" in ctl.quick_win.receipt_label.text()
 
-        ok, text = ctl.undo_capture()
+        # 回执「打开」：切到笔记页并选中
+        nid = notes[0]["id"]
+        assert ctl.open_capture("note", nid) is True
+        assert ctl.main_win._page == "notes"
+
+        ok, text = ctl.undo_capture("note", nid, "今天和张总聊了 FFR 的分歧点",
+                                    confidence=0.85, decision="llm")
         assert ok and text == "今天和张总聊了 FFR 的分歧点"
+        assert ctl.dispatch_log.entries()[-1]["event"] == "undo"
         assert len(page.repo.all()) == before
 
-        # 问句直达（CD-4）：不发起分类请求
+        # 划词纯文本：只按规则，未命中直接问答，不发起分类（保住「划词提问」）
         ctl.request_dispatch = lambda _snapshot: "ok"
         ctl.ai.calls.clear()
-        assert ctl.submit_input({"question": "FFR 现在什么状态？", "source": "quick"}) == "ok"
-        assert ctl.ai.calls == [], "问句不得发起分类请求"
+        assert ctl.submit_input({"question": "今天和张总聊了 FFR", "source": "selection"}) == "ok"
+        assert ctl.ai.calls == [], "划词未命中前缀不得进入分类"
+        assert ctl.dispatch_log.entries()[-1]["source"] == "selection"
+        assert ctl.dispatch_log.entries()[-1]["kind"] == "ask"
+
+        # 划词显式前缀：仍然落库，日志 source=selection（DT-17）
+        status = ctl.submit_input({"question": "记一下：来自选区的内容", "source": "selection"})
+        assert status == "captured"
+        rows = page.repo.all()
+        assert len(rows) == before + 1
+        sel_id = rows[0]["id"]
+        assert ctl.dispatch_log.entries()[-1]["source"] == "selection"
+        assert ctl.undo_capture("note", sel_id, "记一下：来自选区的内容",
+                                source="selection")[0] is True
+        assert len(page.repo.all()) == before
+
+        # force_ask（撤销后按 Enter 改判）：跳过规则，直接问答、不落库
+        ctl.ai.calls.clear()
+        assert ctl.submit_input({"question": "记一下：不应落库", "source": "quick",
+                                 "force_ask": True}) == "ok"
+        assert len(page.repo.all()) == before
+        assert ctl.ai.calls == []
+        assert ctl.dispatch_log.entries()[-1]["kind"] == "ask"
+    finally:
+        ctl.classifier.cancel()
+        ctl.quick_win.hide()
+        ctl.main_win.hide()
+
+
+def test_dispatch_home_and_confidence():
+    """首页同一内核（CD-1）、低置信不落库（CD-6）、开关兜底（CD-11/12）。"""
+    ctl = _dispatch_controller('{"kind":"note","confidence":0.3,"title":"x"}')
+    ctl.main_win.show()
+    try:
+        notes = ctl.main_win._ensure_page("notes")
+        before = len(notes.repo.all())
+        ctl.request_dispatch = lambda _snapshot: "ok"
+        status = ctl.submit_input({"question": "今天和张总聊了 FFR 的分歧点", "source": "quick"})
+        assert status == "routing", status
+        _dispatch_wait(60)
+        assert len(notes.repo.all()) == before, "低置信不得落库"
+        assert ctl.quick_win._state != "receipt"
+
+        memo = ctl.main_win._ensure_page("memo")
+        memo_before = len(memo.repo.all())
+        ctl.submit_home("备忘：周五把报告发出去")
+        rows = memo.repo.all()
+        assert len(rows) == memo_before + 1, (memo_before, len(rows))
+        assert any(m["title"] == "周五把报告发出去" for m in rows)
+        assert ctl.main_win._page == "memo", "首页捕获后应切到备忘录页"
+        assert ctl.undo_capture("memo", rows[0]["id"], "备忘：周五把报告发出去")[0] is True
+        assert len(memo.repo.all()) == memo_before
+
+        # 用户已离开首页：只落库、不抢焦点不切页
+        ctl.main_win.goto("chat")
+        ctl.main_win.hide()
+        before3 = len(memo.repo.all())
+        ctl.submit_home("备忘：隐藏时捕获")
+        assert len(memo.repo.all()) == before3 + 1
+        assert ctl.main_win._page == "chat", "已离开首页时不得强制切页"
+        assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：隐藏时捕获")[0] is True
+
+        # 无模型：回退问答，不分类、不落库（CD-12）
+        ctl.ai.available = lambda: False
+        ctl.ai.calls.clear()
+        before2 = len(notes.repo.all())
+        assert ctl.submit_input({"question": "今天和张总聊了 FFR", "source": "quick"}) == "ok"
+        assert ctl.ai.calls == [] and len(notes.repo.all()) == before2
+        last = ctl.dispatch_log.entries()[-1]
+        assert last["kind"] == "ask" and last["decision"] == "fallback", last
+
+        asked = []
+        ctl.main_win.ask_from_home_now = lambda q: asked.append(q)
+        ctl.submit_home("FFR 现在什么状态？")
+        assert asked == ["FFR 现在什么状态？"], asked
+    finally:
+        ctl.classifier.cancel()
+        ctl.quick_win.hide()
+        ctl.main_win.hide()
+
+
+def test_dispatch_pending_isolation():
+    """两个入口共用一套分类内核，但新输入必须作废旧 pending 并解锁上一路。"""
+    ctl = _dispatch_controller('{"kind":"note","confidence":0.9,"title":"旧输入"}')
+    ctl.main_win.show()
+    try:
+        notes = ctl.main_win._ensure_page("notes")
+        before = len(notes.repo.all())
+        ctl.submit_home("今天和张总聊了 FFR")           # 首页进入分类，输入只读
+        assert ctl.main_win.home_input.isReadOnly()
+
+        status = ctl.submit_input({"question": "记一下：快速条新输入", "source": "quick"})
+        assert status == "captured", status
+        assert not ctl.main_win.home_input.isReadOnly(), "新输入必须解锁上一路"
+        assert ctl.quick_win._state == "receipt"
+
+        _dispatch_wait(60)                              # 旧分类迟到：必须作废
+        rows = notes.repo.all()
+        assert len(rows) == before + 1, rows
+        assert rows[0]["title"] == "快速条新输入"
+        assert len(ctl.ai.calls) == 1
+        assert [e["kind"] for e in ctl.dispatch_log.entries()] == ["note"]
+        assert ctl.undo_capture("note", rows[0]["id"], "记一下：快速条新输入")[0] is True
     finally:
         ctl.classifier.cancel()
         ctl.quick_win.hide()

@@ -79,17 +79,18 @@
 
 - **快速条不因 note/memo 打开主窗**：用户是在"随手记"，不该被拽走。回执里的「打开」才是显式跳转。
 - **主窗首页提交**则直接在右区切到对应页并选中新条目（用户已经在该窗口里，跳转成本为零）。
+- **划词来源只认规则**：显式前缀落库；未命中直接问答，不进入小模型（保住「划词提问」语义）。
 
 ### 4.3 回执与撤销
 
 - 回执沿用快速条内联条的位置（`QuickInline` 那条带），内容 = 「已存为笔记《标题》」+ 两个链接按钮「打开」「撤销」，6s 后自动收起；下一次输入立即清掉。
-- **撤销** = 删除刚创建的条目 + 刷新列表 + 把原文放回快速条输入框（不自动发送）。用户按 Enter 即可按问答重发——这就是"改判"，不额外做按钮。
+- **撤销** = 删除刚创建的条目 + 刷新列表 + 把原文放回快速条输入框（不自动发送）。回填后下一次 Enter 会带一次性 `force_ask`，跳过规则与分类直接走问答——这就是"改判"。
 - 撤销时条目已被用户删掉 → 幂等：提示「这条已经不存在」，不报错。
-- 主窗首页没有回执条：写入后底栏 toast「已存为笔记」，撤销走条目本身的删除（已有能力）。
+- 主窗首页没有回执条：写入后底栏 toast；用户当时已离开首页（隐藏 / 最小化 / 切页）则只落库 + 托盘气泡，不抢焦点、不切页。
 
 ### 4.4 会话追问
 
-会话窗底部输入条、主窗对话态底部输入条**不做分类**，永远是 `ask` 续轮；`source="followup"` 直接短路到现有链路。
+会话窗底部输入条、主窗对话态底部输入条**不做分类**，永远是 `ask` 续轮：它们根本不经过 `submit_input` / `submit_home`，因此不存在 `source` 分支被误判的路径。
 
 ## 5. 组件与分层
 
@@ -128,7 +129,7 @@ UI 层
 | `MainWindow.capture(kind, text, title="")` | `app/ui/main_window.py` | `(id, title)` | 懒构造页面后调用 ingest；不切页 |
 | `MainWindow.open_capture(kind, id)` | `app/ui/main_window.py` | — | `goto` 对应页 + 选中该条 |
 | `MainWindow.delete_capture(kind, id)` | `app/ui/main_window.py` | `bool` | 撤销用；不发二次确认（刚创建，可恢复） |
-| `Controller.submit_input(snapshot)` | `main.py` | `ok / no_model / queue_full / error / routing` | 取代 `request_dispatch` 的前半段 |
+| `Controller._submit_text(...)`（`submit_input` / `submit_home` 都是薄外壳） | `main.py` | `ok / no_model / queue_full / error / routing` | 唯一分流内核：规则 → 启发式 → 分类 → 回退 |
 | `QuickWindow` 路由态 | `app/ui/quick_window.py` | `enter_routing()` / `show_receipt(...)` / `end_receipt()` | 新增状态 `routing`；回执条两个按钮 |
 
 `request_dispatch` 保留为 `ask` 分支的实现，签名不变，**现有调用方与自检不受影响**。
@@ -226,7 +227,7 @@ hidden ──open_with──► shown ──submit──► routing
 ## 9. 决策日志
 
 - 位置：`data/dispatch.json`，`JsonDoc` 原子写，append-only，超过 200 条裁掉最旧的。
-- 记录：`ts`、`source`（quick / selection / home）、`kind`、`confidence`、`decision`、`latency_ms`、`text_sha1_12`、`event`（route / undo）。
+- 记录：`ts`、`source`（quick / selection / home）、`kind`、`confidence`、`decision`、`latency_ms`、`text_sha1_12`、`event`（route / undo）；**每次冷启动分流都写一条**（含 `ask` / `fallback`），不只记录落库路径。
 - **不记正文、不记标题**；`text_sha1_12` 只用于同一输入的重复率统计。
 - 用途：试用期回看误判比例、调整阈值；不是审计流水（对象审计仍归各应用）。
 
@@ -264,16 +265,16 @@ hidden ──open_with──► shown ──submit──► routing
 | `impl/python-qt/app/ui/main_window.py` | `capture / open_capture / delete_capture`，`show_main(select=…)` | ~35 |
 | `impl/python-qt/app/apps/notes/page.py` | `ingest` | ~25 |
 | `impl/python-qt/app/apps/memo/page.py` | `ingest` | ~25 |
-| `impl/python-qt/tests/check_apps.py` | 新增第 [31] 组断言 | ~180 |
+| `impl/python-qt/tests/check_apps.py` | 新增第 [31] 组断言（含双入口 / 并发作废 / 同步回执） | ~300 |
 | `docs/PRD-uTopilot.md`、`docs/README.md`、本文件 | 契约与索引 | — |
 
-合计约 **900 行**（含自检 293 行）。不改 `core/ai.py`、`core/plugin.py`、`registry`、笔记/备忘数据模型。
+合计约 **1000 行**（含自检约 430 行）。不改 `core/ai.py`、`core/plugin.py`、`registry`、笔记/备忘数据模型。
 
 ## 13. 验收（CD-1 ~ CD-14）
 
 | 编号 | 验收 | 可测方式 |
 |---|---|---|
-| CD-1 | 快速条与主窗首页走同一入口 | `test_dispatch_controller_wiring` 走 `Controller.submit_input` |
+| CD-1 | 快速条与主窗首页走同一分流内核 | `test_dispatch_controller_wiring` / `test_dispatch_home_and_confidence` 分别覆盖两外壳，但都进入 `_submit_text` |
 | CD-2 | 闭集之外的 kind 视为非法、回退 | `test_dispatch_parse_contract`（`kind="other"`） |
 | CD-3 | 规则前缀 0 网络、正文剥前缀 | `test_dispatch_rules` |
 | CD-4 | 问句直达、不发起分类请求 | `test_dispatch_rules` + 接线用例断言假网关 0 调用 |
@@ -286,7 +287,7 @@ hidden ──open_with──► shown ──submit──► routing
 | CD-11 | 会话追问不进入分流（结构约束：只有 `submit_input` / `submit_home` 会分类，追问走 `chat.ask`） | 问句路径断言 0 分类；追问路径无分流调用点 |
 | CD-12 | 坏 JSON / 失败 / 超时回退、原文不丢 | `test_dispatch_classifier` + 回执回填 |
 | CD-13 | 日志不含正文与标题 | `test_dispatch_log_no_body` |
-| CD-14 | 既有 143 条断言不回退；新增第 [31] 组 8 条（合计 151 条） | `tests/check_apps.py` 全量 |
+| CD-14 | 既有 143 条断言不回退；新增第 [31] 组 10 条（合计 153 条） | `tests/check_apps.py` 全量 |
 
 ## 14. 风险与对策
 
@@ -294,7 +295,7 @@ hidden ──open_with──► shown ──submit──► routing
 |---|---|---|
 | 误判把问题存成笔记 | 用户找不到答案 | 回执可见 + 一键撤销并回填原文；日志统计误判率 |
 | 分类拉高提问延迟 | 违背"秒转会话" | 问句启发式零延迟直通；3s 硬超时；不重试 |
-| 分类消耗额外 token | 成本上升 | 一次 ≤600 字输入、≤120 输出；只在非问句时发生 |
+| 分类消耗额外 token | 成本上升 | 一次 ≤600 字输入、只要求一个短 JSON；只在非问句时发生 |
 | 应用页面懒加载导致首写慢 | 首次几百毫秒卡顿 | ingest 前 `_ensure_page`（已有），不阻塞 UI 线程的业务逻辑 |
 | 应用 JSON 双写覆盖 | 丢数据 | D6：只经页面 ingest，单写者 |
 | 与 PRD 既有条款冲突（W2"只收问题"） | 规格失真 | 落地第一步回写 PRD（§3.4 / §3.8 / §4.1 / §18.3 / §18.4 / 新 §20） |

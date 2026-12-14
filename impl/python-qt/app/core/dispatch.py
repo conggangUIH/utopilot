@@ -21,6 +21,7 @@ from PyQt5.QtCore import QObject, QTimer, pyqtSignal
 
 from .. import config
 from .storage import JsonDoc
+from .textutil import derive_title
 
 KINDS = ("ask", "note", "memo")
 CONFIDENCE_FLOOR = 0.60
@@ -28,12 +29,7 @@ CLASSIFY_TIMEOUT_MS = 3000
 MAX_INPUT_CHARS = 600
 LOG_LIMIT = 200
 
-# 页面 id：分流结果 → 应用（与 app/apps/<id> 目录名一致）
-CAPTURE_PAGES = {"note": "notes", "memo": "memo"}
-
 _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.S | re.I)
-_MD_LEAD_RE = re.compile(
-    r"^(?:(?:#{1,6}|>)\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|\[[ xX]\]\s+)")
 
 # 显式前缀：(正则, kind, 是否剥掉前缀)。顺序即优先级，规则命中后不再看启发式。
 _RULES = (
@@ -42,7 +38,7 @@ _RULES = (
     (re.compile(r"^(?:帮我|给我|请)?(?:记一下|记下|记录|记住|笔记)[：:，,\s]+"), "note", True),
     (re.compile(r"^/memo\s+", re.I), "memo", True),
     (re.compile(r"^(?:帮我|给我|请)?(?:备忘|待办|提醒我|提醒|todo)[：:，,\s]+", re.I), "memo", True),
-    (re.compile(r"^- \[ \]"), "memo", False),
+    (re.compile(r"^- \[ \]"), "memo", True),
     (re.compile(r"^(?:问一下|请问|帮我查|查一下)[：:，,\s]+"), "ask", True),
 )
 
@@ -89,15 +85,6 @@ def apply_floor(route: Route) -> Route:
     return route
 
 
-def derive_title(text: str, limit: int = 40) -> str:
-    """从原文首行抽标题：去 Markdown 前导符、压成单行、截断，不改写内容。"""
-    for line in str(text or "").splitlines():
-        s = _MD_LEAD_RE.sub("", line.strip()).strip()
-        if s:
-            return " ".join(s.split())[:limit]
-    return ""
-
-
 def _looks_like_question(text: str) -> bool:
     t = text.rstrip()
     if t.endswith("?") or t.endswith("？"):
@@ -116,7 +103,7 @@ def quick_route(text: str) -> Optional[Route]:
             continue
         body = t[m.end():].strip() if strip_prefix else t
         if not body:
-            body = t
+            continue          # 只有前缀（“记一下：”）不构成一次捕获，交给启发式 / 小模型
         title = derive_title(body) if kind != "ask" else ""
         return Route(kind=kind, confidence=1.0, title=title, body=body, decision="rule")
     if _looks_like_question(t):
@@ -170,26 +157,37 @@ class Classifier(QObject):
         self._gateway = gateway
         self._task = None
         self._settled = True
+        self._attempt = 0                       # 每次 classify 一个编号：旧任务迟到的终态必须作废
+        self._timer_attempt = -1            # 3s 超时属于哪一次 attempt（防止旧 timeout 打到新请求）
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timeout)
 
     def classify(self, text: str):
         self.cancel()
+        self._attempt += 1
+        attempt = self._attempt
         self._settled = False
         body = (text or "").strip()
         messages = [
             {"role": "system", "content": CLASSIFY_SYSTEM},
             {"role": "user", "content": body[:MAX_INPUT_CHARS]},
         ]
-        self._task = self._gateway.run_once(messages, app_id="capture", timeout=6)
-        self._task.done.connect(self._on_done)
-        self._task.failed.connect(self._on_failed)
-        self._timer.start(CLASSIFY_TIMEOUT_MS)
-        self._task.start()
+        try:
+            task = self._gateway.run_once(messages, app_id="capture", timeout=6)
+            self._task = task
+            # 闭包绑定这一次的 task 与编号：cancel 之后旧任务的 done/failed 一律作废
+            task.done.connect(lambda t, m, a=attempt, tk=task: self._on_done(tk, a, t, m))
+            task.failed.connect(lambda e, a=attempt, tk=task: self._on_failed(tk, a, e))
+            self._timer_attempt = attempt
+            self._timer.start(CLASSIFY_TIMEOUT_MS)
+            task.start()
+        except Exception:               # noqa: BLE001 - 网关异常不得让入口卡死
+            self._finish(fallback_route(), attempt)
 
     def cancel(self):
         """用户取消（Esc）或发起新一次分类：停掉请求，且不再发结果。"""
+        self._attempt += 1              # 旧 attempt 的所有回调立即失效
         self._settled = True
         self._timer.stop()
         if self._task is not None:
@@ -200,8 +198,11 @@ class Classifier(QObject):
             self._task = None
 
     # ---------- 内部 ----------
-    def _finish(self, route: Route):
-        if self._settled:
+    def _mine(self, task, attempt) -> bool:
+        return (not self._settled) and attempt == self._attempt and task is self._task
+
+    def _finish(self, route: Route, attempt: int):
+        if self._settled or attempt != self._attempt:
             return
         self._settled = True
         self._timer.stop()
@@ -214,20 +215,22 @@ class Classifier(QObject):
                 pass
         self.routed.emit(apply_floor(route))
 
-    def _on_done(self, text, meta):
-        if self._settled:
+    def _on_done(self, task, attempt: int, text, meta):
+        if not self._mine(task, attempt):
             return
         if (meta or {}).get("aborted"):
-            self._finish(fallback_route())
+            self._finish(fallback_route(), attempt)
             return
         route = parse_reply(text)
-        self._finish(route if route is not None else fallback_route())
+        self._finish(route if route is not None else fallback_route(), attempt)
 
-    def _on_failed(self, _err):
-        self._finish(fallback_route())
+    def _on_failed(self, task, attempt: int, _err):
+        if not self._mine(task, attempt):
+            return
+        self._finish(fallback_route(), attempt)
 
     def _on_timeout(self):
-        if self._settled:
+        if self._settled or self._timer_attempt != self._attempt:
             return
         task = self._task
         self._task = None
@@ -237,11 +240,15 @@ class Classifier(QObject):
             except Exception:      # noqa: BLE001
                 pass
         self._settled = True
-        self.routed.emit(fallback_route())
+        self.routed.emit(apply_floor(fallback_route()))
 
 
 class CaptureLog:
-    """分流决策日志：只记指纹与元数据，不记正文与标题（DT-16~DT-18 / CD-13）。"""
+    """分流决策日志：只记指纹与元数据，不记正文与标题（DT-16~DT-18 / CD-13）。
+
+    约定：一个进程只允许一个写者（Controller 持有），不要在多处 new 第二个实例——
+    `JsonDoc` 是“整份读改写”，两个实例会互相覆盖。
+    """
 
     def __init__(self, path=None, limit: int = LOG_LIMIT):
         self.path = Path(path) if path else config.DATA_DIR / "dispatch.json"
@@ -252,6 +259,11 @@ class CaptureLog:
                latency_ms: int = 0, text: str = "", event: str = "route"):
         rows = self.doc.load()
         if not isinstance(rows, list):
+            # DT-16：结构非法也要留证，不能静默覆盖（JsonDoc 只处理 JSON 解析失败）
+            try:
+                self.path.replace(self.path.with_name(self.path.name + ".corrupt"))
+            except Exception:       # noqa: BLE001 - 备份失败仍继续，至少不丢后续记录
+                pass
             rows = []
         rows.append({
             "ts": int(time.time() * 1000),
