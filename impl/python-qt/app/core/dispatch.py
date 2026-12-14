@@ -183,11 +183,14 @@ class Classifier(QObject):
             self._timer.start(CLASSIFY_TIMEOUT_MS)
             task.start()
         except Exception:               # noqa: BLE001 - 网关异常不得让入口卡死
-            self._finish(fallback_route(), attempt)
+            # 异步回退：保证 classify() 返回时不会已同步 settle（同栈 emit 会把
+            # 快速条从 routing 直接推进到终态，调用方拿到的 "routing" 就成了假状态）
+            QTimer.singleShot(0, lambda a=attempt: self._finish(fallback_route(), a))
 
     def cancel(self):
         """用户取消（Esc）或发起新一次分类：停掉请求，且不再发结果。"""
         self._attempt += 1              # 旧 attempt 的所有回调立即失效
+        self._timer_attempt = -1        # 旧 timeout 也不得命中下一次请求
         self._settled = True
         self._timer.stop()
         if self._task is not None:

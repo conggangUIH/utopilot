@@ -166,7 +166,6 @@ class QuickWindow(QWidget):
     # ---------- 显示 / 隐藏 ----------
     def open_with(self, text=None, source="quick"):
         self._source = source
-        self._force_text = ""
         if self._state == "routing":
             if hasattr(self.c, "cancel_capture"):
                 self.c.cancel_capture()
@@ -395,7 +394,6 @@ class QuickWindow(QWidget):
             "force_ask": bool(self._force_text) and text == self._force_text,
             "bar_rect": [self.x(), self.y(), self.width(), self.height()],
         }
-        self._force_text = ""
         self._state = "dispatching"
         submit = getattr(self.c, "submit_input", None)
         if callable(submit):
@@ -405,6 +403,7 @@ class QuickWindow(QWidget):
         else:
             status = "ok"
         if status == "ok":
+            self._force_text = ""
             self.input.clear()
             self.finish_handoff()
         elif status == "routing":
@@ -412,7 +411,7 @@ class QuickWindow(QWidget):
                 # 分类若同步给出回执，控制器已把状态置为 receipt，不能再覆盖成 routing
                 self.enter_routing()
         elif status == "captured":
-            pass                       # 控制器已在原地给出回执（W2-R18）
+            self._force_text = ""
         elif status == "no_model":
             self._state = "shown"
             self.input.setText(text)

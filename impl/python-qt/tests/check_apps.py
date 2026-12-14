@@ -5234,13 +5234,20 @@ def test_dispatch_ingest_memo():
         assert page._filter == "open", page._filter
         assert page.repo.get(mid3)["done"] is False
 
-        # 单行超 40 字：标题截断，但正文必须保住原文（CD-7 不能丢字）
+        # 单行超 40 字：标题截断，但标题 + 正文必须还原原文（CD-7 不能丢字）
         long_text = "长" * 100
         mid4, _ = page.ingest(long_text)
         memo4 = page.repo.get(mid4)
         assert len(memo4["title"]) == 40, memo4["title"]
-        assert memo4["body"] == long_text, "超长单行不得丢正文"
+        assert memo4["title"] + memo4["body"] == long_text, "超长单行不得丢正文"
         assert page.discard(mid4) is True
+
+        # 分类给的短标题是首行前缀：首行余下部分进正文，不重复也不丢
+        mid5, _ = page.ingest("周五把报告发出去，记得抄送", title="周五把报告发出去")
+        memo5 = page.repo.get(mid5)
+        assert memo5["title"] == "周五把报告发出去"
+        assert memo5["body"] == "，记得抄送", memo5["body"]
+        assert page.discard(mid5) is True
 
         assert page.discard(mid3) is True
         assert page.repo.get(mid3) is None
@@ -5281,6 +5288,7 @@ def test_dispatch_receipt_and_routing():
             self.undone = 0
             self.opened = 0
             self.snapshots = []
+            self.status = "ok"
 
         def undo_capture(self, *_a):
             self.undone += 1
@@ -5300,7 +5308,7 @@ def test_dispatch_receipt_and_routing():
 
         def submit_input(self, snap):
             self.snapshots.append(dict(snap))
-            return "ok"
+            return self.status
 
     ctl = _Ctl()
     w = QuickWindow(ctl)
@@ -5318,13 +5326,31 @@ def test_dispatch_receipt_and_routing():
         assert w.input.text() == "下一句" and w._state == "shown", w.input.text()
         assert not w.receipt.isVisible()
 
+        # 回执态 Esc：有文字就保留（W2-R11 / 不丢输入）
+        from PyQt5.QtGui import QKeyEvent
+        from PyQt5.QtCore import QEvent, Qt
+        w.show_capture_receipt("note", "FFR 分歧", on_open=ctl.open_capture,
+                               on_undo=ctl.undo_capture, text="记一下：FFR 分歧 ")
+        w.input.setText("保留这句")
+        w.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        assert w._state == "hidden" and w.input.text() == "保留这句", w.input.text()
+        w.show()
+
         # 撤销：原文回填，并置一次性 force_ask
         w.show_capture_receipt("note", "FFR 分歧", on_open=ctl.open_capture,
                                on_undo=ctl.undo_capture, text="记一下：FFR 分歧 ")
         w._on_receipt_undo()
         assert ctl.undone == 1 and w.input.text() == "记一下：FFR 分歧 ", w.input.text()
+
+        # 失败分支不能丢掉改判标志：重按 Enter 仍应走问答
+        ctl.status = "no_model"
         w._do_submit()
-        assert ctl.snapshots and ctl.snapshots[-1]["force_ask"] is True, ctl.snapshots
+        assert w._force_text, "no_model 后必须保留 force_ask"
+        assert w.input.text() == "记一下：FFR 分歧", w.input.text()
+        ctl.status = "ok"
+        w._do_submit()
+        assert ctl.snapshots[-1]["force_ask"] is True, ctl.snapshots
+        assert w._force_text == "", "成功派发后才结束这次改判"
 
         w.input.setText("随便一句")
         w.enter_routing()
@@ -5420,13 +5446,20 @@ def test_dispatch_controller_wiring():
                                 source="selection")[0] is True
         assert len(page.repo.all()) == before
 
+        # 问句直达（CD-4）：不发起分类请求
+        ctl.ai.calls.clear()
+        assert ctl.submit_input({"question": "FFR 现在什么状态？", "source": "quick"}) == "ok"
+        assert ctl.ai.calls == [], "问句不得发起分类请求"
+        assert ctl.dispatch_log.entries()[-1]["decision"] == "heuristic"
+
         # force_ask（撤销后按 Enter 改判）：跳过规则，直接问答、不落库
         ctl.ai.calls.clear()
         assert ctl.submit_input({"question": "记一下：不应落库", "source": "quick",
                                  "force_ask": True}) == "ok"
         assert len(page.repo.all()) == before
         assert ctl.ai.calls == []
-        assert ctl.dispatch_log.entries()[-1]["kind"] == "ask"
+        last = ctl.dispatch_log.entries()[-1]
+        assert last["kind"] == "ask" and last["decision"] == "forced", last
     finally:
         ctl.classifier.cancel()
         ctl.quick_win.hide()
@@ -5466,6 +5499,15 @@ def test_dispatch_home_and_confidence():
         assert ctl.main_win._page == "chat", "已离开首页时不得强制切页"
         assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：隐藏时捕获")[0] is True
 
+        # 首页问句直达：启发式命中，不发起分类（CD-4 + CD-1）
+        asked = []
+        ctl.main_win.ask_from_home_now = lambda q: asked.append(q)
+        ctl.ai.calls.clear()
+        ctl.submit_home("FFR 现在什么状态？")
+        assert asked == ["FFR 现在什么状态？"], asked
+        assert ctl.ai.calls == [], "首页问句不得发起分类请求"
+        assert ctl.dispatch_log.entries()[-1]["decision"] == "heuristic"
+
         # 无模型：回退问答，不分类、不落库（CD-12）
         ctl.ai.available = lambda: False
         ctl.ai.calls.clear()
@@ -5474,11 +5516,6 @@ def test_dispatch_home_and_confidence():
         assert ctl.ai.calls == [] and len(notes.repo.all()) == before2
         last = ctl.dispatch_log.entries()[-1]
         assert last["kind"] == "ask" and last["decision"] == "fallback", last
-
-        asked = []
-        ctl.main_win.ask_from_home_now = lambda q: asked.append(q)
-        ctl.submit_home("FFR 现在什么状态？")
-        assert asked == ["FFR 现在什么状态？"], asked
     finally:
         ctl.classifier.cancel()
         ctl.quick_win.hide()

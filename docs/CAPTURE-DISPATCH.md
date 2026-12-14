@@ -99,8 +99,8 @@ UI 层
   QuickWindow ──┐
   MainWindow ───┼─ submit_input(snapshot) ──► Controller（编排：分类、回执、跳转）
   SessionWindow ┘                                   │
-                                                    ├─ capture.quick_route(text)      规则/启发式，同步
-                                                    ├─ capture.Classifier.classify()  小模型，异步
+                                                    ├─ dispatch.quick_route(text)      规则/启发式，同步
+                                                    ├─ dispatch.Classifier.classify()  小模型，异步
                                                     │        └─ AIGateway.run_once（唯一 AI 入口，APP-R1）
                                                     ├─ MainWindow.capture(kind, text)
                                                     │        └─ NotesPage.ingest / MemoPage.ingest
@@ -130,7 +130,7 @@ UI 层
 | `MainWindow.open_capture(kind, id)` | `app/ui/main_window.py` | — | `goto` 对应页 + 选中该条 |
 | `MainWindow.delete_capture(kind, id)` | `app/ui/main_window.py` | `bool` | 撤销用；不发二次确认（刚创建，可恢复） |
 | `Controller._submit_text(...)`（`submit_input` / `submit_home` 都是薄外壳） | `main.py` | `ok / no_model / queue_full / error / routing` | 唯一分流内核：规则 → 启发式 → 分类 → 回退 |
-| `QuickWindow` 路由态 | `app/ui/quick_window.py` | `enter_routing()` / `show_receipt(...)` / `end_receipt()` | 新增状态 `routing`；回执条两个按钮 |
+| `QuickWindow` 路由态 | `app/ui/quick_window.py` | `enter_routing()` / `abandon_routing()` / `show_capture_receipt(...)` / `hide_receipt()` | 新增状态 `routing` / `receipt`；回执条两个按钮；撤销回填后置 `_force_text` |
 
 `request_dispatch` 保留为 `ask` 分支的实现，签名不变，**现有调用方与自检不受影响**。
 
@@ -184,6 +184,8 @@ UI 层
 4. 解析失败 / 超时 / 无模型 → `ask`，`confidence=0`，`decision="fallback"`
 
 `note` / `memo` 要求 `confidence ≥ 0.60`；不足按 `ask` 处理。`ask` 不受置信度影响（答错的代价最小）。
+
+`decision` 取值：`rule`（规则 / 划词直答）/ `heuristic`（问句启发式）/ `llm`（小模型）/ `fallback`（失败回退）/ `forced`（撤销后按 Enter 改判）。
 
 划词来源**不走第 3 步**：规则没命中就直接 `ask`，避免「划词提问」被小模型改判成笔记。
 

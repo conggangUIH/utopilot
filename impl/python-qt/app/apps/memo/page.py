@@ -555,9 +555,14 @@ class MemoPage(ListDetailPage):
         first = next((i for i, line in enumerate(lines) if line.strip()), 0)
         first_line = lines[first].strip()
         title = title or derive_title("\n".join(lines[first:]))
-        # 标题若与首行不一致（被截断，或用了分类给的短标题），首行尾部不能在正文里丢掉
+        rest = "\n".join(lines[first + 1:]).strip("\n")
+        # 标题是列表标签：若它就是首行，首行整行进 title；若只是首行的前缀（截断 /
+        # 分类给的短标题），把首行剩下的部分留给正文，既不重复也不丢字。
         if title == first_line:
-            body = "\n".join(lines[first + 1:]).strip("\n")
+            body = rest
+        elif title and first_line.startswith(title):
+            tail = first_line[len(title):].lstrip()
+            body = tail + ("\n" + rest if rest else "") if tail else rest
         else:
             body = "\n".join(lines[first:]).strip("\n")
         memo = self.repo.create(title=title, body=body)

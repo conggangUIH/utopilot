@@ -14,7 +14,7 @@ import time
 from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMenu, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget,
     QVBoxLayout, QWidget,
@@ -734,15 +734,20 @@ class MainWindow(FramelessWindow):
     def home_captured(self, kind, title, item_id):
         """首页输入被判为笔记 / 备忘：清空输入、提示并按需切页（CD-9）。
 
-        只有用户此刻仍停在首页（主窗可见、未最小化、当前页是 chat）才切页；
-        分类结果晚到时用户可能已经走开，这时只落库 + 托盘提醒，不抢焦点。
+        只有用户此刻仍停在**首页态**、且主窗是活动窗口时才切页；分类结果晚到时
+        用户可能已经进了会话、打开了快速条或走开了——这时只落库 + 提示，不抢焦点。
         """
         self.home_input.clear()
         label = "笔记" if kind == "note" else "备忘"
-        self.toast(f"已存为{label}《{title}》", "ok")
-        if self.isVisible() and not self.isMinimized() and self._page == "chat":
-            self.open_capture(kind, item_id)
-            return True
+        visible = self.isVisible() and not self.isMinimized()
+        if visible:
+            self.toast(f"已存为{label}《{title}》", "ok")
+        on_home = (getattr(self, "chat_stack", None) is not None
+                   and self.chat_stack.currentWidget() is self.home_page)
+        # 离屏 / 无窗口管理器的环境没有 active window：按“前台”处理，行为与真机一致
+        foreground = self.isActiveWindow() or QApplication.activeWindow() is None
+        if visible and on_home and foreground:
+            return self.open_capture(kind, item_id)
         return False
 
     def load_sessions(self):

@@ -367,6 +367,9 @@ class Controller:
         text = (text or "").strip()
         if not text:
             return
+        pending = self._pending_input
+        if pending is not None and pending["origin"] == "home":
+            return                       # 首页只读期间重复 Enter：不取消在飞请求、不再烧一次 token
         self._submit_text(text, origin="home", source="home", snapshot=None)
 
     def _submit_text(self, text, *, origin, source, snapshot):
@@ -375,7 +378,7 @@ class Controller:
         started = time.monotonic()
         if snapshot is not None and snapshot.get("force_ask"):
             # 撤销回执后按 Enter：用户明确要改判为问答，跳过规则与分类
-            route = Route(kind="ask", confidence=1.0, body=text, decision="rule")
+            route = Route(kind="ask", confidence=1.0, body=text, decision="forced")
         else:
             route = quick_route(text)
             if route is None:
