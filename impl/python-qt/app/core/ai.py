@@ -41,12 +41,14 @@ class StreamWorker(QThread):
     failed = pyqtSignal(dict)            # errors.describe 的结果
     aborted = pyqtSignal(str, dict)      # 用户停止 + 已产出内容
 
-    def __init__(self, messages, provider_id=None, mode=None, timeout=None, parent=None):
+    def __init__(self, messages, provider_id=None, mode=None, timeout=None,
+                 temperature=None, parent=None):
         super().__init__(parent)
         self.messages = list(messages or [])
         self.provider_id = provider_id
         self.mode = mode
         self.timeout = timeout
+        self.temperature = 0.7 if temperature is None else float(temperature)
         self.plan = None
         self._stop = False
         self._boxes = []                 # 已启动的尝试（含各自的响应句柄）
@@ -142,7 +144,8 @@ class StreamWorker(QThread):
                 try:
                     for ev in llm.chat_stream(c["provider"], c["model_name"], self.messages,
                                               stop=should_stop, holder=b["holder"],
-                                              first_timeout=timeout):
+                                              first_timeout=timeout,
+                                              temperature=self.temperature):
                         ev = dict(ev)
                         ev["_box"] = b
                         q.put(ev)
@@ -427,18 +430,21 @@ class AIGateway(QObject):
         return list(store.get_models())
 
     # ---------- 请求 ----------
-    def run(self, messages, app_id="", provider_id=None, mode=None, timeout=None) -> AITask:
+    def run(self, messages, app_id="", provider_id=None, mode=None, timeout=None,
+            temperature=None) -> AITask:
         """发起一次流式请求。无模型时不抛异常，`start()` 后立刻 `failed(no_model)`。"""
-        worker = StreamWorker(messages, provider_id=provider_id, mode=mode, timeout=timeout)
+        worker = StreamWorker(messages, provider_id=provider_id, mode=mode,
+                              timeout=timeout, temperature=temperature)
         task = AITask(worker, app_id=app_id, parent=self)
         self._tasks.append(task)
         task.settled.connect(lambda t=task: self._reap(t))
         return task
 
-    def run_once(self, messages, app_id="", provider_id=None, mode=None, timeout=None) -> AITask:
+    def run_once(self, messages, app_id="", provider_id=None, mode=None, timeout=None,
+                 temperature=None) -> AITask:
         """语义别名：调用方只等最终全文时用它（同一实现，读起来更清楚）。"""
         return self.run(messages, app_id=app_id, provider_id=provider_id,
-                        mode=mode, timeout=timeout)
+                        mode=mode, timeout=timeout, temperature=temperature)
 
     def _reap(self, task):
         try:

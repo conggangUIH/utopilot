@@ -231,7 +231,7 @@ def test_connection(provider, timeout=15):
 
 # ---------------- 流式对话 ----------------
 def chat_stream(provider, model_name, messages, stop=None, holder=None,
-                connect_timeout=10, first_timeout=20):
+                connect_timeout=10, first_timeout=20, temperature=0.7):
     """生成器，事件字典：
 
     - `{"type": "first", "ms": 820}`   收到首字
@@ -247,7 +247,7 @@ def chat_stream(provider, model_name, messages, stop=None, holder=None,
         "model": model_name,
         "messages": messages,
         "stream": True,
-        "temperature": 0.7,
+        "temperature": temperature,
     }
     t0 = time.perf_counter()
     try:

@@ -5051,6 +5051,7 @@ class _DispatchGateway:
 
     def run_once(self, messages, app_id="", timeout=None, **_kw):
         self.calls.append(messages)
+        self.last_kwargs = dict(_kw)
         task = self._task_cls(self.reply, self.fail, self.emit)
         self.tasks.append(task)
         return task
@@ -5073,6 +5074,12 @@ def test_dispatch_rules():
         ("问一下：FFR 现在什么状态", "ask", "FFR 现在什么状态"),
         ("FFR 现在什么状态？", "ask", None),
         ("帮我解释一下这个报错", "ask", None),
+        # 泛记录按内容分：未来安排 → memo；已发生的事 → note
+        ("记一下：下周三下午三点和影像科对齐标注规范", "memo", "下周三下午三点和影像科对齐标注规范"),
+        ("记一下：昨天开会决定采用方案 B", "note", "昨天开会决定采用方案 B"),
+        ("先记下来：为什么 FFR 指标要分设备", "note", "为什么 FFR 指标要分设备"),
+        ("帮我把这段记到笔记里：今天聊了 FFR 分歧", "note", "今天聊了 FFR 分歧"),
+        ("记到备忘里：周五前交周报", "memo", "周五前交周报"),
     ]
     for text, kind, body in cases:
         route = quick_route(text)
@@ -5147,11 +5154,14 @@ def test_dispatch_classifier():
     finally:
         dispatch_mod.CLASSIFY_TIMEOUT_MS = old
 
-    # 输入截断：只把前 600 字送进分类
+    # 输入取样：长材料取「头 + 尾」，末尾指令不能被截掉
     gw5 = _DispatchGateway(emit=False)
     clf5 = dispatch_mod.Classifier(gw5)
-    clf5.classify("长" * 1000)
-    assert len(gw5.calls[0][1]["content"]) == dispatch_mod.MAX_INPUT_CHARS
+    clf5.classify("头" * 600 + "尾" * 100)
+    sampled = gw5.calls[0][1]["content"]
+    assert "尾" * 10 in sampled, "长输入的末尾指令必须进入分类取样"
+    assert len(sampled) <= dispatch_mod.MAX_INPUT_CHARS + 10, len(sampled)
+    assert gw5.last_kwargs.get("temperature") == 0.0, "分类必须用确定性温度"
     clf5.cancel()
 
     # 旧 attempt 的终态必须作废（cancel/被新输入顶掉后再迟到）

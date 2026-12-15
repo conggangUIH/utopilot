@@ -35,12 +35,31 @@ _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.S | re.I)
 _RULES = (
     (re.compile(r"^#笔记\s+"), "note", True),
     (re.compile(r"^/note\s+", re.I), "note", True),
-    (re.compile(r"^(?:帮我|给我|请)?(?:记一下|记下|记录|记住|笔记)[：:，,\s]+"), "note", True),
+    (re.compile(r"^(?:笔记)[：:，,\s]+"), "note", True),
     (re.compile(r"^/memo\s+", re.I), "memo", True),
     (re.compile(r"^(?:帮我|给我|请)?(?:备忘|待办|提醒我|提醒|todo)[：:，,\s]+", re.I), "memo", True),
     (re.compile(r"^- \[ \]"), "memo", True),
     (re.compile(r"^(?:问一下|请问|帮我查|查一下)[：:，,\s]+"), "ask", True),
 )
+
+# 泛记录前缀：用户只说「记一下 / 先记下来」，没说记成笔记还是备忘。
+# 这类不能一刀切成 note——「记一下：下周三下午三点对齐规范」是备忘，
+# 「记一下：昨天开会决定方案 B」才是笔记。剥掉前缀后按内容判。
+_AUTO_RECORD_RE = re.compile(
+    r"^(?:帮我|给我|请)?(?:先记一下|先记下来|记下来|记一下|记下|记录|记住)[：:，,\s]+")
+_NOTE_TARGET_RE = re.compile(
+    r"^(?:帮我|给我|请)?(?:把(?:这段|这个|一下)?)?"
+    r"(?:记到|记进|存到|存进|存为|保存为)(?:我的)?笔记(?:里|中)?[：:，,\s]*")
+_MEMO_TARGET_RE = re.compile(
+    r"^(?:帮我|给我|请)?(?:把(?:这段|这个|一下)?)?"
+    r"(?:记到|记进|存到|存进|存为|保存为)(?:我的)?(?:备忘|待办)(?:里|中)?[：:，,\s]*")
+
+# 泛记录里判断「是不是未来要做的事」：未来时间 + 截止/提醒/安排，或明确的待办动词。
+# 刻意不把「今天/昨天/周五」单独当信号——「记一下：昨天开会决定…」是笔记不是备忘。
+_MEMO_CUE_RE = re.compile(
+    r"(明天|后天|大后天|下周|下个?月|下星期)"
+    r"|(周[一二三四五六日天].{0,10}?(?:前|之前|上午|下午|晚上|\d{1,2}\s*[点:：]))"
+    r"|(截[止至]|deadline|记得|别忘|提醒|预约|安排|待办)", re.I)
 
 # 问句 / 请求启发式：命中即 ask，不联网。刻意不含「写 / 生成 / 给个」——
 # 「写下今天的想法」是笔记、「写一封邮件」是请求，靠这几个词分不干净，交给小模型。
@@ -50,16 +69,35 @@ _QUESTION_RE = re.compile(
     r"列出|对比|分析|推荐|看看)"
 )
 
-CLASSIFY_SYSTEM = """你是输入分诊器。只输出一个 JSON 对象，不要代码围栏，不要解释：
-{"kind":"ask|note|memo","confidence":0.0,"title":""}
+CLASSIFY_SYSTEM = """你是输入分诊器。判断用户这段输入应该被「回答」还是「保存」。只输出一个 JSON 对象，不要代码围栏，不要解释：
+{"kind":"ask|note|memo","confidence":0.0,"reason":"question|record|task|mixed","title":""}
 
 判定规则：
-1. ask：用户需要你回答、解释、改写、检索或给出建议。
-2. note：用户要长期保存的文字——记录、想法、资料、摘抄、会议内容。
-3. memo：用户要去做或要记住的事——待办、提醒、有时间的安排。
-4. 混合内容按主要意图判一个，不要输出多个类别。
-5. 拿不准时 kind=ask 且 confidence<0.5。
-6. title 只对 note/memo 填：取原文首句，≤40 字，不改写、不加冒号；ask 时留空。"""
+1. ask：用户要你产出内容或给出判断——回答问题、解释、总结、改写、翻译、检索、比较、建议、分析。哪怕前面贴了一大段材料，只要末尾让你处理它（如“帮我总结这段”），也是 ask。
+2. note：用户自己提供的、值得长期保存的内容——记录、想法、会议纪要、资料、摘抄、结论、待验证的问题。包括“先记下来：为什么……”这种把问题本身存档的情况。
+3. memo：未来要去做、要去、要记得的事——带时间、截止、提醒、待办、预约、安排。
+4. 不要因为出现时间词就判 memo：记录已经发生的事（“昨天开会决定……”）是 note；指向未来行动（“下周三交材料”）才是 memo。
+5. 不要因为句子以问号结尾就判 ask；用户明确在记录一个问题时（“先记下来：为什么……”），判 note。
+6. 混合内容按主要意图判一个，不要输出多个类别。
+7. 拿不准时 kind=ask 且 confidence<=0.4；不要猜成 note/memo。
+8. title 只对 note/memo 填：原文首句，≤40 字，不改写、不加冒号；ask 时留空。
+9. reason 与 kind 对应：ask→question，note→record，memo→task，混合→mixed。
+
+示例：
+输入：明天下午三点和影像科对齐标注规范
+输出：{"kind":"memo","confidence":0.92,"reason":"task","title":"明天下午三点和影像科对齐标注规范"}
+输入：昨天开会决定采用方案 B
+输出：{"kind":"note","confidence":0.90,"reason":"record","title":"昨天开会决定采用方案 B"}
+输入：把方案 B 发给张总
+输出：{"kind":"memo","confidence":0.90,"reason":"task","title":"把方案 B 发给张总"}
+输入：方案 B 和方案 C 有什么区别？
+输出：{"kind":"ask","confidence":0.95,"reason":"question","title":""}
+输入：这段话没看懂，先记下来：FFR 指标为什么分设备
+输出：{"kind":"note","confidence":0.85,"reason":"record","title":"FFR 指标为什么分设备"}
+输入：帮我总结这段会议记录
+输出：{"kind":"ask","confidence":0.95,"reason":"question","title":""}
+输入：周五前把 FFR 文档发给张总
+输出：{"kind":"memo","confidence":0.92,"reason":"task","title":"周五前把 FFR 文档发给张总"}"""
 
 
 @dataclass(frozen=True)
@@ -92,11 +130,43 @@ def _looks_like_question(text: str) -> bool:
     return bool(_QUESTION_RE.match(t))
 
 
+def _sample_text(text: str) -> str:
+    """分类取样：长输入取「头 400 + 尾 200」。
+
+    只截前 600 会漏掉末尾指令——用户贴 2000 字材料再在最后写「帮我总结这段」，
+    只看开头会把整段判成 note。取头也取尾，两头都能看到意图。
+    """
+    t = (text or "").strip()
+    if len(t) <= MAX_INPUT_CHARS:
+        return t
+    return t[:400] + "\n……\n" + t[-200:]
+
+
 def quick_route(text: str) -> Optional[Route]:
     """同步分流：规则 → 问句启发式。未命中返回 None（交给小模型）。"""
     if not text or not text.strip():
         return None
     t = text.strip()
+
+    # 1) 泛记录前缀：剥掉后按内容判 note / memo（「记一下」不等于「笔记」）
+    m = _AUTO_RECORD_RE.match(t)
+    if m:
+        body = t[m.end():].strip()
+        if body:
+            kind = "memo" if _MEMO_CUE_RE.search(body) else "note"
+            title = derive_title(body)
+            return Route(kind=kind, confidence=1.0, title=title, body=body, decision="rule")
+
+    # 2) 「记到笔记 / 记到备忘」这类明确落点
+    for rx, kind in ((_NOTE_TARGET_RE, "note"), (_MEMO_TARGET_RE, "memo")):
+        m = rx.match(t)
+        if m:
+            body = t[m.end():].strip()
+            if body:
+                title = derive_title(body)
+                return Route(kind=kind, confidence=1.0, title=title, body=body, decision="rule")
+
+    # 3) 固定前缀
     for rx, kind, strip_prefix in _RULES:
         m = rx.match(t)
         if not m:
@@ -171,10 +241,11 @@ class Classifier(QObject):
         body = (text or "").strip()
         messages = [
             {"role": "system", "content": CLASSIFY_SYSTEM},
-            {"role": "user", "content": body[:MAX_INPUT_CHARS]},
+            {"role": "user", "content": _sample_text(body)},
         ]
         try:
-            task = self._gateway.run_once(messages, app_id="capture", timeout=6)
+            task = self._gateway.run_once(messages, app_id="capture", timeout=6,
+                                          temperature=0.0)
             self._task = task
             # 闭包绑定这一次的 task 与编号：cancel 之后旧任务的 done/failed 一律作废
             task.done.connect(lambda t, m, a=attempt, tk=task: self._on_done(tk, a, t, m))
