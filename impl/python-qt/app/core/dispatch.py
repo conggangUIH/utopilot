@@ -25,7 +25,7 @@ from .textutil import derive_title
 
 KINDS = ("ask", "note", "memo")
 CONFIDENCE_FLOOR = 0.60
-CLASSIFY_TIMEOUT_MS = 3000
+CLASSIFY_TIMEOUT_MS = 4000
 MAX_INPUT_CHARS = 600
 LOG_LIMIT = 200
 
@@ -69,57 +69,86 @@ _QUESTION_RE = re.compile(
     r"列出|对比|分析|推荐|看看)"
 )
 
-CLASSIFY_SYSTEM = """你是输入分诊器。判断用户这段输入应该被「回答」还是「保存」。只输出一个 JSON 对象，不要代码围栏，不要解释：
-{"kind":"ask|note|memo","confidence":0.0,"reason":"question|record|task|mixed","title":""}
+CLASSIFY_SYSTEM = """你是输入分诊器。判断用户这段输入应该被「回答」还是「保存」，可以同时给出两类动作。只输出一个 JSON 对象，不要代码围栏，不要解释：
+{"actions":[{"type":"answer|note|memo","confidence":0.0,"title":"","body":""}],"reason":"question|record|task|mixed"}
 
 判定规则：
-1. ask：用户要你产出内容或给出判断——回答问题、解释、总结、改写、翻译、检索、比较、建议、分析。哪怕前面贴了一大段材料，只要末尾让你处理它（如“帮我总结这段”），也是 ask。
-2. note：用户自己提供的、值得长期保存的内容——记录、想法、会议纪要、资料、摘抄、结论、待验证的问题。包括“先记下来：为什么……”这种把问题本身存档的情况。
-3. memo：未来要去做、要去、要记得的事——带时间、截止、提醒、待办、预约、安排。
-4. 不要因为出现时间词就判 memo：记录已经发生的事（“昨天开会决定……”）是 note；指向未来行动（“下周三交材料”）才是 memo。
-5. 不要因为句子以问号结尾就判 ask；用户明确在记录一个问题时（“先记下来：为什么……”），判 note。
-6. 混合内容按主要意图判一个，不要输出多个类别。
-7. 拿不准时 kind=ask 且 confidence<=0.4；不要猜成 note/memo。
-8. title 只对 note/memo 填：原文首句，≤40 字，不改写、不加冒号；ask 时留空。
-9. reason 与 kind 对应：ask→question，note→record，memo→task，混合→mixed。
+1. actions 必须有 1~2 个，type 不能重复。
+2. answer：用户要你产出内容或给出判断——回答问题、解释、总结、改写、翻译、检索、比较、建议、分析。哪怕前面贴了一大段材料，只要末尾让你处理它（如“帮我总结这段”），也要给 answer。
+3. note：用户自己提供的、值得长期保存的内容——记录、想法、会议纪要、资料、摘抄、结论、待验证的问题。包括“先记下来：为什么……”这种把问题本身存档的情况。
+4. memo：未来要去做、要去、要记得的事——带时间、截止、提醒、待办、预约、安排。
+5. 不要因为出现时间词就判 memo：记录已经发生的事（“昨天开会决定……”）是 note；指向未来行动（“下周三交材料”）才是 memo。
+6. 不要因为句子以问号结尾就判 answer；用户明确在记录一个问题时（“先记下来：为什么……”），判 note。
+7. 既要你处理、又要保存 → answer + note/memo 两个动作；拿不准时只给 answer 且 confidence<=0.4。
+8. title 只对 note/memo 填：原文首句，≤40 字，不改写、不加冒号。
+9. body 只对 note/memo 有意义：必须是原文的连续片段，不得改写；留空表示整段原文。
+10. reason：只有 answer→question，只有保存→record/task，混合→mixed。
 
 示例：
 输入：明天下午三点和影像科对齐标注规范
-输出：{"kind":"memo","confidence":0.92,"reason":"task","title":"明天下午三点和影像科对齐标注规范"}
+输出：{"actions":[{"type":"memo","confidence":0.92,"title":"明天下午三点和影像科对齐标注规范","body":""}],"reason":"task"}
 输入：昨天开会决定采用方案 B
-输出：{"kind":"note","confidence":0.90,"reason":"record","title":"昨天开会决定采用方案 B"}
+输出：{"actions":[{"type":"note","confidence":0.90,"title":"昨天开会决定采用方案 B","body":""}],"reason":"record"}
 输入：把方案 B 发给张总
-输出：{"kind":"memo","confidence":0.90,"reason":"task","title":"把方案 B 发给张总"}
+输出：{"actions":[{"type":"memo","confidence":0.90,"title":"把方案 B 发给张总","body":""}],"reason":"task"}
 输入：方案 B 和方案 C 有什么区别？
-输出：{"kind":"ask","confidence":0.95,"reason":"question","title":""}
-输入：这段话没看懂，先记下来：FFR 指标为什么分设备
-输出：{"kind":"note","confidence":0.85,"reason":"record","title":"FFR 指标为什么分设备"}
+输出：{"actions":[{"type":"answer","confidence":0.95,"title":"","body":""}],"reason":"question"}
+输入：先记下来：FFR 指标为什么分设备
+输出：{"actions":[{"type":"note","confidence":0.85,"title":"FFR 指标为什么分设备","body":""}],"reason":"record"}
 输入：帮我总结这段会议记录
-输出：{"kind":"ask","confidence":0.95,"reason":"question","title":""}
+输出：{"actions":[{"type":"answer","confidence":0.95,"title":"","body":""}],"reason":"question"}
+输入：记下这个结论并解释为什么：方案 B 更稳
+输出：{"actions":[{"type":"answer","confidence":0.90,"title":"","body":""},{"type":"note","confidence":0.88,"title":"方案 B 更稳","body":"方案 B 更稳"}],"reason":"mixed"}
 输入：周五前把 FFR 文档发给张总
-输出：{"kind":"memo","confidence":0.92,"reason":"task","title":"周五前把 FFR 文档发给张总"}"""
+输出：{"actions":[{"type":"memo","confidence":0.92,"title":"周五前把 FFR 文档发给张总","body":""}],"reason":"task"}"""
+
+
+@dataclass(frozen=True)
+class Action:
+    """分流建议中的一个动作（一次输入最多 2 个）。"""
+
+    type: str                          # ask | note | memo
+    confidence: float = 0.0
+    title: str = ""
+    body: str = ""                     # 空 = 整段原文；非空必须是原文的连续片段
 
 
 @dataclass(frozen=True)
 class Route:
-    """一次分流的结论。`body` 是最终**要落库的正文**（ask 时不用）。"""
+    """一次分流的结论。
+
+    `kind` 是主动作（有 answer 时优先 answer，否则是唯一的保存动作），保留给日志与
+    兼容调用方；`actions` 才是完整建议（可能 answer + note/memo）。
+    `suggestions` 是“没被自动执行、但建议用户一键保存”的 kind。
+    """
 
     kind: str
     confidence: float = 0.0
     title: str = ""
     body: str = ""
-    decision: str = "fallback"          # rule | heuristic | llm | fallback | forced
+    decision: str = "fallback"          # rule | heuristic | llm | fallback | forced | user
+    actions: tuple = ()
+    suggestions: tuple = ()
+
+    def all_actions(self):
+        if self.actions:
+            return self.actions
+        return (Action(self.kind, self.confidence, self.title, self.body),)
 
 
-def fallback_route(text: str = "") -> Route:
+def fallback_route(text: str = "", suggestions=()) -> Route:
     """任何失败都回退问答：答错的代价最小，吞输入不可接受（D7）。"""
-    return Route(kind="ask", confidence=0.0, body=text, decision="fallback")
+    return Route(kind="ask", confidence=0.0, body=text, decision="fallback",
+                 suggestions=tuple(suggestions))
 
 
 def apply_floor(route: Route) -> Route:
-    """置信门槛（CD-6）：note / memo 低于 0.60 一律回退问答，不落库。"""
+    """置信门槛（CD-6）：单动作 note / memo 低于 0.60 回退问答，并留下“可存”建议。"""
+    if route.actions and len(route.actions) > 1:
+        return route                    # 多动作的逐项门槛交给 Controller 的策略层
     if route.kind in ("note", "memo") and route.confidence < CONFIDENCE_FLOOR:
-        return Route(kind="ask", confidence=0.0, body=route.body, decision="fallback")
+        return Route(kind="ask", confidence=0.0, body=route.body, decision="fallback",
+                     suggestions=(route.kind,))
     return route
 
 
@@ -181,8 +210,34 @@ def quick_route(text: str) -> Optional[Route]:
     return None
 
 
+def _action_from(raw) -> Optional[Action]:
+    """把一条动作 JSON 变成 Action；任何字段非法都返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+    kind = str(raw.get("type") or raw.get("kind") or "").strip().lower()
+    if kind == "answer":              # 契约里叫 answer，内部统一叫 ask
+        kind = "ask"
+    if kind not in KINDS:
+        return None
+    conf = raw.get("confidence")
+    if isinstance(conf, bool) or not isinstance(conf, (int, float)):
+        return None
+    conf = max(0.0, min(1.0, round(float(conf), 2)))
+    title = raw.get("title")
+    title = "" if title is None else title
+    if not isinstance(title, str):
+        return None
+    body = raw.get("body")
+    body = "" if body is None else body
+    if not isinstance(body, str):
+        return None
+    if kind == "ask":
+        title, body = "", ""
+    return Action(kind, conf, " ".join(title.split())[:40], body.strip())
+
+
 def parse_reply(raw: str) -> Optional[Route]:
-    """解析小模型输出：非法即返回 None（调用方回退 ask）。"""
+    """解析小模型输出：支持 actions[]（1~2 条）与旧的单 kind 格式。非法返回 None。"""
     if not raw or not str(raw).strip():
         return None
     text = str(raw).strip()
@@ -195,22 +250,31 @@ def parse_reply(raw: str) -> Optional[Route]:
     if not isinstance(payload, dict):
         return None
 
-    kind = str(payload.get("kind") or "").strip().lower()
-    if kind not in KINDS:
+    items = payload.get("actions")
+    if isinstance(items, list):
+        if not 1 <= len(items) <= 2:
+            return None
+        actions = []
+        for item in items:
+            act = _action_from(item)
+            if act is None:
+                return None
+            actions.append(act)
+        kinds = [a.type for a in actions]
+        if len(set(kinds)) != len(kinds):
+            return None                    # 同一类型不能出现两次
+        if len(actions) == 2 and all(a.type in ("note", "memo") for a in actions):
+            return None                    # 两个保存动作无法同时执行，交回退处理
+        primary = next((a for a in actions if a.type == "ask"), actions[0])
+        return Route(kind=primary.type, confidence=primary.confidence,
+                     title=primary.title, body=primary.body, decision="llm",
+                     actions=tuple(actions))
+
+    act = _action_from(payload)            # 兼容旧版单 kind 输出
+    if act is None:
         return None
-    conf = payload.get("confidence")
-    if isinstance(conf, bool) or not isinstance(conf, (int, float)):
-        return None
-    conf = max(0.0, min(1.0, round(float(conf), 2)))
-    title = payload.get("title")
-    if title is None:
-        title = ""
-    if not isinstance(title, str):
-        return None
-    if kind == "ask":
-        title = ""
-    return Route(kind=kind, confidence=conf, title=" ".join(title.split())[:40],
-                 decision="llm")
+    return Route(kind=act.type, confidence=act.confidence, title=act.title,
+                 body=act.body, decision="llm")
 
 
 class Classifier(QObject):
@@ -233,14 +297,19 @@ class Classifier(QObject):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._on_timeout)
 
-    def classify(self, text: str):
+    def classify(self, text: str, context=()):
         self.cancel()
         self._attempt += 1
         attempt = self._attempt
         self._settled = False
         body = (text or "").strip()
+        system = CLASSIFY_SYSTEM
+        items = [str(c).strip() for c in (context or ()) if str(c).strip()]
+        if items:
+            system += ("\n\n本地相关上下文（仅供判断，不要复述、不要编造）：\n"
+                       + "\n".join(f"- {c}" for c in items[:6]))
         messages = [
-            {"role": "system", "content": CLASSIFY_SYSTEM},
+            {"role": "system", "content": system},
             {"role": "user", "content": _sample_text(body)},
         ]
         try:
@@ -306,15 +375,18 @@ class Classifier(QObject):
     def _on_timeout(self):
         if self._settled or self._timer_attempt != self._attempt:
             return
+        self._settled = True
+        self._timer.stop()
         task = self._task
         self._task = None
+        # 先发回退、再停表：停表要关闭底层响应，可能阻塞几十到几百毫秒，
+        # 不能让 UI 等到停完才拿到结果。
+        self.routed.emit(apply_floor(fallback_route()))
         if task is not None:
             try:
                 task.stop()
             except Exception:      # noqa: BLE001
                 pass
-        self._settled = True
-        self.routed.emit(apply_floor(fallback_route()))
 
 
 class CaptureLog:

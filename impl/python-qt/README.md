@@ -1,7 +1,7 @@
 # uTopilot（Python + PyQt5 版）
 
 桌面 AI 助手，仓库内唯一实现（PRD §2.1 IM-1；v3.65 起不再保留第二套实现或归档目录）。
-产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v4.1，唯一需求源）。 本轮 Markdown 通用编辑器的规格与集成清单见 [`docs/SDD-MARKDOWN-EDITOR.md`](../../docs/SDD-MARKDOWN-EDITOR.md)。
+产品规格见 [`docs/PRD-uTopilot.md`](../../docs/PRD-uTopilot.md)（v4.2，唯一需求源）。 本轮 Markdown 通用编辑器的规格与集成清单见 [`docs/SDD-MARKDOWN-EDITOR.md`](../../docs/SDD-MARKDOWN-EDITOR.md)。
 
 ## 五个无边框窗口
 
@@ -262,7 +262,7 @@ DEFAULTS = [
 
 ## 自检
 
-组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板 / 就地建议 / 采纳率统计 / 用户自建动作 / 只读答案 / 纠错与改写动作边界 / 打包契约 / 资源内嵌（qrc）/ 统一输入分流（规则 / 分类契约 / 落库 / 回执 / 决策日志），共 153 项）：
+组件化平台自检（离屏、不联网，覆盖应用发现 / 契约校验 / 持久化 / 导入导出 / AI 降级 / 导航与搜索 / 提示词隔离 / 设置校验 / 文字不裁切（全量扫描）/ AI 文字助手（内核契约 / 浮条 / 结果卡 / 采纳）/ 命令面板 / 就地建议 / 采纳率统计 / 用户自建动作 / 只读答案 / 纠错与改写动作边界 / 打包契约 / 资源内嵌（qrc）/ 统一输入分流（规则 / 分类契约 / 落库 / 回执 / 一键存 / 决策日志），共 154 项）：
 
 ```bat
 .venv\Scripts\python.exe tests\check_apps.py

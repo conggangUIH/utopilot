@@ -11,7 +11,7 @@ import os
 import sys
 import time
 
-from PyQt5.QtCore import QEvent, QSize, Qt, QTimer
+from PyQt5.QtCore import QSize, Qt, QTimer
 from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
@@ -565,7 +565,6 @@ class MainWindow(FramelessWindow):
         # 外部调用点（含自检）不必跟着改名字。
         self.home_input = self.home_field.line
         self.home_tpl = self.home_field.combo
-        self.home_input.installEventFilter(self)   # 分类期间 Esc 取消（CD-1）
         self.home_tpl.currentIndexChanged.connect(self._on_home_tpl)
 
         # 进列表的显式入口（W1-C13 / v3.36）：从前首页态只能靠「在搜索框敲字」才
@@ -690,16 +689,12 @@ class MainWindow(FramelessWindow):
             self.chat.tpl.blockSignals(False)
 
     def _ask_from_home(self):
-        """首页态提交：交给统一分流（§20）；宿主没有分流能力时退回直接问答。"""
+        """首页态提交：主窗首页是纯问答，不再做统一输入分流（§20.1）。"""
         q = self.home_input.text().strip()
         if not q:
             self.home_input.setFocus()
             return
-        submit = getattr(self.c, "submit_home", None)
-        if callable(submit):
-            submit(q)
-        else:
-            self.ask_from_home_now(q)
+        self.ask_from_home_now(q)
 
     def ask_from_home_now(self, q):
         """按问答处理：切到会话态，按新会话提问；被拦截（无模型/无密钥）则留在首页。"""
@@ -718,49 +713,6 @@ class MainWindow(FramelessWindow):
         else:
             self._show_chat_home()      # 输入保留，便于按建议处理后重发
         return ok
-
-    def set_home_routing(self, on):
-        """分类期间锁住首页输入（CD-1）：只读 + 发送键禁用 + 占位说明。"""
-        on = bool(on)
-        if on and not getattr(self, "_home_placeholder", ""):
-            self._home_placeholder = self.home_input.placeholderText()
-        self.home_input.setReadOnly(on)
-        self.home_send.setEnabled(not on)
-        self.home_send.setText("…" if on else "提问")
-        if on:
-            self.home_input.setPlaceholderText("正在判断去向…")
-        elif getattr(self, "_home_placeholder", ""):
-            self.home_input.setPlaceholderText(self._home_placeholder)
-
-    def eventFilter(self, obj, ev):
-        """首页分类期间按 Esc = 取消分类、保留原文、解锁（CD-1）。"""
-        if (obj is self.home_input and ev.type() == QEvent.KeyPress
-                and ev.key() == Qt.Key_Escape and self.home_input.isReadOnly()):
-            cancel = getattr(self.c, "cancel_home", None)
-            if callable(cancel):
-                cancel()
-            return True
-        return super().eventFilter(obj, ev)
-
-    def home_captured(self, kind, title, item_id):
-        """首页输入被判为笔记 / 备忘：清空输入、提示并按需切页（CD-9）。
-
-        只有用户此刻仍停在**首页态**、且主窗是活动窗口时才切页；分类结果晚到时
-        用户可能已经进了会话、打开了快速条或走开了——这时只落库 + 提示，不抢焦点。
-        """
-        self.home_input.clear()
-        label = "笔记" if kind == "note" else "备忘"
-        visible = self.isVisible() and not self.isMinimized()
-        if visible:
-            self.toast(f"已存为{label}《{title}》", "ok")
-        on_home = (self._page == "chat"
-                   and getattr(self, "chat_stack", None) is not None
-                   and self.chat_stack.currentWidget() is self.home_page)
-        foreground = (self.isActiveWindow()
-                      and QApplication.applicationState() == Qt.ApplicationActive)
-        if visible and on_home and foreground:
-            return self.open_capture(kind, item_id)
-        return False
 
     def load_sessions(self):
         self._sessions = store.get_sessions()

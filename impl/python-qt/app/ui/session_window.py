@@ -3,8 +3,10 @@
 上：输入条 52px + 阶段条；中：会话内容；下：元信息与操作。
 关闭 = 隐藏（会话继续在后台完成并落盘，W3-R2）。
 """
-from PyQt5.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, QTimer
-from PyQt5.QtWidgets import QVBoxLayout, QWidget
+from PyQt5.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, QTimer, pyqtSignal
+from PyQt5.QtWidgets import (
+    QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
+)
 
 from .. import config, store
 from .chat_panel import ChatPanel
@@ -12,6 +14,7 @@ from .chrome import FramelessWindow
 
 
 class SessionWindow(FramelessWindow):
+    save_requested = pyqtSignal(str)      # "note" | "memo"（答案下方的“一键存”）
     def __init__(self, controller):
         topmost = bool(store.get_settings().get("sessionTopmost", True))
         super().__init__(
@@ -35,6 +38,23 @@ class SessionWindow(FramelessWindow):
         self.panel = ChatPanel(self.c, source="quick", input_on_top=True, show_meta=True)
         v.addWidget(self.panel, 1)
 
+        self.suggest = QFrame(self.content, objectName="SuggestBar")
+        sh = QHBoxLayout(self.suggest)
+        sh.setContentsMargins(16, 8, 16, 8)
+        sh.setSpacing(8)
+        self.suggest_label = QLabel("要存下来吗？", self.suggest, objectName="SuggestText")
+        sh.addWidget(self.suggest_label)
+        sh.addStretch(1)
+        self.btn_note = QPushButton("存为笔记", self.suggest, objectName="Ghost")
+        self.btn_memo = QPushButton("存为备忘", self.suggest, objectName="Ghost")
+        for b in (self.btn_note, self.btn_memo):
+            b.setCursor(Qt.PointingHandCursor)
+            sh.addWidget(b)
+        self.btn_note.clicked.connect(lambda: self._request_save("note"))
+        self.btn_memo.clicked.connect(lambda: self._request_save("memo"))
+        self.suggest.hide()
+        v.addWidget(self.suggest, 0)
+
         self.panel.toast.connect(lambda t, k: self.panel.phase.flash(t, 1400, k))
         self.panel.session_changed.connect(lambda sid: None)
         self.panel.tpl.currentIndexChanged.connect(self._sync_subtitle)
@@ -53,6 +73,22 @@ class SessionWindow(FramelessWindow):
     def set_subtitle(self, text):
         if self.title_bar is not None:
             self.title_bar.set_subtitle(text)
+
+    # ---------- 一键存（分类器只给建议时） ----------
+    def _request_save(self, kind):
+        self.save_requested.emit(kind)
+
+    def show_suggestions(self, kinds):
+        kinds = set(kinds or ())
+        self.btn_note.setVisible("note" in kinds)
+        self.btn_memo.setVisible("memo" in kinds)
+        self.suggest.show()
+
+    def hide_suggestions(self):
+        self.suggest.hide()
+
+    def toast(self, text, kind="info"):
+        self.panel.phase.flash(text, 1800, kind)
 
     # ---------- 展开动画（3.8.2 T+5~T+145）----------
     def expand_from(self, bar_rect, animate=True):
@@ -120,6 +156,7 @@ class SessionWindow(FramelessWindow):
     # ---------- 派发 ----------
     def dispatch(self, snapshot):
         """由控制器调用：定位 → 展开 → 立即插入问题块（T+5）。"""
+        self.hide_suggestions()
         first = not self.isVisible() or self.panel.session is None
         if self.isVisible() and self.panel.session is not None and self._on_same_screen(snapshot["bar_rect"]):
             self.show()

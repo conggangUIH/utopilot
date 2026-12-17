@@ -11,7 +11,7 @@ APP_TITLE = "uTopilot"
 # 任务栏身份（PRD W5-R7）：Windows 按 AppID 归组任务栏按钮，缺了它从 python.exe
 # 启动就显示 Python 的图标与名称。改这个值等于换一个应用身份，别随便动。
 APP_ID = "UIH.uTopilot"
-VERSION = "4.1.0"
+VERSION = "4.2.0"
 
 # 数据目录：优先环境变量（便于测试），否则 %APPDATA%/uih.topilot
 _base = os.environ.get("UTOPILOT_DATA_DIR") or os.environ.get("APPDATA") or str(Path.home())

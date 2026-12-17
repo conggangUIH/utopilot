@@ -39,7 +39,10 @@ from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 from app import brand, config, llm, probe, router, store, theme
 from app.capture import capture_selection
 from app.core.ai import AIGateway
-from app.core.dispatch import CaptureLog, Classifier, Route, fallback_route, quick_route
+from app.core.dispatch import (
+    Action, CONFIDENCE_FLOOR, CaptureLog, Classifier, Route, derive_title,
+    fallback_route, quick_route,
+)
 from app.hotkeys import HotkeyManager
 from app.templates import DEFAULT_PROVIDER
 from app.ui.error_window import ErrorCenter
@@ -98,10 +101,12 @@ class Controller:
         self.classifier = Classifier(self.ai)
         self.classifier.routed.connect(self._on_dispatched)
         self._pending_input = None
+        self._suggestion = None
         self.error_center = ErrorCenter(self)
         self.main_win = MainWindow(self)
         self.quick_win = QuickWindow(self)
         self.session_win = SessionWindow(self)
+        self.session_win.save_requested.connect(self.save_suggestion)
         self.ball = FloatBall(self)
         self._setup_tray()
         self._wire_hotkeys()
@@ -354,27 +359,18 @@ class Controller:
 
     # ================= 统一输入分流（§20） =================
     def submit_input(self, snapshot):
-        """快速条 / 划词的冷启动输入。"""
+        """统一输入 Dock 的冷启动输入（主窗首页不再分流，见 PRD §20.1）。"""
         text = (snapshot.get("question") or "").strip()
         if not text:
             return "empty"
-        return self._submit_text(text, origin="quick",
-                                 source=snapshot.get("source") or "quick",
+        return self._submit_text(text, source=snapshot.get("source") or "quick",
                                  snapshot=snapshot)
 
-    def submit_home(self, text):
-        """主窗首页输入（与快速条共用同一个分流内核）。"""
-        text = (text or "").strip()
-        if not text:
-            return
-        pending = self._pending_input
-        if pending is not None and pending["origin"] == "home":
-            return                       # 首页只读期间重复 Enter：不取消在飞请求、不再烧一次 token
-        self._submit_text(text, origin="home", source="home", snapshot=None)
-
-    def _submit_text(self, text, *, origin, source, snapshot):
+    def _submit_text(self, text, *, source, snapshot):
         """唯一的分流内核：规则 → 问句启发式 → 小模型 → 回退问答（CD-1~CD-6）。"""
         self._abandon_pending()
+        self._hide_suggestions()
+        self._suggestion = None
         started = time.monotonic()
         if snapshot is not None and snapshot.get("force_ask"):
             # 撤销回执后按 Enter：用户明确要改判为问答，跳过规则与分类
@@ -386,81 +382,59 @@ class Controller:
                     # 划词是「提问」入口：只认显式前缀，其余直接问答，不猜成笔记
                     route = Route(kind="ask", confidence=1.0, body=text, decision="rule")
                 elif not self.ai.available():
-                    route = fallback_route(text)
+                    route = fallback_route(text, suggestions=("note", "memo"))
                 else:
                     self._pending_input = {
-                        "origin": origin, "source": source, "text": text,
+                        "source": source, "text": text,
                         "snapshot": snapshot, "started": started,
                     }
-                    if origin == "home":
-                        self.main_win.set_home_routing(True)
                     try:
-                        self.classifier.classify(text)
+                        self.classifier.classify(text, context=self._context_titles())
                     except Exception:           # noqa: BLE001 - 分类起不来也得回答
                         self._pending_input = None
-                        if origin == "home":
-                            self.main_win.set_home_routing(False)
-                        route = fallback_route(text)
+                        route = fallback_route(text, suggestions=("note", "memo"))
                     else:
-                        return "routing" if origin == "quick" else None
+                        return "routing"
         self._log_route(route, text, source, started)
-        if origin == "quick":
-            return self._resolve_quick(route, snapshot)
-        self._resolve_home(route, text)
-        return None
+        return self._resolve_quick(route, snapshot, text, started, source)
 
     def _abandon_pending(self):
-        """新的冷启动输入到来：作废旧分类并解锁它锁住的入口，避免两边互踩。"""
-        pending = self._pending_input
-        if pending is None:
+        """新的冷启动输入到来：作废旧分类并解锁快速条，避免两次输入互踩。"""
+        if self._pending_input is None:
             return
         self._pending_input = None
         self.classifier.cancel()
         try:
-            if pending["origin"] == "quick":
-                self.quick_win.abandon_routing()
-            else:
-                self.main_win.set_home_routing(False)
+            self.quick_win.abandon_routing()
         except Exception:                       # noqa: BLE001 - 解锁失败不该挡住新输入
             pass
 
     def cancel_capture(self):
-        """快速条 Esc：只取消它自己的分类（不能误伤主窗首页）。"""
-        pending = self._pending_input
-        if pending is None or pending["origin"] != "quick":
+        """快速条 Esc：取消分类、保留原文。"""
+        if self._pending_input is None:
             return
         self._pending_input = None
         self.classifier.cancel()
-
-    def cancel_home(self):
-        """首页分类期间按 Esc：取消分类、保留原文并解锁（不落库）。"""
-        pending = self._pending_input
-        if pending is None or pending["origin"] != "home":
-            return
-        self._pending_input = None
-        self.classifier.cancel()
-        self.main_win.set_home_routing(False)
 
     def _on_dispatched(self, route):
         pending = self._pending_input
         self._pending_input = None
         if pending is None:
             return
-        self._log_route(route, pending["text"], pending["source"], pending["started"])
-        if pending["origin"] == "quick":
-            snapshot = dict(pending["snapshot"])
-            snapshot["question"] = pending["text"]
-            status = self._resolve_quick(route, snapshot, started=pending["started"])
-            if status == "ok":
-                self.quick_win.finish_after_routing()
-            elif status != "captured":
-                self.quick_win.routing_failed(status, pending["text"])
-        else:
-            self._resolve_home(route, pending["text"], started=pending["started"])
+        text = pending["text"]
+        self._log_route(route, text, pending["source"], pending["started"])
+        snapshot = dict(pending["snapshot"])
+        snapshot["question"] = text
+        status = self._resolve_quick(route, snapshot, text,
+                                     pending["started"], pending["source"])
+        if status == "ok":
+            self.quick_win.finish_after_routing()
+        elif status != "captured":
+            self.quick_win.routing_failed(status, text)
 
     def _log_route(self, route, text, source, started=None):
         """每次冷启动分流都记一条（含 ask / fallback），供回看误判比例（DT-16~DT-18）。"""
-        if source not in ("quick", "selection", "home"):
+        if source not in ("quick", "selection"):
             source = "quick"
         latency = int((time.monotonic() - started) * 1000) if started else 0
         try:
@@ -470,55 +444,114 @@ class Controller:
         except Exception as e:                  # noqa: BLE001 - 日志失败不得挡住分流
             _log_line(f"[dispatch] log failed: {type(e).__name__}: {e}")
 
-    def _resolve_quick(self, route, snapshot, started=None):
-        if route.kind == "ask":
-            return self.request_dispatch(snapshot)
-        source = snapshot.get("source") or "quick"
-        ok = self._capture(route, snapshot.get("question") or "", "quick", started, source=source)
-        return "captured" if ok else "error"
+    def _resolve_quick(self, route, snapshot, text, started=None, source="quick"):
+        """按策略执行：回答优先；保存动作自动执行或降级为回执上的“一键存”。"""
+        actions = route.all_actions()
+        asks = [a for a in actions if a.type == "ask"]
+        saves = [a for a in actions if a.type in ("note", "memo")]
+        valid = [a for a in saves
+                 if a.confidence >= CONFIDENCE_FLOOR and self._body_ok(a, text)]
+        suggestions = list(route.suggestions)
+        for act in saves:
+            if act.type not in suggestions:
+                suggestions.append(act.type)
 
-    def _resolve_home(self, route, text, started=None):
-        self.main_win.set_home_routing(False)
-        if route.kind == "ask":
-            self.main_win.ask_from_home_now(text)
-            return
-        self._capture(route, text, "home", started)
+        if asks:
+            status = self.request_dispatch(snapshot)
+            if status == "ok" and suggestions:
+                self._arm_suggestion(text, suggestions)
+            return status
+        if valid:
+            ok, _title = self._capture(valid[0], text, started, source, route.decision)
+            return "captured" if ok else "error"
+        # 保存动作全部被置信度/正文校验拒绝：仍然回答，并把“存”留给用户一键决定
+        status = self.request_dispatch(snapshot)
+        if status == "ok" and suggestions:
+            self._arm_suggestion(text, suggestions)
+        return status
 
-    def _capture(self, route, text, origin, started=None, source=None):
-        """把分流结论交给对应应用落库，并给回执（CD-8~CD-13）。
+    @staticmethod
+    def _body_ok(action, text):
+        body = (action.body or "").strip()
+        return not body or body in text
 
-        `origin` 决定回执落在哪（quick / home）；`source` 只进日志（quick / selection / home）。
-        """
-        source = source or origin
+    def _capture(self, action, text, started=None, source="quick",
+                 decision="rule", origin="quick"):
+        """按应用落库；origin=quick 时给快速条回执，session 时由调用方提示。"""
+        body = action.body or text
         try:
-            item_id, title = self.main_win.capture(route.kind, route.body or text, route.title)
+            item_id, title = self.main_win.capture(action.type, body, action.title)
         except Exception as e:                  # noqa: BLE001 - 落库失败不得吞输入
             _log_line(f"[dispatch] capture failed: {type(e).__name__}: {e}")
             if origin == "quick":
                 self.quick_win.show_inline("保存失败，原文已保留", None, None)
-            else:
-                self.main_win.toast("保存失败，原文已保留", "warn")
-            return False
+            return False, ""
         if origin == "quick":
             self.quick_win.show_capture_receipt(
-                route.kind, title,
-                on_open=lambda: self.open_capture(route.kind, item_id),
+                action.type, title,
+                on_open=lambda: self.open_capture(action.type, item_id),
                 on_undo=lambda: self.undo_capture(
-                    route.kind, item_id, text,
-                    confidence=route.confidence, decision=route.decision, source=source),
+                    action.type, item_id, text,
+                    confidence=action.confidence, decision=decision, source=source),
                 text=text)
-        else:
-            navigated = self.main_win.home_captured(route.kind, title, item_id)
-            if not navigated:
-                tray = getattr(self, "tray", None)
-                if tray is not None:
-                    label = "笔记" if route.kind == "note" else "备忘"
-                    try:
-                        tray.showMessage("uTopilot", f"已存为{label}《{title}》",
-                                         QSystemTrayIcon.Information, 4000)
-                    except Exception:           # noqa: BLE001 - 通知失败不影响落库
-                        pass
-        return True
+        return True, title
+
+    def _arm_suggestion(self, text, kinds):
+        kinds = tuple(dict.fromkeys(k for k in kinds if k in ("note", "memo")))
+        if not kinds:
+            return
+        self._suggestion = {"text": text, "kinds": kinds}
+        win = getattr(self, "session_win", None)
+        if win is not None:
+            win.show_suggestions(kinds)
+
+    def _hide_suggestions(self):
+        win = getattr(self, "session_win", None)
+        if win is not None:
+            win.hide_suggestions()
+
+    def save_suggestion(self, kind):
+        """答案下方「存为笔记 / 存为备忘」：保存原文，不保存答案，也不二次分类。"""
+        suggestion = self._suggestion
+        if not suggestion or kind not in suggestion["kinds"]:
+            return
+        self._suggestion = None
+        self._hide_suggestions()
+        text = suggestion["text"]
+        action = Action(kind, 1.0, derive_title(text), text)
+        ok, title = self._capture(action, text, None, "quick", "user", origin="session")
+        label = "笔记" if kind == "note" else "备忘"
+        win = getattr(self, "session_win", None)
+        if ok:
+            try:
+                self.dispatch_log.append(source="quick", kind=kind, confidence=1.0,
+                                         decision="user", text=text, event="correction")
+            except Exception as e:              # noqa: BLE001
+                _log_line(f"[dispatch] correction log failed: {type(e).__name__}: {e}")
+            if win is not None:
+                win.toast(f"已存为{label}《{title}》", "ok")
+        elif win is not None:
+            win.toast("保存失败，原文还在会话里", "warn")
+
+    def _context_titles(self):
+        """最近几条笔记/备忘标题，给分类器做“这件事是否已有”的轻上下文。"""
+        from app.core.storage import JsonDoc, app_data_dir
+        out = []
+        for app_id, name, label in (("notes", "notes", "笔记"), ("memo", "memos", "备忘")):
+            try:
+                rows = JsonDoc(app_data_dir(app_id) / f"{name}.json", []).load()
+                if not isinstance(rows, list):
+                    continue
+                for item in rows[:4]:
+                    if not isinstance(item, dict):
+                        continue
+                    title = (item.get("title") or item.get("body") or "").strip()
+                    title = " ".join(title.split())[:24]
+                    if title:
+                        out.append(f"{label}：{title}")
+            except Exception:                   # noqa: BLE001 - 上下文失败退化为无上下文
+                continue
+        return out[:6]
 
     def open_capture(self, kind, item_id):
         page = CAPTURE_PAGES.get(kind)

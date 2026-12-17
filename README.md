@@ -5,6 +5,8 @@
 > v3.28 起改造为**组件化应用平台**：大模型访问收敛到内核 `app/core/ai.py`，**一个目录 = 一个应用**（笔记 / 备忘录已接入），新增应用不需要改宿主代码。详见 [平台契约](docs/APP-PLATFORM.md) 与 [PRD §18](docs/PRD-uTopilot.md)。
 >
 > v4.1 起快速条升级为**统一输入口**：输入任意文本，由 AI 判定这次是**问答 / 笔记 / 备忘**再派发；问句走零延迟直通，笔记 / 备忘就地落库并给「打开 / 撤销」回执。详见 [PRD §20](docs/PRD-uTopilot.md) 与 [设计详版](docs/CAPTURE-DISPATCH.md)。
+>
+> v4.2 起工作流收敛为**唯一 Dock + 最多两个动作**：主窗首页回到纯问答，只有 `Alt+Space` Dock 做分流；小模型可同时给出「回答 + 保存」的混合意图，但只回答、保存降级为答案下方的「存为笔记 / 存为备忘」一键存；低置信 / 超时 / 无模型也不再静默丢捕获。
 
 本项目采用「**一套规格、一套实现**」组织：产品规格与契约集中在 `docs/` 与 `shared/`，实现只有 `impl/python-qt` 一份（PRD §2.1 IM-1）。
 
@@ -22,7 +24,7 @@
 uTopilot/
 ├─ README.md                # 项目总览（本文件）
 ├─ docs/                    # 【共享】需求 / 契约 / 架构
-│  ├─ PRD-uTopilot.md       #   产品需求文档 v4.1（唯一有效需求源）
+│  ├─ PRD-uTopilot.md       #   产品需求文档 v4.2（唯一有效需求源）
 │  ├─ APP-PLATFORM.md       #   组件化应用平台契约（manifest / 内核 / 应用资产）
 │  ├─ AI-TEXT-ASSISTANT.md  #   AI 文字助手设计（PRD §19 详版，P0~P3-5 全部落地）
 │  ├─ SDD-MARKDOWN-EDITOR.md#   Markdown 通用编辑器规格驱动设计（PRD v3.67~v4.0 实现依据）
@@ -54,7 +56,7 @@ uTopilot/
 ## 文档
 
 - [文档索引](docs/README.md)
-- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v4.1，含 §20 统一输入分流）
+- [产品需求文档 PRD](docs/PRD-uTopilot.md)（v4.2，含 §20 统一输入分流）
 - [组件化应用平台契约](docs/APP-PLATFORM.md)
 - [AI 文字助手设计](docs/AI-TEXT-ASSISTANT.md)（PRD §19 详版，P0~P3 全部落地，v3.58 把取文默认反转为「无选中即整篇」）
 - [工程架构](docs/ARCHITECTURE.md)

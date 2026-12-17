@@ -3369,8 +3369,9 @@ def main():
     check("备忘 ingest：标题拆分 / 筛选可见 / 撤销", test_dispatch_ingest_memo)
     check("决策日志不含正文与标题", test_dispatch_log_no_body)
     check("快速条回执与撤销回填", test_dispatch_receipt_and_routing)
+    check("答案下方一键存（建议条）", test_dispatch_suggestions)
     check("控制器接线：问句零分类 / 笔记落库", test_dispatch_controller_wiring)
-    check("首页分流 / 低置信不落库", test_dispatch_home_and_confidence)
+    check("低置信 / 无模型 / 强制改判", test_dispatch_policy_fallback)
     check("双入口重叠：旧分类作废且解锁", test_dispatch_pending_isolation)
 
     failed = [r for r in RESULTS if not r[0]]
@@ -5102,8 +5103,20 @@ def test_dispatch_parse_contract():
     fenced = parse_reply('```json\n{"kind":"memo","confidence":1.7,"title":""}\n```')
     assert fenced is not None and fenced.confidence == 1.0, fenced
     assert parse_reply('{"kind":"ask","confidence":0.4,"title":"x"}').title == ""
+
+    mixed = parse_reply(
+        '{"actions":[{"type":"answer","confidence":0.9},'
+        '{"type":"note","confidence":0.8,"title":"X","body":"X"}],"reason":"mixed"}')
+    assert mixed is not None and mixed.kind == "ask", mixed
+    assert [a.type for a in mixed.actions] == ["ask", "note"]
+
     for bad in ("not json", '{"kind":"other","confidence":0.9}',
-                '{"kind":"note"}', '{"kind":"note","confidence":true,"title":""}', "[]"):
+                '{"kind":"note"}', '{"kind":"note","confidence":true,"title":""}', "[]",
+                '{"actions":[]}',
+                '{"actions":[{"type":"note","confidence":0.9},{"type":"note","confidence":0.8}]}',
+                '{"actions":[{"type":"note","confidence":0.9},{"type":"memo","confidence":0.8}]}',
+                '{"actions":[{"type":"answer","confidence":0.9},{"type":"note","confidence":0.8},'
+                '{"type":"memo","confidence":0.8}]}'):
         assert parse_reply(bad) is None, bad
 
 
@@ -5222,6 +5235,18 @@ def test_dispatch_classifier():
     assert got2 == [], "异常回退不得在 classify 调用栈内同步发出"
     _dispatch_wait(40)
     assert got2 and got2[0].kind == "ask" and got2[0].decision == "fallback", got2
+
+    # actions[]：answer + memo 混合
+    got.clear()
+    gw9 = _DispatchGateway(
+        '{"actions":[{"type":"answer","confidence":0.93},'
+        '{"type":"memo","confidence":0.86,"title":"交周报","body":"明天交周报"}],"reason":"mixed"}')
+    clf9 = dispatch_mod.Classifier(gw9)
+    clf9.routed.connect(got.append)
+    clf9.classify("明天交周报，顺便告诉我怎么写得快一点")
+    _dispatch_wait(40)
+    assert got and got[0].kind == "ask", got
+    assert [a.type for a in got[0].actions] == ["ask", "memo"], got
 
 
 def test_dispatch_ingest_notes():
@@ -5420,6 +5445,37 @@ def test_dispatch_receipt_and_routing():
         w2.hide()
 
 
+def test_dispatch_suggestions():
+    """答案下方的一键存：按建议显示按钮、点击只发 kind、可收起。"""
+    from app.ui.session_window import SessionWindow
+
+    class _C:
+        def __init__(self):
+            self.ai = None
+            self.error_center = type("E", (), {"show": lambda *a, **k: None})()
+
+        def __getattr__(self, _name):
+            return lambda *a, **k: None
+
+    w = SessionWindow(_C())
+    try:
+        w.show()
+        w.show_suggestions(("note", "memo"))
+        assert w.suggest.isVisible()
+        assert w.btn_note.isVisible() and w.btn_memo.isVisible()
+        got = []
+        w.save_requested.connect(got.append)
+        w.btn_note.click()
+        assert got == ["note"], got
+
+        w.show_suggestions(("note",))
+        assert w.btn_note.isVisible() and not w.btn_memo.isVisible()
+        w.hide_suggestions()
+        assert not w.suggest.isVisible()
+    finally:
+        w.hide()
+
+
 def _dispatch_controller(reply=""):
     """装一个只差 `Controller.__init__` 的控制器：真窗口 + 假网关（只假网络）。"""
     from main import Controller
@@ -5433,6 +5489,7 @@ def _dispatch_controller(reply=""):
     ctl.classifier = Classifier(ctl.ai)
     ctl.classifier.routed.connect(ctl._on_dispatched)
     ctl._pending_input = None
+    ctl._suggestion = None
     ctl.main_win = MainWindow(_Ctl())
     ctl.quick_win = QuickWindow(ctl)
     return ctl
@@ -5442,10 +5499,12 @@ def test_dispatch_controller_wiring():
     ctl = _dispatch_controller('{"kind":"note","confidence":0.85,"title":"FFR 分歧"}')
     try:
         page = ctl.main_win._ensure_page("notes")
+        ctx_id, _ = page.ingest("上下文标题甲")
         before = len(page.repo.all())
         status = ctl.submit_input({"question": "今天和张总聊了 FFR 的分歧点", "source": "quick"})
         assert status == "routing", status
         assert len(ctl.ai.calls) == 1
+        assert "上下文标题甲" in ctl.ai.calls[0][0]["content"], "最近笔记标题应作为分类上下文"
         _dispatch_wait(60)
         notes = page.repo.all()
         assert len(notes) == before + 1, (before, len(notes))
@@ -5503,10 +5562,10 @@ def test_dispatch_controller_wiring():
         ctl.main_win.hide()
 
 
-def test_dispatch_home_and_confidence():
-    """首页同一内核（CD-1）、低置信不落库（CD-6）、开关兜底（CD-11/12）。"""
+def test_dispatch_policy_fallback():
+    """低置信不落库（CD-6）、无模型回退（CD-12）、强制改判（CD-10）、混合意图。"""
+    from app.core.dispatch import Classifier
     ctl = _dispatch_controller('{"kind":"note","confidence":0.3,"title":"x"}')
-    ctl.main_win.show()
     try:
         notes = ctl.main_win._ensure_page("notes")
         before = len(notes.repo.all())
@@ -5516,58 +5575,9 @@ def test_dispatch_home_and_confidence():
         _dispatch_wait(60)
         assert len(notes.repo.all()) == before, "低置信不得落库"
         assert ctl.quick_win._state != "receipt"
+        assert ctl._suggestion and "note" in ctl._suggestion["kinds"], "低置信必须留一键存"
 
-        # 首页分类期间 Esc：取消分类、保留原文、解锁、不落库、不写日志
-        logs_before = len(ctl.dispatch_log.entries())
-        ctl.ai.calls.clear()
-        ctl.main_win.home_input.setText("今天和张总聊了 FFR")
-        ctl.submit_home("今天和张总聊了 FFR")
-        assert ctl.main_win.home_input.isReadOnly()
-        ctl.cancel_home()
-        assert not ctl.main_win.home_input.isReadOnly(), "Esc 必须解锁首页"
-        _dispatch_wait(60)
-        assert ctl.main_win.home_input.text() == "今天和张总聊了 FFR"
-        assert len(notes.repo.all()) == before
-        assert len(ctl.dispatch_log.entries()) == logs_before, "取消掉的输入不记决策"
-
-        memo = ctl.main_win._ensure_page("memo")
-        memo_before = len(memo.repo.all())
-        ctl.submit_home("备忘：周五把报告发出去")
-        rows = memo.repo.all()
-        assert len(rows) == memo_before + 1, (memo_before, len(rows))
-        assert any(m["title"] == "周五把报告发出去" for m in rows)
-        assert ctl.main_win._page == "memo", "首页捕获后应切到备忘录页"
-        assert ctl.undo_capture("memo", rows[0]["id"], "备忘：周五把报告发出去", source="home")[0] is True
-        assert len(memo.repo.all()) == memo_before
-
-        # 用户已离开首页：只落库、不抢焦点不切页
-        ctl.main_win.goto("chat")
-        ctl.main_win.hide()
-        before3 = len(memo.repo.all())
-        ctl.submit_home("备忘：隐藏时捕获")
-        assert len(memo.repo.all()) == before3 + 1
-        assert ctl.main_win._page == "chat", "已离开首页时不得强制切页"
-        assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：隐藏时捕获", source="home")[0] is True
-
-        # 用户已切到别的页：chat_stack 里 home_page 仍是 currentWidget，但不得切页
-        ctl.main_win.show()
-        ctl.main_win.goto("notes")
-        before4 = len(memo.repo.all())
-        ctl.submit_home("备忘：切页后捕获")
-        assert ctl.main_win._page == "notes", "已切页时不得强制跳回备忘"
-        assert len(memo.repo.all()) == before4 + 1
-        assert ctl.undo_capture("memo", memo.repo.all()[0]["id"], "备忘：切页后捕获", source="home")[0] is True
-
-        # 首页问句直达：启发式命中，不发起分类（CD-4 + CD-1）
-        asked = []
-        ctl.main_win.ask_from_home_now = lambda q: asked.append(q)
-        ctl.ai.calls.clear()
-        ctl.submit_home("FFR 现在什么状态？")
-        assert asked == ["FFR 现在什么状态？"], asked
-        assert ctl.ai.calls == [], "首页问句不得发起分类请求"
-        assert ctl.dispatch_log.entries()[-1]["decision"] == "heuristic"
-
-        # 无模型：回退问答，不分类、不落库（CD-12）
+        # 无模型：回退问答，且同时给“存为笔记 / 备忘”两个出口（CD-12）
         ctl.ai.available = lambda: False
         ctl.ai.calls.clear()
         before2 = len(notes.repo.all())
@@ -5575,6 +5585,37 @@ def test_dispatch_home_and_confidence():
         assert ctl.ai.calls == [] and len(notes.repo.all()) == before2
         last = ctl.dispatch_log.entries()[-1]
         assert last["kind"] == "ask" and last["decision"] == "fallback", last
+        assert set(ctl._suggestion["kinds"]) == {"note", "memo"}
+
+        # force_ask（撤销后 Enter）：跳过规则与分类，不落库
+        before3 = len(notes.repo.all())
+        assert ctl.submit_input({"question": "记一下：不应落库", "source": "quick",
+                                 "force_ask": True}) == "ok"
+        assert len(notes.repo.all()) == before3
+        assert ctl.dispatch_log.entries()[-1]["decision"] == "forced"
+
+        # 混合意图：answer + note → 只答题，note 变成“一键存”，不自动落库
+        ctl.classifier.cancel()
+        ctl.ai = _DispatchGateway(
+            '{"actions":[{"type":"answer","confidence":0.9},'
+            '{"type":"note","confidence":0.9,"title":"混存","body":"混存"}],"reason":"mixed"}')
+        ctl.classifier = Classifier(ctl.ai)
+        ctl.classifier.routed.connect(ctl._on_dispatched)
+        ctl.request_dispatch = lambda _snapshot: "ok"
+        ctl.ai.calls.clear()
+        before4 = len(notes.repo.all())
+        ctl._suggestion = None
+        assert ctl.submit_input({"question": "混存，并解释一下", "source": "quick"}) == "routing"
+        _dispatch_wait(60)
+        assert len(notes.repo.all()) == before4, "混合意图不得自动落库"
+        assert ctl._suggestion and "note" in ctl._suggestion["kinds"]
+        assert ctl.dispatch_log.entries()[-1]["kind"] == "ask"
+
+        ctl.save_suggestion("note")
+        assert len(notes.repo.all()) == before4 + 1
+        assert ctl.dispatch_log.entries()[-1]["event"] == "correction"
+        assert ctl.undo_capture("note", notes.repo.all()[0]["id"],
+                                "混存，并解释一下", source="quick")[0] is True
     finally:
         ctl.classifier.cancel()
         ctl.quick_win.hide()
@@ -5582,18 +5623,15 @@ def test_dispatch_home_and_confidence():
 
 
 def test_dispatch_pending_isolation():
-    """两个入口共用一套分类内核，但新输入必须作废旧 pending 并解锁上一路。"""
+    """新的冷启动输入必须作废旧分类，不让旧结果串到新输入上。"""
     ctl = _dispatch_controller('{"kind":"note","confidence":0.9,"title":"旧输入"}')
-    ctl.main_win.show()
     try:
         notes = ctl.main_win._ensure_page("notes")
         before = len(notes.repo.all())
-        ctl.submit_home("今天和张总聊了 FFR")           # 首页进入分类，输入只读
-        assert ctl.main_win.home_input.isReadOnly()
+        assert ctl.submit_input({"question": "今天和张总聊了 FFR", "source": "quick"}) == "routing"
 
         status = ctl.submit_input({"question": "记一下：快速条新输入", "source": "quick"})
         assert status == "captured", status
-        assert not ctl.main_win.home_input.isReadOnly(), "新输入必须解锁上一路"
         assert ctl.quick_win._state == "receipt"
 
         _dispatch_wait(60)                              # 旧分类迟到：必须作废
@@ -5602,7 +5640,8 @@ def test_dispatch_pending_isolation():
         assert rows[0]["title"] == "快速条新输入"
         assert len(ctl.ai.calls) == 1
         assert [e["kind"] for e in ctl.dispatch_log.entries()] == ["note"]
-        assert ctl.undo_capture("note", rows[0]["id"], "记一下：快速条新输入", source="quick")[0] is True
+        assert ctl.undo_capture("note", rows[0]["id"], "记一下：快速条新输入",
+                                source="quick")[0] is True
     finally:
         ctl.classifier.cancel()
         ctl.quick_win.hide()

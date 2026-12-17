@@ -114,6 +114,9 @@ QToolTip { background: $card; color: $text; border: 1px solid $border; padding: 
 #TitleBar { background: $card; border-top-left-radius: 11px; border-top-right-radius: 11px; }
 /* 主窗不画标题栏（品牌已在导航），顶栏与导航各自负责顶部圆角 */
 #TopBar { border-top-right-radius: 11px; }
+#SuggestBar { background: $card; border-top: 1px solid $border;
+    border-bottom-left-radius: 11px; border-bottom-right-radius: 11px; }
+#SuggestText { color: $sub; font-size: 12px; }
 #StatusBar { background: $card; border-top: 1px solid $border; color: $sub; font-size: 11.5px;
     border-bottom-right-radius: 11px; }
 #StatusBar[kind="ok"] { color: $ok; }

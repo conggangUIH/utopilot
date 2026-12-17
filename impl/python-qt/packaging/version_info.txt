@@ -2,8 +2,8 @@
 # 由 tools/build_exe.py 从 app/config.py::VERSION 生成，不要手改（改了下次构建会被覆盖）。
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(4, 1, 0, 0),
-    prodvers=(4, 1, 0, 0),
+    filevers=(4, 2, 0, 0),
+    prodvers=(4, 2, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
         u'080404B0',
         [StringStruct(u'CompanyName', u'UIH'),
          StringStruct(u'FileDescription', u'uTopilot 桌面 AI 助手'),
-         StringStruct(u'FileVersion', u'4.1.0'),
+         StringStruct(u'FileVersion', u'4.2.0'),
          StringStruct(u'InternalName', u'uih.topilot'),
          StringStruct(u'LegalCopyright', u'Copyright (C) 2026 UIH'),
          StringStruct(u'OriginalFilename', u'uih.topilot.exe'),
          StringStruct(u'ProductName', u'uTopilot'),
-         StringStruct(u'ProductVersion', u'4.1.0')])
+         StringStruct(u'ProductVersion', u'4.2.0')])
     ]),
     VarFileInfo([VarStruct(u'Translation', [2052, 1200])])
   ]
